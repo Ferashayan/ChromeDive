@@ -409,8 +409,26 @@ export function parseAgentPlan(input: unknown): AgentPlan | null {
   return result.success ? result.data : null;
 }
 
+function pickField<T>(schema: z.ZodType<T>, value: unknown, fallback: T): T {
+  const result = schema.safeParse(value);
+  return result.success ? result.data : fallback;
+}
+
+/**
+ * Tolerant settings loader: each field is validated and merged over defaults
+ * independently, so a partial or outdated stored object (e.g. after an update
+ * adds a new field) never discards the user's saved API key.
+ */
 export function parseSettings(input: unknown): Settings {
-  const result = SettingsSchema.safeParse(input);
-  if (!result.success) return { ...DEFAULT_SETTINGS };
-  return result.data;
+  const source: Record<string, unknown> =
+    typeof input === "object" && input !== null && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : {};
+  return {
+    apiKey: pickField(z.string().max(512), source.apiKey, DEFAULT_SETTINGS.apiKey),
+    model: pickField(z.string().min(1).max(160), source.model, DEFAULT_SETTINGS.model),
+    visionFallback: pickField(z.boolean(), source.visionFallback, DEFAULT_SETTINGS.visionFallback),
+    demoMode: pickField(z.boolean(), source.demoMode, DEFAULT_SETTINGS.demoMode),
+    language: pickField(LanguageSchema, source.language, DEFAULT_SETTINGS.language),
+  };
 }

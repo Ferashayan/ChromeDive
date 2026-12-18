@@ -3,9 +3,11 @@ import {
   AgentPlanSchema,
   BgToContentMessageSchema,
   ContentToBgMessageSchema,
+  DEFAULT_SETTINGS,
   DomSnapshotPayloadSchema,
   SidepanelToBgMessageSchema,
   getAgentPlanJsonSchema,
+  parseSettings,
   parseSidepanelToBg,
 } from "@lib/schema";
 
@@ -138,6 +140,17 @@ describe("message contracts", () => {
       ContentToBgMessageSchema.safeParse({ type: "DOM_DELTA", payload: { url: "https://a.test" } })
         .success,
     ).toBe(false);
+  });
+
+  it("parses partial settings tolerantly, merging over defaults", () => {
+    expect(parseSettings(undefined)).toEqual(DEFAULT_SETTINGS);
+    expect(parseSettings({ language: "ar" })).toEqual({ ...DEFAULT_SETTINGS, language: "ar" });
+    expect(parseSettings({ apiKey: "fw_test", demoMode: false, language: "bogus" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiKey: "fw_test",
+      demoMode: false,
+    });
+    expect(parseSettings("not-an-object")).toEqual(DEFAULT_SETTINGS);
   });
 
   it("validates DOM snapshot payloads", () => {

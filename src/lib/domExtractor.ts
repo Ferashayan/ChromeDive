@@ -170,12 +170,14 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
   const name = el.getAttribute("name") ?? undefined;
   const idAttr = el.id || undefined;
 
+  // Human-readable label priority: aria-label -> <label> -> visible text ->
+  // title -> placeholder -> name -> id. (Visible button text beats an id.)
   let labelSource = ariaLabel ?? "";
   if (!labelSource && "labels" in el) {
     const labels = (el as HTMLInputElement).labels;
     if (labels && labels.length > 0) labelSource = labels[0]?.innerText ?? "";
   }
-  if (!labelSource) labelSource = title ?? placeholder ?? name ?? idAttr ?? text;
+  if (!labelSource) labelSource = text || title || placeholder || name || idAttr || "";
 
   const style = window.getComputedStyle(el);
   const rect = el.getBoundingClientRect();
@@ -226,7 +228,7 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     const labels = (el as HTMLInputElement).labels;
     if (labels && labels.length > 0) labelSource = labels[0]?.innerText ?? "";
   }
-  if (!labelSource) labelSource = placeholder || name || (el.id || "") || text;
+  if (!labelSource) labelSource = text || placeholder || name || (el.id || "");
 
   const disabled =
     ("disabled" in el && Boolean((el as { disabled?: boolean }).disabled)) ||
