@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "packageManager": "pnpm@10.14.0",
   "description": "ChromeDive — privacy-first visual co-pilot and guarded browser agent (MV3, WXT, React 19, Zod v4).",
   "scripts": {
     "dev": "wxt",

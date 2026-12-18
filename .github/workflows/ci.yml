@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck · Test · Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        # Version comes from "packageManager" in package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck (strict)
+        run: pnpm typecheck
+
+      - name: Unit tests (Vitest)
+        run: pnpm test
+
+      - name: Production build (WXT)
+        run: pnpm build
+
+      - name: Verify MV3 manifest constraints
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const out = ".output/chrome-mv3";
+          const manifest = JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8"));
+          const fail = (msg) => { console.error("FAIL:", msg); process.exitCode = 1; };
+          const expect = (cond, msg) => { if (cond) console.log("ok  -", msg); else fail(msg); };
+
+          expect(manifest.manifest_version === 3, "manifest_version is 3");
+          expect(
+            JSON.stringify(manifest.permissions) === JSON.stringify(["activeTab", "scripting", "sidePanel", "storage"]),
+            "required permissions are exactly activeTab, scripting, sidePanel, storage"
+          );
+          expect(!manifest.permissions.includes("tabs"), "no 'tabs' permission");
+          expect(!JSON.stringify(manifest.permissions).includes("<all_urls>"), "no <all_urls> in required permissions");
+          expect(!manifest.host_permissions, "no required host_permissions");
+          expect(
+            JSON.stringify(manifest.optional_host_permissions) === JSON.stringify(["http://*/*", "https://*/*"]),
+            "optional_host_permissions are http/https only"
+          );
+          expect(!JSON.stringify(manifest).includes("debugger"), "no chrome.debugger");
+          expect(!manifest.content_scripts || manifest.content_scripts.length === 0, "content script is NOT auto-registered");
+          expect(manifest.side_panel?.default_path === "sidepanel.html", "side_panel.default_path is sidepanel.html");
+          expect(manifest.background?.service_worker === "background.js", "background service worker present");
+
+          for (const file of ["permission.html", "sidepanel.html", "background.js", "content-scripts/content.js", "content-scripts/content.css"]) {
+            expect(fs.existsSync(path.join(out, file)), `asset exists: ${file}`);
+          }
+          NODE
+
+      - name: Upload built extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromedive-chrome-mv3
+          path: .output/chrome-mv3
+          if-no-files-found: error
+          retention-days: 14

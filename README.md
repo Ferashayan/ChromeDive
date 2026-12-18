@@ -1,5 +1,7 @@
 # ChromeDive
 
+[![CI](https://github.com/Ferashayan/ChromeDive/actions/workflows/ci.yml/badge.svg)](https://github.com/Ferashayan/ChromeDive/actions/workflows/ci.yml)
+
 **Privacy-first visual co-pilot and guarded browser agent** — a Manifest V3 Chrome extension built with **WXT**, **React 19**, **TypeScript (strict)**, **Tailwind CSS v4**, and **Zod v4**.
 
 ChromeDive watches the current page through a deterministic DOM snapshot, asks a Fireworks-hosted LLM for a **strictly structured JSON plan** (never code, never selectors), draws the guidance directly on the page inside an isolated Shadow DOM overlay, and — in **Act for Me** mode — executes each step only after a deterministic **Safety Gate** approves it.
@@ -178,6 +180,17 @@ chromedive/
 | `pnpm zip` | Build + zip for distribution |
 | `pnpm typecheck` | `tsc --noEmit` (strict) |
 | `pnpm test` | `vitest run` — schema, Safety Gate, Demo Mock tests |
+
+### Continuous integration
+
+`.github/workflows/ci.yml` runs on every push to `master`/`main`, on pull requests, and on manual dispatch:
+
+1. `pnpm install --frozen-lockfile` (Node 22, pnpm pinned via `packageManager`)
+2. `pnpm typecheck` (strict `tsc --noEmit`)
+3. `pnpm test` (Vitest)
+4. `pnpm build` (WXT production build)
+5. A manifest guard script that fails the build if required permissions drift from `["activeTab","scripting","sidePanel","storage"]`, `tabs` / `<all_urls>` / `chrome.debugger` / auto-registered `content_scripts` appear, `side_panel.default_path` changes, or any expected asset (`permission.html`, `sidepanel.html`, `content-scripts/content.js` + `.css`) is missing
+6. Uploads `.output/chrome-mv3` as the `chromedive-chrome-mv3` workflow artifact (14-day retention)
 
 ---
 
