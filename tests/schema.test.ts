@@ -1,0 +1,168 @@
+import { describe, expect, it } from "vitest";
+import {
+  AgentPlanSchema,
+  BgToContentMessageSchema,
+  ContentToBgMessageSchema,
+  DomSnapshotPayloadSchema,
+  SidepanelToBgMessageSchema,
+  getAgentPlanJsonSchema,
+  parseSidepanelToBg,
+} from "@lib/schema";
+
+const validStep = {
+  type: "highlight",
+  targetId: 3,
+  text: null,
+  instructionAr: "انقر هنا",
+  instructionEn: "Click here",
+  riskLevel: "low",
+};
+
+const validPlan = {
+  summary: "Find the search box",
+  mode: "guide",
+  steps: [validStep, { ...validStep, type: "done", targetId: null }],
+};
+
+describe("AgentPlanSchema", () => {
+  it("accepts a valid plan", () => {
+    const result = AgentPlanSchema.safeParse(validPlan);
+    expect(result.success).toBe(true);
+  });
+
+  it("rejects extra fields on steps (strict objects)", () => {
+    const withExtraStep = {
+      ...validPlan,
+      steps: [{ ...validStep, selector: "#search", script: "alert(1)" }],
+    };
+    expect(AgentPlanSchema.safeParse(withExtraStep).success).toBe(false);
+  });
+
+  it("rejects extra top-level fields", () => {
+    expect(AgentPlanSchema.safeParse({ ...validPlan, html: "<b>x</b>" }).success).toBe(false);
+  });
+
+  it("rejects empty and oversized step lists", () => {
+    expect(AgentPlanSchema.safeParse({ ...validPlan, steps: [] }).success).toBe(false);
+    const seven = Array.from({ length: 7 }, () => validStep);
+    expect(AgentPlanSchema.safeParse({ ...validPlan, steps: seven }).success).toBe(false);
+  });
+
+  it("rejects unknown step types, risk levels and modes", () => {
+    expect(
+      AgentPlanSchema.safeParse({ ...validPlan, steps: [{ ...validStep, type: "eval" }] }).success,
+    ).toBe(false);
+    expect(
+      AgentPlanSchema.safeParse({ ...validPlan, steps: [{ ...validStep, riskLevel: "extreme" }] })
+        .success,
+    ).toBe(false);
+    expect(AgentPlanSchema.safeParse({ ...validPlan, mode: "auto" }).success).toBe(false);
+  });
+
+  it("rejects non-positive or non-integer targetId", () => {
+    for (const targetId of [0, -1, 1.5, "3"]) {
+      const result = AgentPlanSchema.safeParse({
+        ...validPlan,
+        steps: [{ ...validStep, targetId }],
+      });
+      expect(result.success).toBe(false);
+    }
+  });
+
+  it("rejects overlong instructions and step text", () => {
+    expect(
+      AgentPlanSchema.safeParse({
+        ...validPlan,
+        steps: [{ ...validStep, instructionEn: "x".repeat(181) }],
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentPlanSchema.safeParse({
+        ...validPlan,
+        steps: [{ ...validStep, text: "x".repeat(401) }],
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("getAgentPlanJsonSchema()", () => {
+  const schema = getAgentPlanJsonSchema() as Record<string, unknown>;
+
+  it("emits no $schema and no external $ref", () => {
+    const serialized = JSON.stringify(schema);
+    expect(serialized).not.toContain("$ref");
+    expect(schema.$schema).toBeUndefined();
+  });
+
+  it("forces additionalProperties:false and full required on every object", () => {
+    const visit = (node: unknown): void => {
+      if (Array.isArray(node)) {
+        node.forEach(visit);
+        return;
+      }
+      if (typeof node !== "object" || node === null) return;
+      const obj = node as Record<string, unknown>;
+      if (typeof obj.properties === "object" && obj.properties !== null) {
+        expect(obj.additionalProperties).toBe(false);
+        expect([...(obj.required as string[])].sort()).toEqual(
+          Object.keys(obj.properties as Record<string, unknown>).sort(),
+        );
+      }
+      Object.values(obj).forEach(visit);
+    };
+    visit(schema);
+  });
+});
+
+describe("message contracts", () => {
+  it("accepts valid side panel -> background messages", () => {
+    expect(parseSidepanelToBg({ type: "RUN_PROMPT", prompt: "find login", mode: "act" })).not.toBeNull();
+    expect(parseSidepanelToBg({ type: "APPROVE_STEP" })).not.toBeNull();
+    expect(parseSidepanelToBg({ type: "CANCEL_PLAN" })).not.toBeNull();
+  });
+
+  it("rejects unknown types and extra fields at message boundaries", () => {
+    expect(parseSidepanelToBg({ type: "RUN_PROMPT", prompt: "x", mode: "act", evil: true })).toBeNull();
+    expect(parseSidepanelToBg({ type: "EVAL", code: "1+1" })).toBeNull();
+    expect(parseSidepanelToBg({ type: "RUN_PROMPT", prompt: "", mode: "act" })).toBeNull();
+    expect(SidepanelToBgMessageSchema.safeParse({ type: "HIGHLIGHT_STEP", stepIndex: -1 }).success).toBe(
+      false,
+    );
+  });
+
+  it("validates background <-> content messages", () => {
+    expect(BgToContentMessageSchema.safeParse({ type: "PING" }).success).toBe(true);
+    expect(BgToContentMessageSchema.safeParse({ type: "EXECUTE_ACTION" }).success).toBe(false);
+    expect(ContentToBgMessageSchema.safeParse({ type: "PONG" }).success).toBe(true);
+    expect(
+      ContentToBgMessageSchema.safeParse({ type: "DOM_DELTA", payload: { url: "https://a.test" } })
+        .success,
+    ).toBe(false);
+  });
+
+  it("validates DOM snapshot payloads", () => {
+    const payload = {
+      url: "https://example.com",
+      title: "Example",
+      viewport: { width: 1280, height: 720, scrollX: 0, scrollY: 0 },
+      elements: [
+        {
+          id: 1,
+          role: "button",
+          tag: "button",
+          label: "Search",
+          text: "Search",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 10, y: 20, width: 80, height: 32 },
+        },
+      ],
+      isDelta: false,
+    };
+    expect(DomSnapshotPayloadSchema.safeParse(payload).success).toBe(true);
+    expect(
+      DomSnapshotPayloadSchema.safeParse({ ...payload, elements: [{ ...payload.elements[0], value: "secret" }] })
+        .success,
+    ).toBe(false);
+  });
+});

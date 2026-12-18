@@ -1,0 +1,346 @@
+import type {
+  ActionStep,
+  AgentMode,
+  ElementMeta,
+  SafetyDecision,
+} from "./schema";
+
+/**
+ * ChromeDive deterministic Safety Gate.
+ *
+ * PURE MODULE — zero Chrome / DOM API dependencies so it can be exhaustively
+ * unit-tested. It never trusts the LLM's `riskLevel` alone: the background
+ * orchestrator calls `evaluateSafetyGate()` with LIVE element metadata read
+ * from the page right before any mutation.
+ */
+
+/* -------------------------------------------------------------------------- */
+/*  Sensitive keyword dictionaries (English + Arabic)                         */
+/* -------------------------------------------------------------------------- */
+
+export const SENSITIVE_EN_KEYWORDS = [
+  "delete",
+  "remove",
+  "destroy",
+  "send",
+  "submit",
+  "publish",
+  "pay",
+  "purchase",
+  "checkout",
+  "buy",
+  "transfer",
+  "confirm",
+  "revoke",
+] as const;
+
+export const SENSITIVE_AR_KEYWORDS = [
+  "حذف",
+  "إزالة",
+  "إرسال",
+  "نشر",
+  "دفع",
+  "شراء",
+  "تحويل",
+  "تأكيد",
+  "إلغاء نهائي",
+] as const;
+
+/**
+ * English matcher. Tolerates common inflections (deletes/deleted/deleting,
+ * submitted/submitting, transferred, paying, etc.) without matching arbitrary
+ * words that merely start with a keyword (e.g. "payload" is NOT "pay").
+ */
+const EN_INFLECTION = "(?:s|es|ed|d|ing|ting|ted|red|ying|ied|n)?";
+export const SENSITIVE_EN_REGEX = new RegExp(
+  `\\b(?:${SENSITIVE_EN_KEYWORDS.join("|")})${EN_INFLECTION}\\b`,
+  "i",
+);
+
+/** Normalize Arabic: strip diacritics/tatweel, unify alef/hamza forms, collapse spaces. */
+export function normalizeArabic(input: string): string {
+  return input
+    .replace(/[ً-ٰٟـ]/g, "") // harakat + tatweel
+    .replace(/[أإآٱ]/g, "ا") // أ إ آ ٱ -> ا
+    .replace(/ى/g, "ي") // ى -> ي
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const NORMALIZED_AR_KEYWORDS = SENSITIVE_AR_KEYWORDS.map(normalizeArabic);
+
+/** Split snake_case / kebab-case / dotted / camelCase identifiers into words. */
+function splitIdentifier(raw: string): string {
+  return raw
+    .replace(/[_\-./]+/g, " ")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+}
+
+export function matchesSensitiveKeyword(raw: string): boolean {
+  if (!raw) return false;
+  if (SENSITIVE_EN_REGEX.test(raw) || SENSITIVE_EN_REGEX.test(splitIdentifier(raw))) return true;
+  const normalized = normalizeArabic(raw);
+  return NORMALIZED_AR_KEYWORDS.some((kw) => normalized.includes(kw));
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Sensitive field detection (pure descriptor-based)                         */
+/* -------------------------------------------------------------------------- */
+
+export interface FieldDescriptor {
+  tag: string;
+  type?: string | undefined;
+  autocomplete?: string | undefined;
+  name?: string | undefined;
+  id?: string | undefined;
+  placeholder?: string | undefined;
+}
+
+const SENSITIVE_AUTOCOMPLETE_FRAGMENTS = [
+  "cc-",
+  "current-password",
+  "new-password",
+] as const;
+
+const SENSITIVE_FIELD_HINT_REGEX =
+  /pass(?:word|wd|code|phrase)|cvv|cvc|csc|card[\s_-]?number|credit[\s_-]?card|iban/i;
+
+/**
+ * True for password fields and credit-card-like fields. Such fields are
+ * masked in DOM snapshots and hard-blocked from programmatic typing.
+ */
+export function isSensitiveField(descriptor: FieldDescriptor): boolean {
+  const tag = descriptor.tag.toLowerCase();
+  if (tag !== "input" && tag !== "textarea") return false;
+  const type = (descriptor.type ?? "").toLowerCase();
+  if (type === "password") return true;
+  const autocomplete = (descriptor.autocomplete ?? "").toLowerCase();
+  if (SENSITIVE_AUTOCOMPLETE_FRAGMENTS.some((frag) => autocomplete.includes(frag))) {
+    return true;
+  }
+  const hints = [descriptor.name, descriptor.id, descriptor.placeholder]
+    .filter((v): v is string => typeof v === "string" && v.length > 0)
+    .join(" ");
+  return SENSITIVE_FIELD_HINT_REGEX.test(hints);
+}
+
+/** True for `<input type="hidden">` or aria-hidden-ish elements. */
+export function isHiddenInput(descriptor: FieldDescriptor): boolean {
+  return descriptor.tag.toLowerCase() === "input" && (descriptor.type ?? "").toLowerCase() === "hidden";
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Decision helpers                                                          */
+/* -------------------------------------------------------------------------- */
+
+const ALLOW_READONLY: SafetyDecision = {
+  decision: "allow",
+  reasonCode: "READ_ONLY_STEP",
+  reasonAr: "خطوة عرض فقط — لا يتم أي تعديل على الصفحة.",
+  reasonEn: "Read-only step — no page mutation.",
+};
+
+function requireConfirm(
+  reasonCode: string,
+  reasonEn: string,
+  reasonAr: string,
+): SafetyDecision {
+  return { decision: "require_confirm", reasonCode, reasonEn, reasonAr };
+}
+
+function block(reasonCode: string, reasonEn: string, reasonAr: string): SafetyDecision {
+  return { decision: "block", reasonCode, reasonEn, reasonAr };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Primary policy engine                                                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Evaluate a single plan step against LIVE element metadata and the active
+ * mode. Called post-Zod, pre-execution — for `click` and `type` it runs again
+ * immediately before the mutation.
+ *
+ * Precedence (for mutating steps `click` / `type`):
+ *  1. Hard-lock `guide` mode            -> block
+ *  2. Password / payment field typed    -> block
+ *  3. `ask_confirm` or `riskLevel=high` -> require_confirm
+ *  4. Sensitive keyword in metadata     -> require_confirm
+ *  5. Hidden / disabled target          -> require_confirm
+ *  6. Otherwise                         -> allow
+ */
+export function evaluateSafetyGate(
+  step: ActionStep,
+  elementMeta: ElementMeta | null,
+  activeMode: AgentMode,
+): SafetyDecision {
+  // --- Non-mutating step types -------------------------------------------
+  if (step.type === "ask_confirm") {
+    return requireConfirm(
+      "ASK_CONFIRM_STEP",
+      "The plan explicitly asks for your confirmation before continuing.",
+      "الخطة تطلب تأكيدك صراحةً قبل المتابعة.",
+    );
+  }
+  if (step.type === "done") {
+    return {
+      decision: "allow",
+      reasonCode: "PLAN_COMPLETE",
+      reasonAr: "اكتملت الخطة.",
+      reasonEn: "Plan complete.",
+    };
+  }
+  if (step.type === "highlight" || step.type === "scroll") {
+    // Pure visual guidance — never reads field values, never mutates the page.
+    return ALLOW_READONLY;
+  }
+
+  // --- Mutating steps: click | type --------------------------------------
+  // 1. Guide mode is hard-locked: executor refuses click/type unconditionally.
+  if (activeMode === "guide") {
+    return block(
+      "GUIDE_MODE_LOCK",
+      "Guide Me mode never clicks or types — only highlight and scroll are allowed.",
+      "وضع الإرشاد لا ينقر ولا يكتب إطلاقاً — يُسمح فقط بالإبراز والتمرير.",
+    );
+  }
+
+  // 2. Password / credit-card fields are never typed into.
+  if (step.type === "type") {
+    const descriptor: FieldDescriptor = {
+      tag: elementMeta?.tag ?? "input",
+      type: elementMeta?.type,
+      autocomplete: elementMeta?.autocomplete,
+      name: elementMeta?.name,
+      id: elementMeta?.id,
+      placeholder: elementMeta?.placeholder,
+    };
+    if (isSensitiveField(descriptor) || elementMeta?.type === "password") {
+      return block(
+        "SENSITIVE_FIELD_BLOCKED",
+        "ChromeDive never reads or types into password or payment card fields.",
+        "لا يقوم ChromeDive بقراءة أو الكتابة في حقول كلمات المرور أو بطاقات الدفع نهائياً.",
+      );
+    }
+  }
+
+  // 3. Explicit confirmation request or model-declared high risk.
+  if (step.riskLevel === "high") {
+    return requireConfirm(
+      "HIGH_RISK_STEP",
+      "The model marked this action as high risk.",
+      "صنّف النموذج هذا الإجراء بأنه عالي الخطورة.",
+    );
+  }
+
+  if (elementMeta) {
+    // 4. Sensitive action keywords in visible metadata (EN + AR).
+    const metadataStrings = [
+      elementMeta.label,
+      elementMeta.text,
+      elementMeta.ariaLabel,
+      elementMeta.title,
+      elementMeta.name,
+      elementMeta.id,
+      elementMeta.placeholder,
+    ].filter((v): v is string => typeof v === "string" && v.length > 0);
+
+    for (const value of metadataStrings) {
+      if (matchesSensitiveKeyword(value)) {
+        return requireConfirm(
+          "SENSITIVE_KEYWORD",
+          "The target looks like a sensitive action (delete / send / pay / confirm…).",
+          "يبدو أن الهدف إجراء حساس (حذف / إرسال / دفع / تأكيد…).",
+        );
+      }
+    }
+
+    // 5. Hidden or disabled targets.
+    if (elementMeta.disabled) {
+      return requireConfirm(
+        "TARGET_DISABLED",
+        "The target element is disabled — double-check before acting.",
+        "العنصر الهدف معطّل — تحقق جيداً قبل التنفيذ.",
+      );
+    }
+    if (elementMeta.hidden || elementMeta.type === "hidden") {
+      return requireConfirm(
+        "TARGET_HIDDEN",
+        "The target element is hidden — double-check before acting.",
+        "العنصر الهدف مخفي — تحقق جيداً قبل التنفيذ.",
+      );
+    }
+
+    // Clicking into a password / payment field still requires approval.
+    if (step.type === "click") {
+      const descriptor: FieldDescriptor = {
+        tag: elementMeta.tag,
+        type: elementMeta.type,
+        autocomplete: elementMeta.autocomplete,
+        name: elementMeta.name,
+        id: elementMeta.id,
+        placeholder: elementMeta.placeholder,
+      };
+      if (isSensitiveField(descriptor)) {
+        return requireConfirm(
+          "SENSITIVE_FIELD_FOCUS",
+          "This is a password or payment field — approve to focus it (never auto-filled).",
+          "هذا حقل كلمة مرور أو دفع — وافق على التركيز عليه (لن يُملأ تلقائياً أبداً).",
+        );
+      }
+    }
+  }
+
+  return {
+    decision: "allow",
+    reasonCode: "ALLOWED",
+    reasonAr: "إجراء مسموح ضمن الحدود الآمنة.",
+    reasonEn: "Action allowed within safe policy.",
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Secondary guard — live target presence                                    */
+/* -------------------------------------------------------------------------- */
+
+export interface TargetResolution {
+  exists: boolean;
+  connected: boolean;
+}
+
+const STEP_TYPES_REQUIRING_TARGET: ReadonlySet<ActionStep["type"]> = new Set([
+  "highlight",
+  "scroll",
+  "click",
+  "type",
+]);
+
+/**
+ * Secondary guard: rejects steps whose `targetId` is missing from the live
+ * WeakRef registry or detached from the DOM, or steps that need a target but
+ * have none.
+ */
+export function evaluateTargetPresence(
+  step: ActionStep,
+  resolution: TargetResolution | null,
+): SafetyDecision | null {
+  const needsTarget = STEP_TYPES_REQUIRING_TARGET.has(step.type);
+  if (step.targetId === null) {
+    if (needsTarget) {
+      return block(
+        "TARGET_REQUIRED",
+        "This step needs a target element but none was provided.",
+        "هذه الخطوة تحتاج عنصراً هدفاً ولم يتم تحديده.",
+      );
+    }
+    return null;
+  }
+  if (!resolution || !resolution.exists || !resolution.connected) {
+    return block(
+      "TARGET_MISSING_OR_DETACHED",
+      "The target element no longer exists on the page (it may have changed or navigated away).",
+      "العنصر الهدف لم يعد موجوداً في الصفحة (ربما تغيّر أو تم الانتقال لصفحة أخرى).",
+    );
+  }
+  return null;
+}

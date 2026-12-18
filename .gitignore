@@ -1,0 +1,29 @@
+# dependencies
+node_modules/
+
+# build output
+.output/
+dist/
+
+# wxt generated types
+.wxt/
+web-ext.config.ts
+
+# env & secrets — never commit real API keys
+.env
+.env.*
+!.env.example
+
+# logs & caches
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.vite/
+coverage/
+
+# editor / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

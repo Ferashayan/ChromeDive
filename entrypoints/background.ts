@@ -1,0 +1,834 @@
+import { browser } from "wxt/browser";
+import { defineBackground } from "wxt/utils/define-background";
+import { PlanError, generatePlan } from "@lib/llm";
+import {
+  evaluateSafetyGate,
+  evaluateTargetPresence,
+  type TargetResolution,
+} from "@lib/safetyGate";
+import {
+  BgStateSnapshotSchema,
+  DomSnapshotPayloadSchema,
+  ElementMetaSchema,
+  SETTINGS_STORAGE_KEY,
+  parseContentToBg,
+  parseSettings,
+  parseSidepanelToBg,
+  type ActionStep,
+  type AgentMode,
+  type AgentPlan,
+  type AgentState,
+  type BgStateSnapshot,
+  type ContentToBgMessage,
+  type DomSnapshotPayload,
+  type ElementMeta,
+  type ErrorInfo,
+  type Notice,
+  type OverlayTone,
+  type PendingConfirm,
+  type Settings,
+  type SidepanelToBgMessage,
+  type SiteAccess,
+  type StepRuntime,
+  type Trace,
+} from "@lib/schema";
+
+/**
+ * ChromeDive background service worker — the ONLY orchestrator.
+ *
+ *  - Owns the finite state machine per active plan:
+ *      IDLE -> PERCEIVING -> PLANNING -> AWAITING_CONFIRM -> EXECUTING
+ *           -> VERIFYING -> DONE | ERROR
+ *  - Lazily injects the runtime content script via scripting.executeScript.
+ *  - Calls Fireworks directly (no CORS, API key stays in the worker).
+ *  - Runs the deterministic Safety Gate against LIVE element metadata before
+ *    every mutation.
+ */
+
+const CONTENT_SCRIPT_FILE = "/content-scripts/content.js";
+const CONTENT_PING_ATTEMPTS = 12;
+const CONTENT_PING_DELAY_MS = 100;
+
+/* -------------------------------------------------------------------------- */
+/*  Session state                                                             */
+/* -------------------------------------------------------------------------- */
+
+interface Session {
+  tabId: number | null;
+  state: AgentState;
+  mode: AgentMode;
+  plan: AgentPlan | null;
+  steps: StepRuntime[];
+  currentStepIndex: number | null;
+  pendingConfirm: PendingConfirm | null;
+  error: ErrorInfo | null;
+  notice: Notice | null;
+  trace: Trace | null;
+  siteAccess: SiteAccess;
+}
+
+function createEmptySession(): Session {
+  return {
+    tabId: null,
+    state: "IDLE",
+    mode: "guide",
+    plan: null,
+    steps: [],
+    currentStepIndex: null,
+    pendingConfirm: null,
+    error: null,
+    notice: null,
+    trace: null,
+    siteAccess: "granted",
+  };
+}
+
+let session: Session = createEmptySession();
+/** Monotonic token; bumped on every new run / cancel to invalidate stale async flows. */
+let runToken = 0;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function snapshot(): BgStateSnapshot {
+  return BgStateSnapshotSchema.parse({
+    tabId: session.tabId,
+    state: session.state,
+    mode: session.mode,
+    plan: session.plan,
+    steps: session.steps,
+    currentStepIndex: session.currentStepIndex,
+    pendingConfirm: session.pendingConfirm,
+    error: session.error,
+    notice: session.notice,
+    trace: session.trace,
+    siteAccess: session.siteAccess,
+  });
+}
+
+function broadcast(): void {
+  void browser.runtime
+    .sendMessage({ type: "STATE_SNAPSHOT", state: snapshot() })
+    .catch(() => {
+      /* side panel closed — nothing listening */
+    });
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Bilingual error copy                                                      */
+/* -------------------------------------------------------------------------- */
+
+function errorInfo(code: string, detail?: string): ErrorInfo {
+  const suffix = detail ? ` (${detail.slice(0, 140)})` : "";
+  switch (code) {
+    case "RESTRICTED_URL":
+      return {
+        code,
+        messageEn: "ChromeDive cannot run on browser-internal or Web Store pages. Open a regular website and try again.",
+        messageAr: "لا يعمل ChromeDive على صفحات المتصفح الداخلية أو متجر الويب. افتح موقعاً عادياً وحاول مجدداً.",
+      };
+    case "NEEDS_HOST_PERMISSION":
+      return {
+        code,
+        messageEn: "ChromeDive needs access to this site. Tap “Grant access to this site”, then run again.",
+        messageAr: "يحتاج ChromeDive إلى صلاحية الوصول لهذا الموقع. اضغط «منح الوصول لهذا الموقع» ثم أعد المحاولة.",
+      };
+    case "INJECTION_FAILED":
+      return {
+        code,
+        messageEn: `Could not attach to this page${suffix}. Try reloading the tab and retrying.`,
+        messageAr: `تعذّر الاتصال بهذه الصفحة${suffix}. أعد تحميل التبويب وحاول مجدداً.`,
+      };
+    case "PERCEPTION_FAILED":
+      return {
+        code,
+        messageEn: "The page did not return a valid DOM snapshot. Reload the tab and retry.",
+        messageAr: "لم تُرجع الصفحة لقطة DOM صالحة. أعد تحميل التبويب وحاول مجدداً.",
+      };
+    case "MISSING_API_KEY":
+      return {
+        code,
+        messageEn: "Add your Fireworks API key in Settings, or enable Demo Mock Mode.",
+        messageAr: "أضف مفتاح Fireworks API في الإعدادات، أو فعّل وضع العرض التجريبي.",
+      };
+    case "INVALID_API_KEY":
+      return {
+        code,
+        messageEn: "Fireworks rejected the API key (401/403). Check it in Settings.",
+        messageAr: "رفض Fireworks مفتاح API (401/403). تحقق منه في الإعدادات.",
+      };
+    case "RATE_LIMITED":
+      return {
+        code,
+        messageEn: "Fireworks rate limit reached (429). Wait a moment and retry.",
+        messageAr: "تم بلوغ حد طلبات Fireworks (429). انتظر قليلاً ثم أعد المحاولة.",
+      };
+    case "TIMEOUT":
+      return {
+        code,
+        messageEn: "Fireworks did not respond in time. Check your connection and retry.",
+        messageAr: "لم يستجب Fireworks في الوقت المحدد. تحقق من اتصالك وأعد المحاولة.",
+      };
+    case "TRUNCATED":
+      return {
+        code,
+        messageEn: "The model hit its output limit and the plan was truncated. Try a simpler request.",
+        messageAr: "بلغ النموذج حد الإخراج واقتُطعت الخطة. جرّب طلباً أبسط.",
+      };
+    case "SCHEMA_INVALID":
+      return {
+        code,
+        messageEn: `The model returned a plan that failed strict validation${suffix}.`,
+        messageAr: `أرجع النموذج خطة لم تجتز التحقق الصارم${suffix}.`,
+      };
+    case "NETWORK_ERROR":
+      return {
+        code,
+        messageEn: `Network error contacting Fireworks${suffix}.`,
+        messageAr: `خطأ في الشبكة أثناء الاتصال بـ Fireworks${suffix}.`,
+      };
+    case "NO_ACTIVE_TAB":
+      return {
+        code,
+        messageEn: "No active browser tab was found.",
+        messageAr: "لم يتم العثور على تبويب نشط.",
+      };
+    default:
+      return {
+        code,
+        messageEn: `Something went wrong${suffix}.`,
+        messageAr: `حدث خطأ ما${suffix}.`,
+      };
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Settings & site access                                                    */
+/* -------------------------------------------------------------------------- */
+
+async function loadSettings(): Promise<Settings> {
+  try {
+    const stored = await browser.storage.local.get(SETTINGS_STORAGE_KEY);
+    return parseSettings(stored[SETTINGS_STORAGE_KEY]);
+  } catch {
+    return parseSettings(undefined);
+  }
+}
+
+function isRestrictedUrl(url: string): boolean {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  if (
+    lower.startsWith("chrome://") ||
+    lower.startsWith("chrome-extension://") ||
+    lower.startsWith("edge://") ||
+    lower.startsWith("about:") ||
+    lower.startsWith("devtools://") ||
+    lower.startsWith("view-source:") ||
+    lower.startsWith("chrome-search://")
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.hostname === "chromewebstore.google.com" ||
+      (parsed.hostname === "chrome.google.com" && parsed.pathname.startsWith("/webstore"))
+    ) {
+      return true;
+    }
+  } catch {
+    /* not a parseable URL */
+  }
+  return false;
+}
+
+function originPatternFor(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return `${parsed.origin}/*`;
+  } catch {
+    return null;
+  }
+}
+
+async function computeSiteAccess(url: string | undefined): Promise<SiteAccess> {
+  if (url && isRestrictedUrl(url)) return "restricted";
+  if (!url) return "needs_permission";
+  const pattern = originPatternFor(url);
+  if (!pattern) return "needs_permission";
+  try {
+    const granted = await browser.permissions.contains({ origins: [pattern] });
+    return granted ? "granted" : "needs_permission";
+  } catch {
+    return "needs_permission";
+  }
+}
+
+async function getActiveTab(): Promise<{ id: number; url: string | undefined; windowId: number } | null> {
+  try {
+    const tabs = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+    const tab = tabs[0];
+    if (!tab?.id) return null;
+    return { id: tab.id, url: tab.url, windowId: tab.windowId ?? -1 };
+  } catch {
+    return null;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Content script messaging & lazy injection                                 */
+/* -------------------------------------------------------------------------- */
+
+async function sendToContent<T = unknown>(tabId: number, message: unknown): Promise<T | null> {
+  try {
+    const response = (await browser.tabs.sendMessage(tabId, message)) as T | undefined;
+    return response ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function pingContent(tabId: number): Promise<boolean> {
+  const res = await sendToContent<{ ok?: boolean; pong?: boolean }>(tabId, { type: "PING" });
+  return Boolean(res?.ok && res.pong);
+}
+
+type InjectionFailureCode = "RESTRICTED_URL" | "NEEDS_HOST_PERMISSION" | "INJECTION_FAILED";
+
+type InjectionResult = { ok: true } | { ok: false; code: InjectionFailureCode; detail: string };
+
+const RESTRICTED_ERROR_REGEX =
+  /chrome:\/\/|edge:\/\/|chrome-extension:\/\/|extensions gallery|chrome web store|about:/i;
+
+/**
+ * Lazily inject the runtime content script (never auto-injected on <all_urls>).
+ * Pings first to avoid double injection.
+ */
+async function ensureContentScript(tabId: number): Promise<InjectionResult> {
+  if (await pingContent(tabId)) return { ok: true };
+  try {
+    await browser.scripting.executeScript({
+      target: { tabId },
+      files: [CONTENT_SCRIPT_FILE],
+    });
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    if (RESTRICTED_ERROR_REGEX.test(detail)) {
+      return { ok: false, code: "RESTRICTED_URL", detail };
+    }
+    const permissionLike = /cannot access|permission|missing host|not allowed/i.test(detail);
+    return {
+      ok: false,
+      code: permissionLike ? "NEEDS_HOST_PERMISSION" : "INJECTION_FAILED",
+      detail,
+    };
+  }
+  for (let attempt = 0; attempt < CONTENT_PING_ATTEMPTS; attempt++) {
+    if (await pingContent(tabId)) return { ok: true };
+    await sleep(CONTENT_PING_DELAY_MS);
+  }
+  return { ok: false, code: "INJECTION_FAILED", detail: "no PING response" };
+}
+
+async function resolveTarget(
+  tabId: number,
+  targetId: number,
+): Promise<{ resolution: TargetResolution | null; meta: ElementMeta | null }> {
+  const res = await sendToContent<{
+    ok?: boolean;
+    resolution?: TargetResolution;
+    meta?: unknown;
+  }>(tabId, { type: "RESOLVE_TARGET", requestId: crypto.randomUUID(), targetId });
+  if (!res?.ok) return { resolution: null, meta: null };
+  const resolution = res.resolution ?? null;
+  const parsedMeta = ElementMetaSchema.safeParse(res.meta);
+  return { resolution, meta: parsedMeta.success ? parsedMeta.data : null };
+}
+
+async function captureTabImage(windowId: number): Promise<string | null> {
+  try {
+    const dataUrl = await browser.tabs.captureVisibleTab(windowId, {
+      format: "jpeg",
+      quality: 70,
+    });
+    return typeof dataUrl === "string" && dataUrl.startsWith("data:image/") ? dataUrl : null;
+  } catch {
+    return null;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  State machine                                                             */
+/* -------------------------------------------------------------------------- */
+
+function setState(state: AgentState): void {
+  session.state = state;
+  broadcast();
+}
+
+function markStep(index: number, status: StepRuntime["status"], reasonCode: string | null): void {
+  session.steps = session.steps.map((step) =>
+    step.index === index ? { ...step, status, reasonCode } : step,
+  );
+  broadcast();
+}
+
+function fail(code: string, detail?: string): void {
+  session.state = "ERROR";
+  session.pendingConfirm = null;
+  session.error = errorInfo(code, detail);
+  broadcast();
+}
+
+function noticeFor(decision: { reasonCode: string; reasonEn: string; reasonAr: string }): Notice {
+  return {
+    code: decision.reasonCode,
+    messageEn: decision.reasonEn,
+    messageAr: decision.reasonAr,
+  };
+}
+
+async function stopTracking(tabId: number | null): Promise<void> {
+  if (tabId === null) return;
+  await sendToContent(tabId, { type: "SET_DELTA_TRACKING", enabled: false });
+  await sendToContent(tabId, { type: "CLEAR_OVERLAY" });
+}
+
+async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
+  const token = ++runToken;
+  const tab = await getActiveTab();
+  if (!tab) {
+    session = { ...createEmptySession(), mode };
+    fail("NO_ACTIVE_TAB");
+    return;
+  }
+
+  session = { ...createEmptySession(), tabId: tab.id, mode, state: "PERCEIVING" };
+  session.siteAccess = await computeSiteAccess(tab.url);
+  broadcast();
+
+  if (tab.url && isRestrictedUrl(tab.url)) {
+    fail("RESTRICTED_URL");
+    return;
+  }
+
+  // --- PERCEIVING ---------------------------------------------------------
+  const injection = await ensureContentScript(tab.id);
+  if (token !== runToken) return;
+  if (!injection.ok) {
+    if (injection.code === "NEEDS_HOST_PERMISSION") session.siteAccess = "needs_permission";
+    if (injection.code === "RESTRICTED_URL") session.siteAccess = "restricted";
+    fail(injection.code, injection.detail);
+    return;
+  }
+
+  const domRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tab.id, {
+    type: "EXTRACT_DOM",
+    requestId: crypto.randomUUID(),
+  });
+  if (token !== runToken) return;
+  const snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  if (!snapshotResult.success) {
+    fail("PERCEPTION_FAILED");
+    return;
+  }
+  const domSnapshot: DomSnapshotPayload = snapshotResult.data;
+
+  // --- PLANNING -----------------------------------------------------------
+  session.state = "PLANNING";
+  broadcast();
+
+  const settings = await loadSettings();
+  const liveApi = !settings.demoMode && settings.apiKey.trim().length > 0;
+  let tabImageDataUrl: string | null = null;
+  if (liveApi && settings.visionFallback) {
+    const looksVisual = /canvas|icon|image|visual|screenshot|أيقونة|صورة|رسم/i.test(prompt);
+    if (domSnapshot.elements.length === 0 || looksVisual) {
+      tabImageDataUrl = await captureTabImage(tab.windowId);
+    }
+  }
+
+  let planResult;
+  try {
+    planResult = await generatePlan(
+      {
+        prompt,
+        snapshot: domSnapshot,
+        mode,
+        language: settings.language,
+        apiKey: settings.apiKey,
+        model: settings.model,
+        visionFallback: settings.visionFallback,
+        tabImageDataUrl,
+      },
+      { demoMode: settings.demoMode },
+    );
+  } catch (err) {
+    if (token !== runToken) return;
+    if (err instanceof PlanError) {
+      fail(err.code, err.message);
+    } else {
+      fail("PLANNING_FAILED", err instanceof Error ? err.message : undefined);
+    }
+    return;
+  }
+  if (token !== runToken) return;
+
+  session.plan = planResult.plan;
+  session.steps = planResult.plan.steps.map((_, index) => ({
+    index,
+    status: "pending",
+    reasonCode: null,
+  }));
+  session.trace = {
+    rawPlanJson: planResult.rawJson,
+    elementCount: domSnapshot.elements.length,
+    latencyMs: planResult.latencyMs,
+    model: planResult.model,
+    usedVisionFallback: planResult.usedVisionFallback,
+    demo: planResult.demo,
+  };
+  session.currentStepIndex = 0;
+  broadcast();
+
+  await sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+  await processCurrentStep(token);
+}
+
+async function advance(token: number): Promise<void> {
+  if (token !== runToken) return;
+  if (session.currentStepIndex === null) return;
+  session.currentStepIndex += 1;
+  await sleep(350);
+  if (token !== runToken) return;
+  await processCurrentStep(token);
+}
+
+async function finish(): Promise<void> {
+  session.pendingConfirm = null;
+  await stopTracking(session.tabId);
+  setState("DONE");
+}
+
+/**
+ * Evaluate + execute the step at `session.currentStepIndex`.
+ * Deterministic Safety Gate runs here (post-Zod, pre-execution) on LIVE
+ * metadata resolved from the page.
+ */
+async function processCurrentStep(token: number): Promise<void> {
+  if (token !== runToken) return;
+  const plan = session.plan;
+  const tabId = session.tabId;
+  const index = session.currentStepIndex;
+  if (!plan || tabId === null || index === null) return;
+
+  if (index >= plan.steps.length) {
+    await finish();
+    return;
+  }
+  const step = plan.steps[index] as ActionStep;
+
+  if (step.type === "done") {
+    markStep(index, "done", "PLAN_COMPLETE");
+    await finish();
+    return;
+  }
+
+  markStep(index, "running", null);
+
+  // Resolve live target + metadata (WeakRef registry + isConnected).
+  let resolution: TargetResolution | null = null;
+  let meta: ElementMeta | null = null;
+  if (step.targetId !== null) {
+    const resolved = await resolveTarget(tabId, step.targetId);
+    if (token !== runToken) return;
+    resolution = resolved.resolution;
+    meta = resolved.meta;
+  }
+
+  // Secondary guard: missing / detached target.
+  const presence = evaluateTargetPresence(step, resolution);
+  if (presence) {
+    markStep(index, "blocked", presence.reasonCode);
+    session.notice = noticeFor(presence);
+    broadcast();
+    await advance(token);
+    return;
+  }
+
+  // Deterministic Safety Gate (never trusts LLM riskLevel alone).
+  const decision = evaluateSafetyGate(step, meta, session.mode);
+
+  if (decision.decision === "block") {
+    markStep(index, "blocked", decision.reasonCode);
+    session.notice = noticeFor(decision);
+    broadcast();
+    await advance(token);
+    return;
+  }
+
+  if (decision.decision === "require_confirm") {
+    session.pendingConfirm = {
+      stepIndex: index,
+      step,
+      decision,
+      targetLabel: meta?.label || meta?.text || step.instructionEn.slice(0, 90),
+    };
+    markStep(index, "awaiting_confirm", decision.reasonCode);
+    setState("AWAITING_CONFIRM");
+    await sendToContent(tabId, {
+      type: "SHOW_STEP",
+      stepIndex: index,
+      totalSteps: plan.steps.length,
+      step,
+      mode: session.mode,
+      tone: "confirm",
+      targetId: step.targetId,
+    });
+    return;
+  }
+
+  await executeCurrentStep(token);
+}
+
+async function executeCurrentStep(token: number): Promise<void> {
+  if (token !== runToken) return;
+  const plan = session.plan;
+  const tabId = session.tabId;
+  const index = session.currentStepIndex;
+  if (!plan || tabId === null || index === null) return;
+  const step = plan.steps[index] as ActionStep;
+
+  markStep(index, "running", null);
+  setState("EXECUTING");
+
+  const tone: OverlayTone = session.mode === "guide" ? "guide" : "act";
+  await sendToContent(tabId, {
+    type: "SHOW_STEP",
+    stepIndex: index,
+    totalSteps: plan.steps.length,
+    step,
+    mode: session.mode,
+    tone,
+    targetId: step.targetId,
+  });
+
+  const res = await sendToContent<{
+    ok?: boolean;
+    result?: { ok: boolean; error: string | null };
+  }>(tabId, {
+    type: "EXECUTE_ACTION",
+    stepIndex: index,
+    step,
+    mode: session.mode,
+  });
+  if (token !== runToken) return;
+
+  const result = res?.result;
+  if (!result?.ok) {
+    const code = result?.error ?? "EXECUTION_FAILED";
+    markStep(index, "error", code);
+    session.notice = {
+      code,
+      messageEn: `Step could not be executed (${code}).`,
+      messageAr: `تعذّر تنفيذ الخطوة (${code}).`,
+    };
+    broadcast();
+    await advance(token);
+    return;
+  }
+
+  // Let the overlay callout breathe (and smooth scroll settle) before advancing.
+  const dwell = step.type === "highlight" ? 1700 : step.type === "scroll" ? 850 : 650;
+  await sleep(dwell);
+  if (token !== runToken) return;
+
+  markStep(index, "done", "OK");
+
+  // --- VERIFYING: refresh the live DOM snapshot / registry ----------------
+  setState("VERIFYING");
+  const verifyRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
+    type: "EXTRACT_DOM",
+    requestId: crypto.randomUUID(),
+  });
+  if (token !== runToken) return;
+  const verified = DomSnapshotPayloadSchema.safeParse(verifyRes?.payload);
+  if (verified.success && session.trace) {
+    session.trace = { ...session.trace, elementCount: verified.data.elements.length };
+    broadcast();
+  }
+
+  await advance(token);
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Side Panel commands                                                       */
+/* -------------------------------------------------------------------------- */
+
+async function approveStep(): Promise<void> {
+  if (session.state !== "AWAITING_CONFIRM" || session.pendingConfirm === null) return;
+  const token = runToken;
+  session.pendingConfirm = null;
+  session.notice = null;
+  await executeCurrentStep(token);
+}
+
+async function skipStep(): Promise<void> {
+  if (session.state !== "AWAITING_CONFIRM" || session.pendingConfirm === null) return;
+  const token = runToken;
+  const index = session.pendingConfirm.stepIndex;
+  session.pendingConfirm = null;
+  markStep(index, "skipped", "USER_SKIPPED");
+  session.currentStepIndex = index + 1;
+  await sleep(150);
+  if (token !== runToken) return;
+  await processCurrentStep(token);
+}
+
+async function cancelPlan(): Promise<void> {
+  runToken++;
+  session.pendingConfirm = null;
+  session.currentStepIndex = null;
+  session.error = null;
+  session.notice = {
+    code: "CANCELLED",
+    messageEn: "Plan cancelled by user.",
+    messageAr: "تم إلغاء الخطة بواسطة المستخدم.",
+  };
+  await stopTracking(session.tabId);
+  setState("IDLE");
+}
+
+async function highlightStep(index: number): Promise<{ ok: boolean; error?: string }> {
+  const plan = session.plan;
+  const tabId = session.tabId;
+  if (!plan || tabId === null || index < 0 || index >= plan.steps.length) {
+    return { ok: false, error: "NO_SUCH_STEP" };
+  }
+  const step = plan.steps[index] as ActionStep;
+  let meta: ElementMeta | null = null;
+  if (step.targetId !== null) {
+    const resolved = await resolveTarget(tabId, step.targetId);
+    meta = resolved.meta;
+  }
+  const decision = evaluateSafetyGate(step, meta, session.mode);
+  const tone: OverlayTone =
+    decision.decision === "require_confirm" ? "confirm" : session.mode === "guide" ? "guide" : "act";
+  await sendToContent(tabId, {
+    type: "SHOW_STEP",
+    stepIndex: index,
+    totalSteps: plan.steps.length,
+    step,
+    mode: session.mode,
+    tone,
+    targetId: step.targetId,
+  });
+  return { ok: true };
+}
+
+async function handleContentMessage(message: ContentToBgMessage): Promise<void> {
+  if (message.type === "DOM_DELTA") {
+    // If the page changed under a pending confirmation, re-validate the target.
+    const pending = session.pendingConfirm;
+    if (
+      session.state === "AWAITING_CONFIRM" &&
+      pending !== null &&
+      pending.step.targetId !== null &&
+      message.payload.removedIds?.includes(pending.step.targetId)
+    ) {
+      const tabId = session.tabId;
+      session.pendingConfirm = null;
+      markStep(pending.stepIndex, "skipped", "TARGET_CHANGED");
+      session.notice = {
+        code: "TARGET_CHANGED",
+        messageEn: "The page changed and the target disappeared — step skipped safely.",
+        messageAr: "تغيّرت الصفحة واختفى العنصر الهدف — تم تخطي الخطوة بأمان.",
+      };
+      await stopTracking(tabId);
+      setState("IDLE");
+    }
+  }
+}
+
+async function handleSidepanelMessage(
+  message: SidepanelToBgMessage,
+): Promise<Record<string, unknown>> {
+  switch (message.type) {
+    case "GET_STATE": {
+      const tab = await getActiveTab();
+      if (tab) {
+        session.siteAccess = await computeSiteAccess(tab.url);
+      }
+      broadcast();
+      return { ok: true, state: snapshot() };
+    }
+    case "RUN_PROMPT":
+      void runPrompt(message.prompt, message.mode);
+      return { ok: true };
+    case "APPROVE_STEP":
+      void approveStep();
+      return { ok: true };
+    case "SKIP_STEP":
+      void skipStep();
+      return { ok: true };
+    case "CANCEL_PLAN":
+      await cancelPlan();
+      return { ok: true };
+    case "HIGHLIGHT_STEP":
+      return highlightStep(message.stepIndex);
+    case "CLEAR_OVERLAY":
+      await sendToContent(session.tabId ?? (await getActiveTab())?.id ?? -1, {
+        type: "CLEAR_OVERLAY",
+      });
+      return { ok: true };
+    case "CHECK_SITE_ACCESS": {
+      const tab = await getActiveTab();
+      if (tab) {
+        session.siteAccess = await computeSiteAccess(tab.url);
+        if (session.tabId === null) session.tabId = tab.id;
+        broadcast();
+      }
+      return { ok: true, siteAccess: session.siteAccess };
+    }
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Background entry                                                          */
+/* -------------------------------------------------------------------------- */
+
+export default defineBackground(() => {
+  const openPanelOnAction = (): void => {
+    void browser.sidePanel
+      .setPanelBehavior({ openPanelOnActionClick: true })
+      .catch(() => {
+        /* older Chromium without sidePanel.setPanelBehavior */
+      });
+  };
+  openPanelOnAction();
+  browser.runtime.onInstalled.addListener(openPanelOnAction);
+
+  browser.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
+    const sideMsg = parseSidepanelToBg(rawMessage);
+    if (sideMsg) {
+      void handleSidepanelMessage(sideMsg)
+        .then((response) => sendResponse(response))
+        .catch((err) =>
+          sendResponse({ ok: false, error: err instanceof Error ? err.message : "INTERNAL_ERROR" }),
+        );
+      return true;
+    }
+    const contentMsg = parseContentToBg(rawMessage);
+    if (contentMsg) {
+      void handleContentMessage(contentMsg)
+        .then(() => sendResponse({ ok: true }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+    // Not a ChromeDive message (e.g. our own STATE_SNAPSHOT broadcast).
+    return false;
+  });
+});

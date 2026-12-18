@@ -1,0 +1,416 @@
+import { z } from "zod";
+
+/* -------------------------------------------------------------------------- */
+/*  Core enums                                                                */
+/* -------------------------------------------------------------------------- */
+
+export const AgentModeSchema = z.enum(["guide", "act"]);
+export type AgentMode = z.infer<typeof AgentModeSchema>;
+
+export const ElementRoleSchema = z.enum([
+  "button",
+  "link",
+  "input",
+  "textarea",
+  "select",
+  "checkbox",
+  "radio",
+  "other",
+]);
+export type ElementRole = z.infer<typeof ElementRoleSchema>;
+
+export const RiskLevelSchema = z.enum(["low", "medium", "high"]);
+export type RiskLevel = z.infer<typeof RiskLevelSchema>;
+
+export const ActionStepTypeSchema = z.enum([
+  "highlight",
+  "click",
+  "type",
+  "scroll",
+  "ask_confirm",
+  "done",
+]);
+export type ActionStepType = z.infer<typeof ActionStepTypeSchema>;
+
+export const OverlayToneSchema = z.enum(["guide", "act", "confirm"]);
+export type OverlayTone = z.infer<typeof OverlayToneSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*  DOM snapshot                                                              */
+/* -------------------------------------------------------------------------- */
+
+export const RectSchema = z.strictObject({
+  x: z.number(),
+  y: z.number(),
+  width: z.number().nonnegative(),
+  height: z.number().nonnegative(),
+});
+export type Rect = z.infer<typeof RectSchema>;
+
+export const DomElementSnapshotSchema = z.strictObject({
+  id: z.number().int().positive(),
+  role: ElementRoleSchema,
+  tag: z.string().max(24),
+  type: z.string().max(32).optional(),
+  label: z.string().max(120),
+  text: z.string().max(120),
+  placeholder: z.string().max(120).optional(),
+  /** True when the element is a sensitive field whose value is redacted. */
+  valueMasked: z.boolean(),
+  disabled: z.boolean(),
+  autocomplete: z.string().max(64).optional(),
+  rect: RectSchema,
+});
+export type DomElementSnapshot = z.infer<typeof DomElementSnapshotSchema>;
+
+export const DomSnapshotPayloadSchema = z.strictObject({
+  url: z.string().max(2048),
+  title: z.string().max(300),
+  viewport: z.strictObject({
+    width: z.number().nonnegative(),
+    height: z.number().nonnegative(),
+    scrollX: z.number(),
+    scrollY: z.number(),
+  }),
+  elements: z.array(DomElementSnapshotSchema).max(120),
+  isDelta: z.boolean(),
+  removedIds: z.array(z.number().int().positive()).optional(),
+});
+export type DomSnapshotPayload = z.infer<typeof DomSnapshotPayloadSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*  Element metadata (used by the deterministic safety gate)                  */
+/* -------------------------------------------------------------------------- */
+
+export const ElementMetaSchema = z.strictObject({
+  role: ElementRoleSchema,
+  tag: z.string().max(24),
+  type: z.string().max(32).optional(),
+  label: z.string().max(200),
+  text: z.string().max(200),
+  name: z.string().max(120).optional(),
+  id: z.string().max(120).optional(),
+  placeholder: z.string().max(200).optional(),
+  ariaLabel: z.string().max(200).optional(),
+  title: z.string().max(200).optional(),
+  autocomplete: z.string().max(64).optional(),
+  disabled: z.boolean(),
+  hidden: z.boolean(),
+});
+export type ElementMeta = z.infer<typeof ElementMetaSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*  Agent plan — the ONLY shape the LLM is allowed to return                  */
+/* -------------------------------------------------------------------------- */
+
+export const ActionStepSchema = z.strictObject({
+  type: ActionStepTypeSchema,
+  targetId: z.number().int().positive().nullable(),
+  text: z.string().max(400).nullable(),
+  instructionAr: z.string().min(1).max(180),
+  instructionEn: z.string().min(1).max(180),
+  riskLevel: RiskLevelSchema,
+});
+export type ActionStep = z.infer<typeof ActionStepSchema>;
+
+export const AgentPlanSchema = z.strictObject({
+  summary: z.string().min(1).max(200),
+  mode: AgentModeSchema,
+  steps: z.array(ActionStepSchema).min(1).max(6),
+});
+export type AgentPlan = z.infer<typeof AgentPlanSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*  Safety gate decision                                                      */
+/* -------------------------------------------------------------------------- */
+
+export const SafetyDecisionSchema = z.strictObject({
+  decision: z.enum(["allow", "require_confirm", "block"]),
+  reasonCode: z.string().min(1).max(64),
+  reasonAr: z.string().min(1).max(240),
+  reasonEn: z.string().min(1).max(240),
+});
+export type SafetyDecision = z.infer<typeof SafetyDecisionSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*  JSON Schema export for Fireworks structured outputs                       */
+/* -------------------------------------------------------------------------- */
+
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Recursively harden a JSON Schema for strict structured-output enforcement:
+ * every object gets `additionalProperties: false` and `required` listing all
+ * of its properties (OpenAI/Fireworks strict mode requirement).
+ */
+function enforceStrictObjects(node: unknown): void {
+  if (Array.isArray(node)) {
+    for (const item of node) enforceStrictObjects(item);
+    return;
+  }
+  if (!isRecord(node)) return;
+  for (const value of Object.values(node)) enforceStrictObjects(value);
+  const props = node.properties;
+  if (isRecord(props)) {
+    node.additionalProperties = false;
+    node.required = Object.keys(props);
+  }
+}
+
+/**
+ * Returns a Fireworks-compatible JSON Schema for `AgentPlanSchema`.
+ * Uses Zod v4's native `z.toJSONSchema()` (draft-07 target — widest provider
+ * compatibility), then enforces `additionalProperties: false` + full
+ * `required` arrays on every object. No external `$ref` is emitted because
+ * the schema is inlined by Zod's generator.
+ */
+export function getAgentPlanJsonSchema(): JsonRecord {
+  const raw = z.toJSONSchema(AgentPlanSchema, {
+    target: "draft-7",
+    io: "output",
+  }) as JsonRecord;
+  // Drop `$schema` meta key; Fireworks/OpenAI reject or ignore it inconsistently.
+  const cloned = structuredClone(raw);
+  delete cloned.$schema;
+  enforceStrictObjects(cloned);
+  return cloned;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Background state machine contracts                                        */
+/* -------------------------------------------------------------------------- */
+
+export const AgentStateSchema = z.enum([
+  "IDLE",
+  "PERCEIVING",
+  "PLANNING",
+  "AWAITING_CONFIRM",
+  "EXECUTING",
+  "VERIFYING",
+  "DONE",
+  "ERROR",
+]);
+export type AgentState = z.infer<typeof AgentStateSchema>;
+
+export const StepStatusSchema = z.enum([
+  "pending",
+  "running",
+  "awaiting_confirm",
+  "done",
+  "skipped",
+  "blocked",
+  "error",
+]);
+export type StepStatus = z.infer<typeof StepStatusSchema>;
+
+export const StepRuntimeSchema = z.strictObject({
+  index: z.number().int().nonnegative(),
+  status: StepStatusSchema,
+  reasonCode: z.string().max(64).nullable(),
+});
+export type StepRuntime = z.infer<typeof StepRuntimeSchema>;
+
+export const PendingConfirmSchema = z.strictObject({
+  stepIndex: z.number().int().nonnegative(),
+  step: ActionStepSchema,
+  decision: SafetyDecisionSchema,
+  targetLabel: z.string().max(200),
+});
+export type PendingConfirm = z.infer<typeof PendingConfirmSchema>;
+
+export const ErrorInfoSchema = z.strictObject({
+  code: z.string().max(64),
+  messageEn: z.string().max(400),
+  messageAr: z.string().max(400),
+});
+export type ErrorInfo = z.infer<typeof ErrorInfoSchema>;
+
+export const NoticeSchema = z.strictObject({
+  code: z.string().max(64),
+  messageEn: z.string().max(300),
+  messageAr: z.string().max(300),
+});
+export type Notice = z.infer<typeof NoticeSchema>;
+
+export const TraceSchema = z.strictObject({
+  rawPlanJson: z.string().nullable(),
+  elementCount: z.number().int().nonnegative(),
+  latencyMs: z.number().nullable(),
+  model: z.string().nullable(),
+  usedVisionFallback: z.boolean(),
+  demo: z.boolean(),
+});
+export type Trace = z.infer<typeof TraceSchema>;
+
+export const SiteAccessSchema = z.enum(["granted", "needs_permission", "restricted"]);
+export type SiteAccess = z.infer<typeof SiteAccessSchema>;
+
+export const BgStateSnapshotSchema = z.strictObject({
+  tabId: z.number().int().nullable(),
+  state: AgentStateSchema,
+  mode: AgentModeSchema,
+  plan: AgentPlanSchema.nullable(),
+  steps: z.array(StepRuntimeSchema),
+  currentStepIndex: z.number().int().nullable(),
+  pendingConfirm: PendingConfirmSchema.nullable(),
+  error: ErrorInfoSchema.nullable(),
+  notice: NoticeSchema.nullable(),
+  trace: TraceSchema.nullable(),
+  siteAccess: SiteAccessSchema,
+});
+export type BgStateSnapshot = z.infer<typeof BgStateSnapshotSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*  Settings (stored ONLY in chrome.storage.local)                            */
+/* -------------------------------------------------------------------------- */
+
+export const LanguageSchema = z.enum(["ar", "en"]);
+export type Language = z.infer<typeof LanguageSchema>;
+
+export const SettingsSchema = z.strictObject({
+  apiKey: z.string().max(512),
+  model: z.string().min(1).max(160),
+  visionFallback: z.boolean(),
+  demoMode: z.boolean(),
+  language: LanguageSchema,
+});
+export type Settings = z.infer<typeof SettingsSchema>;
+
+export const SETTINGS_STORAGE_KEY = "chromedive_settings" as const;
+
+export const DEFAULT_MODEL = "accounts/fireworks/models/deepseek-v4p1-flash";
+export const VISION_MODEL = "accounts/fireworks/models/glm-5p3-flash";
+export const MODEL_OPTIONS = [
+  { id: DEFAULT_MODEL, label: "DeepSeek V4.1 Flash (text, fast)" },
+  { id: VISION_MODEL, label: "GLM 5.3 Flash (vision-capable)" },
+] as const;
+
+export const DEFAULT_SETTINGS: Settings = {
+  apiKey: "",
+  model: DEFAULT_MODEL,
+  visionFallback: false,
+  demoMode: true,
+  language: "en",
+};
+
+/* -------------------------------------------------------------------------- */
+/*  Message contracts (validated on EVERY boundary)                           */
+/* -------------------------------------------------------------------------- */
+
+/** Side Panel -> Background */
+export const SidepanelToBgMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("RUN_PROMPT"),
+    prompt: z.string().min(1).max(1000),
+    mode: AgentModeSchema,
+  }),
+  z.strictObject({ type: z.literal("APPROVE_STEP") }),
+  z.strictObject({ type: z.literal("SKIP_STEP") }),
+  z.strictObject({ type: z.literal("CANCEL_PLAN") }),
+  z.strictObject({ type: z.literal("GET_STATE") }),
+  z.strictObject({
+    type: z.literal("HIGHLIGHT_STEP"),
+    stepIndex: z.number().int().nonnegative(),
+  }),
+  z.strictObject({ type: z.literal("CLEAR_OVERLAY") }),
+  z.strictObject({ type: z.literal("CHECK_SITE_ACCESS") }),
+]);
+export type SidepanelToBgMessage = z.infer<typeof SidepanelToBgMessageSchema>;
+
+/** Background -> Content script (via browser.tabs.sendMessage) */
+export const BgToContentMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("PING") }),
+  z.strictObject({ type: z.literal("EXTRACT_DOM"), requestId: z.string().max(64) }),
+  z.strictObject({
+    type: z.literal("RESOLVE_TARGET"),
+    requestId: z.string().max(64),
+    targetId: z.number().int().positive(),
+  }),
+  z.strictObject({
+    type: z.literal("SHOW_STEP"),
+    stepIndex: z.number().int().nonnegative(),
+    totalSteps: z.number().int().positive(),
+    step: ActionStepSchema,
+    mode: AgentModeSchema,
+    tone: OverlayToneSchema,
+    targetId: z.number().int().positive().nullable(),
+  }),
+  z.strictObject({
+    type: z.literal("EXECUTE_ACTION"),
+    stepIndex: z.number().int().nonnegative(),
+    step: ActionStepSchema,
+    mode: AgentModeSchema,
+  }),
+  z.strictObject({ type: z.literal("CLEAR_OVERLAY") }),
+  z.strictObject({ type: z.literal("SET_DELTA_TRACKING"), enabled: z.boolean() }),
+]);
+export type BgToContentMessage = z.infer<typeof BgToContentMessageSchema>;
+
+/** Content script -> Background (runtime.sendMessage) */
+export const ContentToBgMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("PONG") }),
+  z.strictObject({
+    type: z.literal("DOM_SNAPSHOT"),
+    requestId: z.string().max(64),
+    payload: DomSnapshotPayloadSchema,
+  }),
+  z.strictObject({
+    type: z.literal("DOM_DELTA"),
+    payload: DomSnapshotPayloadSchema,
+  }),
+  z.strictObject({
+    type: z.literal("ACTION_RESULT"),
+    stepIndex: z.number().int().nonnegative(),
+    ok: z.boolean(),
+    error: z.string().max(200).nullable(),
+  }),
+]);
+export type ContentToBgMessage = z.infer<typeof ContentToBgMessageSchema>;
+
+/** Background -> Side Panel (runtime.sendMessage broadcast) */
+export const BgToSidepanelMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("STATE_SNAPSHOT"),
+    state: BgStateSnapshotSchema,
+  }),
+]);
+export type BgToSidepanelMessage = z.infer<typeof BgToSidepanelMessageSchema>;
+
+/* -------------------------------------------------------------------------- */
+/*  Safe parse helpers                                                        */
+/* -------------------------------------------------------------------------- */
+
+export function parseSidepanelToBg(input: unknown): SidepanelToBgMessage | null {
+  const result = SidepanelToBgMessageSchema.safeParse(input);
+  return result.success ? result.data : null;
+}
+
+export function parseContentToBg(input: unknown): ContentToBgMessage | null {
+  const result = ContentToBgMessageSchema.safeParse(input);
+  return result.success ? result.data : null;
+}
+
+export function parseBgToContent(input: unknown): BgToContentMessage | null {
+  const result = BgToContentMessageSchema.safeParse(input);
+  return result.success ? result.data : null;
+}
+
+export function parseBgToSidepanel(input: unknown): BgToSidepanelMessage | null {
+  const result = BgToSidepanelMessageSchema.safeParse(input);
+  return result.success ? result.data : null;
+}
+
+export function parseAgentPlan(input: unknown): AgentPlan | null {
+  const result = AgentPlanSchema.safeParse(input);
+  return result.success ? result.data : null;
+}
+
+export function parseSettings(input: unknown): Settings {
+  const result = SettingsSchema.safeParse(input);
+  if (!result.success) return { ...DEFAULT_SETTINGS };
+  return result.data;
+}

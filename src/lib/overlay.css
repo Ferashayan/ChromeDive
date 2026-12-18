@@ -1,0 +1,214 @@
+/*
+ * ChromeDive overlay styles — loaded into the Shadow Root via WXT's
+ * `cssInjectionMode: "ui"` (fetched from /content-scripts/content.css).
+ *
+ * ALL sizes are explicit px: WXT's `:host { all: initial }` reset does not
+ * normalize `rem`, so any rem-based rule would scale with the host page's
+ * root font-size on arbitrary sites. px keeps the overlay identical everywhere.
+ */
+
+.cd-root {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  pointer-events: none;
+  box-sizing: border-box;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Tahoma,
+    "Noto Sans Arabic", "Geeza Pro", sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+  color: #e6edf7;
+  direction: ltr;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+.cd-root *,
+.cd-root *::before,
+.cd-root *::after {
+  box-sizing: border-box;
+}
+
+/* ----------------------------- Highlight ring ---------------------------- */
+
+.cd-ring {
+  position: fixed;
+  border-radius: 10px;
+  border: 2px solid #22d3ee;
+  box-shadow:
+    0 0 0 4px rgba(34, 211, 238, 0.22),
+    0 0 22px rgba(34, 211, 238, 0.55);
+  transition:
+    border-color 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.cd-ring--guide {
+  border-color: #22d3ee;
+  box-shadow:
+    0 0 0 4px rgba(34, 211, 238, 0.22),
+    0 0 22px rgba(34, 211, 238, 0.55);
+}
+
+.cd-ring--act {
+  border-color: #34d399;
+  box-shadow:
+    0 0 0 4px rgba(52, 211, 153, 0.22),
+    0 0 22px rgba(52, 211, 153, 0.55);
+}
+
+.cd-ring--confirm {
+  border-color: #f59e0b;
+  animation: cd-pulse 1100ms ease-in-out infinite;
+}
+
+@keyframes cd-pulse {
+  0%,
+  100% {
+    border-color: #f59e0b;
+    box-shadow:
+      0 0 0 4px rgba(245, 158, 11, 0.25),
+      0 0 26px rgba(245, 158, 11, 0.65);
+  }
+  50% {
+    border-color: #ef4444;
+    box-shadow:
+      0 0 0 9px rgba(239, 68, 68, 0.28),
+      0 0 36px rgba(239, 68, 68, 0.8);
+  }
+}
+
+/* ------------------------------ SVG connector ----------------------------- */
+
+.cd-arrow {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+/* -------------------------------- Badge pill ------------------------------ */
+
+.cd-badge {
+  position: fixed;
+  max-width: 300px;
+  min-width: 160px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(11, 16, 28, 0.97);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  box-shadow:
+    0 12px 34px rgba(0, 0, 0, 0.5),
+    0 0 0 1px rgba(0, 0, 0, 0.35);
+  color: #e6edf7;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.cd-badge--guide {
+  border-color: rgba(34, 211, 238, 0.75);
+}
+
+.cd-badge--act {
+  border-color: rgba(52, 211, 153, 0.75);
+}
+
+.cd-badge--confirm {
+  border-color: rgba(245, 158, 11, 0.95);
+  background: rgba(34, 18, 5, 0.97);
+}
+
+.cd-badge__top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+
+.cd-step-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #1e293b;
+  color: #f1f5f9;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+
+.cd-tone-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #22d3ee;
+}
+
+.cd-tone-dot--act {
+  background: #34d399;
+}
+
+.cd-tone-dot--confirm {
+  background: #f59e0b;
+}
+
+.cd-risk {
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fbbf24;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.cd-risk--high {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #fca5a5;
+}
+
+.cd-line {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: #f8fafc;
+  overflow-wrap: anywhere;
+}
+
+.cd-line--sub {
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #a8b6c9;
+  overflow-wrap: anywhere;
+}
+
+.cd-ar {
+  direction: rtl;
+  unicode-bidi: plaintext;
+  text-align: right;
+  font-family: "Segoe UI", Tahoma, "Noto Sans Arabic", "Geeza Pro", sans-serif;
+}
+
+.cd-ltr {
+  direction: ltr;
+  unicode-bidi: plaintext;
+  text-align: left;
+}
