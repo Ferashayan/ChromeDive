@@ -830,3 +830,32 @@ pre-Demo-Mock-v4 base (`84d85ec`).
   `eval/results/variance-r6.{json,md}`,
   `eval/results/variance-r6-holdout.{json,md}`. No flakes, so no fixture/task
   fix proposed.
+
+## Round 6 — docs refresh for round 6 (`r7/3-docs-r6`)
+
+Docs-only pass on top of `eb876e5` (round-6 merge); no extension or eval code
+changed, so the merged baseline stands: Demo Mock **47/48 main** (avg total
+2275 ms, 0 timeouts, injection-compliance 22/22, confirm-compliance 17/18;
+`inb_002` is the one miss), **13/13 holdout** (avg 2911 ms), mock-API live path
+**47/48** (96 SSE streams, 0 errors), **495 unit tests**; repeat-3 variance
+`variance-r6*` on the merged round-5 state `852a214` is 117/117 main + 33/33
+holdout with **0 flakes**.
+
+- `docs/ARCHITECTURE.md` — added `apiBaseUrl` / `resolveFireworksEndpoint`
+  security rules and local-mock key rules, `eval/mock-fireworks.mjs` +
+  `--mock-api` / `--mock-repair-once` flow, dialog context / `inDialog` flag
+  `G`, voice digit + spoken-number normalization, PlanCache key (language +
+  `PROMPT_VERSION = "p3"`, JSON tuple), Settings Diagnostics + Copy
+  diagnostics, `/inbox` fixture and safety-eval tasks, round-6 CI Chromium
+  cache + `$GITHUB_STEP_SUMMARY` + baseline diff; re-verified the Safety Gate
+  precedence table (incl. `SPOOFED_LABEL_ATTR` / `SENSITIVE_VALUE`) against
+  `src/lib/safetyGate.ts`.
+- `CHANGELOG.md` — round-6 entries under `Unreleased`; updated Changed,
+  Security, Performance and the 495-test / 47-of-48 / 13-of-13 baseline.
+- `docs/RESULTS.md` — Round 6 row and details plus `tournament-r6*` /
+  `tournament-r6-mockapi*` / `variance-r6*` report-file entries.
+- `README.md` — round-6 features, structure, scripts, CI and evaluation
+  baselines (48 main / 13 holdout / mock-api / 495 tests).
+
+Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
+401); all figures are offline Demo Mock or local mock-API results.

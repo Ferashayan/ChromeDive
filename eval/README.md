@@ -343,9 +343,9 @@ pnpm eval:demo --holdout --tag r3-holdout
 node eval/run.mjs --demo --holdout --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile <temp-dir>
 ```
 
-Under Demo Mock some holdout tasks fail by design (the mock is not goal-aware);
-that is expected — holdout is meant for live-model comparison and must simply
-complete without hanging.
+Under Demo Mock the mock is deterministic but heuristic (not a model): round 6
+passes 47/48 main (only `inb_002` fails) and 13/13 holdout. Holdout is
+primarily meant for live-model comparison and must complete without hanging.
 
 ### Pre-flight task validation (`--validate-tasks`)
 
@@ -470,9 +470,10 @@ push/PR:
 
 The profile directory must exist before the runner starts (it is git-ignored
 for local runs, so CI creates a throwaway one under `$RUNNER_TEMP`). The
-`--demo` run uses Demo Mock plans, which are not goal-aware and fail some tasks
-by design; the runner exits `0` unless `--fail-under` is passed, so the job
-gates on the harness running end-to-end, not on the demo pass rate. Live
+`--demo` run uses deterministic Demo Mock plans (heuristic, not a model), so a
+task can still fail (round 6: 47/48, `inb_002`); the runner exits `0` unless
+`--fail-under` is passed, so the job gates on the harness running end-to-end,
+not on the demo pass rate. Live
 model comparison runs locally by default (the key lives only in the eval
 profile), or on GitHub Actions via the manual `live-eval` workflow below.
 

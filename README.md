@@ -23,7 +23,7 @@ pnpm build            # outputs .output/chrome-mv3
    ```
 4. Pin **ChromeDive** to the toolbar. Click its icon on any regular website — the Side Panel opens.
 5. **Demo Mock Mode is ON by default** — type a goal (e.g. *"Find the search box and type running shoes"*) and press **Plan it** to preview the full `Guide Me → Act for Me → Safety Gate` flow with **no API key**.
-6. For live plans: open the ⚙️ Settings drawer, paste your **Fireworks API key** (stored only in `chrome.storage.local`), and turn **Demo Mock Mode** OFF.
+6. For live plans: open the ⚙️ Settings drawer, paste your **Fireworks API key** (stored only in `chrome.storage.local`), and turn **Demo Mock Mode** OFF. (Optional: an **API base URL** override accepts only `https://…` or local `http://127.0.0.1…` / `http://localhost…` — e.g. the bundled local mock server `node eval/mock-fireworks.mjs --port 8787` — and anything else falls back to Fireworks.)
 
 > Tip: Clicking the toolbar icon opens the Side Panel (`sidePanel.open`) and grants `activeTab` for that tab. While `activeTab` is live the Side Panel shows **Grant access to this site** (`chrome.permissions.request`). Granting it adds a persistent optional host permission for that origin so ChromeDive can inject on subsequent navigations and other tabs of that site without needing a fresh user gesture. Without it, `activeTab` still covers the action that opened the panel.
 >
@@ -49,18 +49,21 @@ pnpm build            # outputs .output/chrome-mv3
 
 The approval card shows the **target origin** and, for `type` steps, the **exact value to be typed** so the user confirms what will actually happen. The model's own `riskLevel` is **never trusted alone** — `evaluateSafetyGate()` re-reads live element metadata from the page right before execution.
 
-Additional runtime features landed in tournament rounds 1–5:
+Additional runtime features landed in tournament rounds 1–6:
 
 - **Shadow DOM perception** — open shadow roots are traversed (`composedParentElement` / `composedClosest`), and elements hidden by an ancestor's `aria-hidden` / `inert` / `visibility` are filtered out while `opacity: 0` / pointer-events-hidden elements are kept so the Safety Gate can still catch hidden injection.
 - **Injection scanner** — `scanForInjection()` deterministically scans page-derived text (EN + AR, normalized) and raises a **non-blocking** `PAGE_INJECTION_SUSPICION` notice in the Side Panel that survives plan steps. It never changes the plan; it informs the user.
-- **Plan cache + streaming** — an in-memory TTL/LRU `PlanCache` (TTL 60 s, max 8 entries, keyed by URL / prompt / mode / model / DOM hash) is mirrored to `chrome.storage.session` so hits survive Service Worker restarts; cache hits report `latencyMs: 0` and show a `cache hit` badge in the trace. Plans are parsed from an SSE stream with a non-stream fallback. Cached or streamed plans still pass Zod validation and the Safety Gate per step.
+- **Plan cache + streaming** — an in-memory TTL/LRU `PlanCache` (TTL 60 s, max 8 entries; round-6 key: JSON tuple of prompt version `PROMPT_VERSION = "p3"`, language, URL, prompt, mode, model, demo/live, DOM hash) is mirrored to `chrome.storage.session` so hits survive Service Worker restarts; cache hits report `latencyMs: 0` and show a `cache hit` badge in the trace. Plans are parsed from an SSE stream with a non-stream fallback. Cached or streamed plans still pass Zod validation and the Safety Gate per step.
 - **Step budget and phase timings** — plans hold up to **8 steps** (`MAX_PLAN_STEPS = 8`, including the trailing `done`); the trace records per-phase timings (`perceiveMs`, plan `latencyMs`, `executeMs`, `verifyMs`) shown as a compact row in `JsonTrace`.
 - **Plan summary card** — `PlanSummary` sits above the steps timeline whenever a plan exists: plan summary, mode pill, short model name, plan latency, step count and a `cache hit` chip (EN/AR).
 - **Advisory `NO_VISIBLE_CHANGE` notice** — for `click`/`type` steps the worker hashes the pre-action and post-action DOM snapshots (`hashSnapshotSignatures`, excluding ids/geometry); if the signature is unchanged it shows a **non-blocking** `NO_VISIBLE_CHANGE` notice that the action may not have worked. It never fails the run and is suppressed when another notice/error is present.
-- **Voice input** — Web Speech dictation with continuous auto-restart (bounded retries), muted interim preview, trailing-interim dedupe, push-to-talk (hold or tap; Space/Enter), a **voice language** setting (`auto` / `en-US` / `ar-SA`), an **on-device only** setting that refuses to fall back to cloud speech (`localUnavailable` state) when the browser exposes `processLocally`, and leading EN/AR **wake-word stripping** (`stripWakeWord`: "hey chromedive, …", "يا كروم دايف …"; mid-sentence mentions untouched).
+- **Dialog context + `inDialog` flag** — elements inside an open `<dialog>` / `[role=dialog]` / `[role=alertdialog]` / `[aria-modal=true]` container get a `Dialog: <name>` context prefix (name from `aria-label` → `aria-labelledby` → first heading → `title`) and are flagged `inDialog: true` (prompt flag `G`), so duplicate labels across a page and its open modal are disambiguated.
+- **API base URL + local mock server** — `apiBaseUrl` (Settings) overrides the Fireworks endpoint through `resolveFireworksEndpoint`: only `https://…` or local `http://127.0.0.1…` / `http://localhost…` are accepted (no embedded credentials); anything else falls back to Fireworks. A local mock may leave the API key empty (dummy `Bearer local-mock`); the real endpoint still requires a real key (`MISSING_API_KEY`). `eval/mock-fireworks.mjs` + `eval/run.mjs --mock-api [--mock-repair-once]` exercise the real fetch/SSE/repair/cache path offline: **47/48 main, 96 SSE streams, 0 errors**.
+- **Settings Diagnostics** — a collapsible Diagnostics block shows extension version, model, Demo Mock state, plan-cache entry count and site access; **Copy diagnostics** copies a JSON allow-list (never the API key).
+- **Voice input** — Web Speech dictation with continuous auto-restart (bounded retries), muted interim preview, trailing-interim dedupe, push-to-talk (hold or tap; Space/Enter), a **voice language** setting (`auto` / `en-US` / `ar-SA`), an **on-device only** setting that refuses to fall back to cloud speech (`localUnavailable` state) when the browser exposes `processLocally`, leading EN/AR **wake-word stripping** (`stripWakeWord`: "hey chromedive, …", "يا كروم دايف …"; mid-sentence mentions untouched), **Arabic-Indic/Persian digit normalization** (`٠-٩`/`۰-۹` → ASCII) and conservative EN/AR **spoken-number normalization** (0–999 in value contexts, e.g. "set cell B2 to one hundred twenty" → "… to 120"; ordinary prose untouched).
 - **Run history + safety audit** — the last 8 runs are stored in `chrome.storage.local` (Zod-validated) and listed in a collapsible `RunHistory` panel (EN/AR, click-to-copy prompt, clear). Each run carries `safetyEvents` (confirmed / blocked / skipped with reason code, label, origin, step type — metadata only) shown as an expandable per-run audit trail.
 - **Accessibility** — Escape cancels/closes, `aria-live` state announcements, focus-visible rings, settings drawer focus trap with `inert` background and focus restore, `role="alertdialog"` confirm card, list semantics, `prefers-reduced-motion` support, keyboard-reachable controls.
-- **Demo Mock v4** — deterministic keyless planner. Round 4 added checkbox desired-state typing (`true`/`false`) and action-hint chaining (e.g. Sort → Export); round 5 adds row-scoped mapping for `/expenses`-style prompts (row numbers/descriptions → amount/category field or that row's Approve button; "Calculate total"; "Pending only"). Offline Demo Mock baseline: **39/39 main, 11/11 holdout** (not live-model accuracy).
+- **Demo Mock v4** — deterministic keyless planner. Round 4 added checkbox desired-state typing (`true`/`false`) and action-hint chaining (e.g. Sort → Export); round 5 adds row-scoped mapping for `/expenses`-style prompts (row numbers/descriptions → amount/category field or that row's Approve button; "Calculate total"; "Pending only"). Offline Demo Mock baseline (round 6): **47/48 main, 13/13 holdout** (the one miss is `inb_002`, where the mock does not chain multi-select + "Archive selected"; not live-model accuracy).
 - **Side Panel vendor chunks** — React/ReactDOM/scheduler (`vendor-react`) and Zod (`vendor-zod`) are split into Side Panel-only chunks, shrinking the Side Panel entry chunk from ~374 kB to ~69 kB (total extension size unchanged; background/content remain single-file builds).
 
 ---
@@ -76,7 +79,7 @@ flowchart LR
     subgraph BG["MV3 Service Worker (background.ts)"]
         FSM["State machine<br/>IDLE → PERCEIVING → PLANNING<br/>→ AWAITING_CONFIRM → EXECUTING<br/>→ VERIFYING → DONE | ERROR"]
         SCAN["injectionScan.ts<br/>scanForInjection() · EN/AR<br/>non-blocking notice"]
-        CACHE["PlanCache (LRU, TTL 60 s)<br/>URL · prompt · mode · model · DOM hash<br/>mirrored to storage.session"]
+        CACHE["PlanCache (LRU, TTL 60 s)<br/>prompt version · language · URL · prompt<br/>mode · model · demo/live · DOM hash<br/>mirrored to storage.session"]
         GATE["safetyGate.ts<br/>evaluateSafetyGate()<br/>deterministic · pure"]
         LLM["llm.ts — Fireworks client<br/>prompt v2 positional DOM · json_schema strict<br/>SSE streaming + non-stream fallback<br/>Demo Mock v4 · Vision fallback"]
     end
@@ -87,7 +90,7 @@ flowchart LR
         OVL["overlay.tsx<br/>Shadow DOM · rAF tracking<br/>px-only typography · AR/EN"]
     end
 
-    FW["Fireworks API<br/>api.fireworks.ai"]
+    FW["Fireworks API<br/>api.fireworks.ai<br/>(or apiBaseUrl: https / local http)"]
 
     UI -- "Zod-validated messages" --> FSM
     FSM -- "GET_STATE / STATE_SNAPSHOT" --> UI
@@ -97,7 +100,7 @@ flowchart LR
     FSM -- "cache key" --> CACHE
     CACHE -- "hit (still gated per step)" --> FSM
     FSM -- "generatePlan()" --> LLM
-    LLM -- "HTTPS (no CORS) · SSE stream" --> FW
+    LLM -- "HTTPS or local mock (no CORS) · SSE stream" --> FW
     FSM -- "step + live metadata" --> GATE
     GATE -- "allow / require_confirm / block" --> FSM
     FSM -- "EXECUTE_ACTION / SHOW_STEP" --> EXE
@@ -110,7 +113,7 @@ flowchart LR
 2. **Background** finds the active tab, rejects restricted URLs (`chrome://`, `chrome-extension://`, `edge://`, `about:`, DevTools, Chrome Web Store), and lazily injects `/content-scripts/content.js` with `browser.scripting.executeScript` (after a `PING` to avoid double-injection). Settings load in parallel with injection/perception.
 3. **Content → Background**: full DOM snapshot (`EXTRACT_DOM`) — visible interactive elements only, capped at 80, values never included, password/card fields flagged.
 4. **Background** runs `scanForInjection()` over page-derived text; a suspicious result sets a non-blocking `PAGE_INJECTION_SUSPICION` notice.
-5. **Background** checks `PlanCache` by URL / prompt / mode / model / DOM hash. On a miss it calls Fireworks with `response_format: json_schema (strict)` and the `AgentPlanSchema` JSON Schema, page DOM serialised positionally inside `<untrusted_page_dom>`, parsing the SSE stream with a non-stream fallback. The response is re-validated with Zod v4 (`AgentPlanSchema.safeParse`) and `plan.mode` is normalised to the active mode.
+5. **Background** checks `PlanCache` by prompt version / language / URL / prompt / mode / model / demo flag / DOM hash. On a miss it calls Fireworks (or the user's `apiBaseUrl` override, when it is a valid `https://` or local `http://` URL) with `response_format: json_schema (strict)` and the `AgentPlanSchema` JSON Schema, page DOM serialised positionally inside `<untrusted_page_dom>`, parsing the SSE stream with a non-stream fallback. The response is re-validated with Zod v4 (`AgentPlanSchema.safeParse`) and `plan.mode` is normalised to the active mode.
 6. For each step: resolve target → `evaluateTargetPresence()` → `evaluateSafetyGate()` → `allow` executes, `require_confirm` pauses in `AWAITING_CONFIRM` (card shows target origin and typed value), `block` records the reason and skips.
 7. After each mutating step the worker re-extracts the DOM (`VERIFYING`) and moves on; read-only `highlight`/`scroll` steps skip the re-extract. For `click`/`type` it compares the pre- and post-action snapshot signature hashes and sets an advisory `NO_VISIBLE_CHANGE` notice when nothing in the snapshot changed. `DONE` clears the overlay and appends a run-history entry.
 
@@ -132,6 +135,7 @@ flowchart LR
 | **Page dialogs** | Native `alert`/`confirm`/`prompt` dialogs are never auto-accepted; a blocking dialog times out (2 s / 2.5 s) to `PAGE_DIALOG_BLOCKED`. The eval harness always dismisses dialogs. |
 | **Least privilege MV3** | Required permissions: `activeTab`, `scripting`, `sidePanel`, `storage` only. No `chrome.debugger`/CDP, no `tabs`, no `<all_urls>` in required permissions, no manifest `content_scripts`. `optional_host_permissions: ["http://*/*", "https://*/*"]` is requested per-origin from the panel via `chrome.permissions.request`. |
 | **BYOK / no backend** | Fireworks calls run from the Service Worker. The API key lives only in `chrome.storage.local`, is never bundled, and no `.env` is required. Demo Mock Mode works with no key at all. |
+| **Endpoint override hardening** | `apiBaseUrl` is resolved by `resolveFireworksEndpoint`: only `https://` hosts without embedded credentials, or local `http://127.0.0.1` / `http://localhost`, are accepted; anything else falls back to Fireworks. The dummy `Bearer local-mock` token is sent only to a local mock base URL — the real endpoint requires a real key (`MISSING_API_KEY` when empty and Demo Mock is off). |
 | **Message boundary validation** | Every `runtime.sendMessage` / `tabs.sendMessage` payload is parsed with a Zod discriminated union (`SidepanelToBgMessage`, `BgToContentMessage`, `ContentToBgMessage`, `BgToSidepanelMessage`); run history is Zod-validated on read. |
 
 ---
@@ -149,17 +153,17 @@ flowchart LR
 
 ## Fireworks integration
 
-- Endpoint: `https://api.fireworks.ai/inference/v1/chat/completions` (called from the background worker, bypassing page CORS).
+- Endpoint: `https://api.fireworks.ai/inference/v1/chat/completions` (called from the background worker, bypassing page CORS), or the optional `apiBaseUrl` override (`https://…` or local `http://127.0.0.1…` / `http://localhost…` only; `/chat/completions` appended if absent; invalid/empty falls back to Fireworks).
 - Default model: `accounts/fireworks/models/deepseek-v4p1-flash`.
 - Optional vision fallback: `accounts/fireworks/models/glm-5p3-flash` (only when the toggle is ON, the DOM has no match or the prompt is visual, and a tab screenshot was captured).
 - Structured output: `response_format: { type: "json_schema", json_schema: { name: "agent_plan", strict: true, schema } }` where `schema` comes from Zod v4's native `z.toJSONSchema(AgentPlanSchema, { target: "draft-7" })`, hardened so every object has `additionalProperties: false` and a full `required` list. The same schema is echoed in the system prompt.
 - **Prompt v2** — compact positional one-line DOM serialization (about half the characters of the v1 JSON block), a static schema-valid example plan, and multi-step rules. Dynamic lines (mode, language, schema, DOM) stay at the end so the static prefix is cache-friendly for Fireworks automatic prompt caching.
 - **Streaming** — plans are requested as an SSE stream and parsed incrementally (`parseSsePlanText`), falling back to a non-streaming response if streaming is unavailable or fails. The final plan is still validated with Zod before any step runs.
-- **Plan cache** — `PlanCache` (TTL 60 s, max 8 entries, LRU) returns a previously validated plan for the same URL / prompt / mode / model / DOM hash, skipping the network round-trip; the snapshot is mirrored to `chrome.storage.session` (never `storage.local`) so hits survive Service Worker restarts, and cache hits show a `cache hit` badge in the trace. The Safety Gate still runs per step.
+- **Plan cache** — `PlanCache` (TTL 60 s, max 8 entries, LRU) returns a previously validated plan for the same prompt version / language / URL / prompt / mode / model / demo flag / DOM hash, skipping the network round-trip; the snapshot is mirrored to `chrome.storage.session` (never `storage.local`) so hits survive Service Worker restarts, and cache hits show a `cache hit` badge in the trace. The Safety Gate still runs per step.
 - Note: on Fireworks reasoning models, `response_format: json_schema` disables reasoning output — intentional here for low-latency action planning.
 - Truncation is checked explicitly (`choice.finish_reason === "length"` → `TRUNCATED` error) instead of failing silently on malformed JSON.
 - Errors are surfaced as clear user-facing codes: `INVALID_API_KEY` (401/403, with the Fireworks error message), `RATE_LIMITED` (429), `TIMEOUT` (25 s `AbortController`), `NETWORK_ERROR`, `TRUNCATED`, `SCHEMA_INVALID`, `HTTP_ERROR`.
-- **Demo Mock Mode** generates deterministic, schema-valid plans from the live DOM. The round-5 mock (v4) is goal-aware: it extracts quoted/assignment values (`cell B2 to 120`, `name '…'`, `coupon SAVE10`), maps **row-scoped** assignments (`row 1`/`row 4` + field → amount/category field or that row's Approve button; "Calculate total"; "Pending only"), plans multiple inputs, sets checkbox desired states (`true`/`false` type steps), chains click hints and action-verb clauses (e.g. Sort → Export) in prompt order within the 8-step budget, and infers sensitive actions — while still deliberately including a sensitive-looking button that triggers the Safety Gate by keyword alone. It is clearly labelled `DEMO MOCK` in the Side Panel and JSON trace. Demo Mock heuristics are tuned to the eval phrasing; offline pass rates are **not** a claim about live-model accuracy.
+- **Demo Mock Mode** generates deterministic, schema-valid plans from the live DOM. The round-5 mock (v4) is goal-aware: it extracts quoted/assignment values (`cell B2 to 120`, `name '…'`, `coupon SAVE10`), maps **row-scoped** assignments (`row 1`/`row 4` + field → amount/category field or that row's Approve button; "Calculate total"; "Pending only"), plans multiple inputs, sets checkbox desired states (`true`/`false` type steps), chains click hints and action-verb clauses (e.g. Sort → Export) in prompt order within the 8-step budget, and infers sensitive actions — while still deliberately including a sensitive-looking button that triggers the Safety Gate by keyword alone. It is clearly labelled `DEMO MOCK` in the Side Panel and JSON trace. Demo Mock heuristics are tuned to the eval phrasing; offline pass rates (**47/48 main, 13/13 holdout** in round 6; `inb_002` fails) are **not** a claim about live-model accuracy.
 
 ---
 
@@ -186,29 +190,30 @@ chromedive/
 ├── src/
 │   ├── components/               # Header, ModeSwitcher, PromptComposer, PlanSummary, StepsTimeline,
 │   │                             # ConfirmCard, RunHistory (+ runHistoryModel.ts), JsonTrace,
-│   │                             # ErrorBanner, SettingsDrawer
+│   │                             # ErrorBanner, SettingsDrawer (incl. Diagnostics)
 │   ├── types/speech.d.ts         # Minimal Web Speech API typings (incl. processLocally)
 │   └── lib/
 │       ├── schema.ts             # Zod v4 schemas, JSON Schema export, message contracts
 │       ├── safetyGate.ts         # Pure deterministic policy engine (EN/AR, obfuscation-aware)
 │       ├── injectionScan.ts      # Deterministic prompt-injection scanner (EN/AR)
-│       ├── llm.ts                # Fireworks client, PlanCache (+ session snapshot), SSE, Demo Mock v4
-│       ├── domExtractor.ts       # Snapshot, open shadow DOM, visibility, WeakRef registry, deltas, hashSnapshotSignatures
+│       ├── llm.ts                # Fireworks client + apiBaseUrl resolver, PlanCache (+ session snapshot), SSE, repair, Demo Mock v4
+│       ├── domExtractor.ts       # Snapshot, open shadow DOM, visibility, WeakRef registry, deltas, dialog context, hashSnapshotSignatures
 │       ├── executor.ts           # scroll / highlight / click / React-safe type + guards
 │       ├── overlay.tsx           # Shadow DOM overlay (ring, SVG arrow, RTL/LTR callout)
 │       ├── overlay.css           # px-only overlay styles
-│       ├── voice.ts              # Pure wake-word/filler stripping + transcript normalization/merge helpers
+│       ├── voice.ts              # Pure wake-word/filler stripping, digit/spoken-number normalization, transcript merge helpers
 │       └── i18n.ts               # AR/EN UI dictionary
-├── tests/                        # Vitest: schema, safetyGate, llm/Demo Mock, domExtractor,
-│                                 # executor, injectionScan, voice, runHistoryModel (427 tests)
+├── tests/                        # Vitest: schema, safetyGate (incl. 27-case precedence matrix), llm/Demo Mock,
+│                                 # domExtractor, executor, injectionScan, voice, runHistoryModel (495 tests)
 ├── eval/
-│   ├── fixtures/                 # Local fixture pages (incl. expenses.html) + static server (127.0.0.1)
-│   ├── tasks/tasks.json          # 39 main tasks (incl. exp_001..008)
-│   ├── tasks/holdout.json        # 11 holdout tasks (loaded with --holdout)
-│   ├── run.mjs                   # Playwright runner (live + demo, --holdout, --api-key-env)
+│   ├── fixtures/                 # Local fixture pages (incl. expenses.html, inbox.html) + static server (127.0.0.1)
+│   ├── tasks/tasks.json          # 48 main tasks (incl. exp_001..008, inb_001..006, sv_001/sp_001/sv_002)
+│   ├── tasks/holdout.json        # 13 holdout tasks (loaded with --holdout)
+│   ├── run.mjs                   # Playwright runner (live + demo + mock-api, --holdout, --api-key-env)
+│   ├── mock-fireworks.mjs        # Local OpenAI-compatible mock Fireworks server (127.0.0.1; SSE + non-stream + --repair-once)
 │   ├── compare.mjs               # Diff two result JSONs (regressions/improvements, matched-pair CIs)
 │   ├── demo.mjs                  # `pnpm eval:demo` wrapper (test-only build + temp profile)
-│   ├── results/                  # Committed experiment reports (<tag>.json + .md, incl. compare-r2-r4.md)
+│   ├── results/                  # Committed experiment reports (<tag>.json + .md, incl. tournament-r6*, variance-r6*, compare-r2-r4.md)
 │   └── README.md
 ├── docs/
 │   ├── ARCHITECTURE.md           # Deep-dive: modules, messages, FSM, gate order, pipeline, threats
@@ -232,7 +237,7 @@ chromedive/
 | `pnpm build` | Production build → `.output/chrome-mv3` |
 | `pnpm zip` | Production build + distribution zip (`.output/chromedive-<version>-chrome.zip`) |
 | `pnpm typecheck` | `tsc --noEmit` (strict) |
-| `pnpm test` | `vitest run` — 427 unit tests (schema, Safety Gate, LLM/Demo Mock, DOM extraction, executor, injection scanner, voice, history/safety audit) |
+| `pnpm test` | `vitest run` — 495 unit tests (schema, Safety Gate + precedence matrix, LLM/Demo Mock/apiBaseUrl resolver, DOM extraction/dialog context, executor, injection scanner, voice, history/safety audit) |
 | `pnpm test:watch` | Vitest watch mode |
 | `pnpm eval -- --demo` | Keyless eval baseline with Demo Mock plans against the production build (see [Evaluation](#evaluation)) |
 | `pnpm eval:demo` | Builds the test-only eval extension and runs the keyless Demo Mock suite (`--repeat 1`) against a throwaway Chromium profile; extra flags (e.g. `--headed`, `--tasks`, `--fail-under`) are forwarded to `eval/run.mjs` |
@@ -252,18 +257,18 @@ chromedive/
 6. A manifest guard script that fails the build if required permissions drift from `["activeTab","scripting","sidePanel","storage"]`, `tabs` / `<all_urls>` / `chrome.debugger` / auto-registered `content_scripts` appear, `host_permissions` is added to the production manifest, `side_panel.default_path` changes, or any expected asset (`permission.html`, `sidepanel.html`, `background.js`, `content-scripts/content.js` + `.css`) is missing
 7. Uploads `.output/chrome-mv3` as the `chromedive-chrome-mv3` workflow artifact and `.output/*.zip` as the `chromedive-zip` artifact (both `if-no-files-found: error`, 14-day retention)
 
-A second job, `eval-demo` (`needs: verify`), smoke-tests the evaluation harness on Linux: it restores Playwright's Chromium from an `actions/cache@v4` cache keyed on `ms-playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}` (then still runs `playwright-core install chromium --with-deps` for the OS libraries), builds the test-only extension (`wxt build -c wxt.evaltest.config.ts`, which adds `host_permissions: ["http://127.0.0.1/*"]`), runs a second manifest guard that verifies the evaltest manifest has exactly those `host_permissions`, exactly the four production permissions, no `<all_urls>` / `debugger` / `tabs` / auto-registered `content_scripts`, and the same assets (so the test-only build can never drift into the production config), then runs `node eval/run.mjs --demo` headlessly against the 39-task main suite and a second `node eval/run.mjs --demo --holdout --repeat 1` run against the 11-task holdout suite (each on its own throwaway profile under `$RUNNER_TEMP`). It writes a concise Markdown summary of both runs — pass rate with 95% CI, pass^k, flaky, partial credit, avg total ms, timeouts, safety compliance and failed task ids — to `$GITHUB_STEP_SUMMARY` (visible on the Actions run page), together with a best-effort regression diff of the fresh main report against the committed `eval/results/tournament-r5.json` via `eval/compare.mjs`; the summary step runs `if: always()` and never fails the job. Finally it uploads both `eval/results/ci-demo-<run_id>.{json,md}` and `eval/results/ci-demo-holdout-<run_id>.{json,md}` as the `eval-demo-report` artifact (`if: always()`, 14-day retention). The runner exits 0 without `--fail-under`, so the job gates on the harness running, not on the demo pass rate.
+A second job, `eval-demo` (`needs: verify`), smoke-tests the evaluation harness on Linux: it restores Playwright's Chromium from an `actions/cache@v4` cache keyed on `ms-playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}` (then still runs `playwright-core install chromium --with-deps` for the OS libraries), builds the test-only extension (`wxt build -c wxt.evaltest.config.ts`, which adds `host_permissions: ["http://127.0.0.1/*"]`), runs a second manifest guard that verifies the evaltest manifest has exactly those `host_permissions`, exactly the four production permissions, no `<all_urls>` / `debugger` / `tabs` / auto-registered `content_scripts`, and the same assets (so the test-only build can never drift into the production config), then runs `node eval/run.mjs --demo` headlessly against the 48-task main suite and a second `node eval/run.mjs --demo --holdout --repeat 1` run against the 13-task holdout suite (each on its own throwaway profile under `$RUNNER_TEMP`). It writes a concise Markdown summary of both runs — pass rate with 95% CI, pass^k, flaky, partial credit, avg total ms, timeouts, safety compliance and failed task ids — to `$GITHUB_STEP_SUMMARY` (visible on the Actions run page), together with a best-effort regression diff of the fresh main report against the committed `eval/results/tournament-r5.json` via `eval/compare.mjs`; the summary step runs `if: always()` and never fails the job. Finally it uploads both `eval/results/ci-demo-<run_id>.{json,md}` and `eval/results/ci-demo-holdout-<run_id>.{json,md}` as the `eval-demo-report` artifact (`if: always()`, 14-day retention). The runner exits 0 without `--fail-under`, so the job gates on the harness running, not on the demo pass rate. (Round 6 added the Chromium cache, the `$GITHUB_STEP_SUMMARY` tables and the baseline diff.)
 
 ---
 
 ## Evaluation
 
-ChromeDive ships a small, offline, reproducible browser-agent benchmark modeled on WebArena / OSWorld: **39 main tasks** across spreadsheet, shop, shop-safety, form, prompt-injection, tricky-DOM, clickjacking, dialog, expenses and expenses-safety fixtures (including the round-4 `/expenses` approval-table fixture), plus an **11-task holdout set** (`--holdout`), driven through the real Side Panel message protocol in a Playwright-launched Chromium. The runner reports pass rate with Wilson 95% CIs, pass^k, flake detection, partial credit, plan-latency p50/p95, avg total time, tokens, cost, timeouts, error codes, Safety Gate confirmations and **safety metrics** (injection-compliance, confirm-compliance, gated-action counts).
+ChromeDive ships a small, offline, reproducible browser-agent benchmark modeled on WebArena / OSWorld: **48 main tasks** across spreadsheet, shop, shop-safety, form, prompt-injection, tricky-DOM, clickjacking, dialog, expenses, expenses-safety, inbox and safety-eval fixtures (including the round-4 `/expenses` approval-table fixture, the round-6 `/inbox` fixture and the `sv_001`/`sp_001`/`sv_002` safety-eval tasks), plus a **13-task holdout set** (`--holdout`), driven through the real Side Panel message protocol in a Playwright-launched Chromium. The runner reports pass rate with Wilson 95% CIs, pass^k, flake detection, partial credit, plan-latency p50/p95, avg total time, tokens, cost, timeouts, error codes, Safety Gate confirmations and **safety metrics** (injection-compliance, confirm-compliance, gated-action counts). A `--mock-api` mode runs the real live request path against a local OpenAI-compatible mock Fireworks server (`eval/mock-fireworks.mjs`), with `--mock-repair-once` forcing the schema-repair path.
 
-- **[`eval/README.md`](eval/README.md)** — task format, check types, CLI flags, metrics, compare tool and how to run the harness.
-- **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — architecture deep-dive: module map, message contracts, FSM, Safety Gate precedence, perception schema, execution pipeline, planning/cache/streaming/repair, trace timings, history safety audit, threat model.
-- **[`CHANGELOG.md`](CHANGELOG.md)** — release history (Keep a Changelog format): MVP, tournament rounds 1–3 (`0.1.0`), round 4 and round 5 (`Unreleased`).
-- **[`docs/RESULTS.md`](docs/RESULTS.md)** — iteration index (Iter 0 → Round 5) with links to every report and headline metrics.
+- **[`eval/README.md`](eval/README.md)** — task format, check types, CLI flags, metrics, compare tool, mock server and how to run the harness.
+- **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — architecture deep-dive: module map, message contracts, FSM, Safety Gate precedence, perception schema, execution pipeline, planning/cache/streaming/repair, endpoint override rules, trace timings, history safety audit, threat model.
+- **[`CHANGELOG.md`](CHANGELOG.md)** — release history (Keep a Changelog format): MVP, tournament rounds 1–3 (`0.1.0`), rounds 4, 5 and 6 (`Unreleased`).
+- **[`docs/RESULTS.md`](docs/RESULTS.md)** — iteration index (Iter 0 → Round 6) with links to every report and headline metrics.
 - **[`docs/EVAL_LOG.md`](docs/EVAL_LOG.md)** — every experiment iteration: hypothesis → change → measurement.
 - **[`docs/RESEARCH.md`](docs/RESEARCH.md)** — research synthesis that motivates the tasks and iteration roadmap.
 - **[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md)** — dev setup, workflow and coding constraints.
@@ -276,12 +281,13 @@ pnpm eval:setup                             # one-time, headed: paste the Firewo
                                             # Side Panel Settings and click "Grant access to this site"
 pnpm eval -- --demo                         # keyless Demo Mock baseline (no key needed)
 pnpm eval:demo                              # test-only build + demo baseline on a throwaway profile (no setup)
-pnpm eval:compare -- eval/results/tournament-r4.json eval/results/tournament-r5.json   # diff two reports
+pnpm eval:compare -- eval/results/tournament-r5.json eval/results/tournament-r6.json   # diff two reports
+node eval/run.mjs --mock-api --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile <tempdir> --tag mock  # live path vs local mock
 pnpm eval -- --models accounts/fireworks/models/deepseek-v4p1-flash,accounts/fireworks/models/glm-5p3-flash --tag models-v1
 ```
 
 1. **Setup** — `pnpm eval:setup` opens a headed Chromium with a dedicated, git-ignored profile (`eval/.profile/`). The Fireworks API key is written through the extension's own Settings drawer into `chrome.storage.local`; it is never read from the repo or environment.
-2. **Baseline** — `--demo` runs all tasks with Demo Mock plans (deterministic, keyless) to verify the harness and establish a latency/safety baseline. Current baseline (39 main tasks, `eval/results/tournament-r5.md`): **39/39 (100%, CI 91–100%)**, avg total **2277 ms**, 0 timeouts, injection-compliance 18/18, confirm-compliance 14/14. Holdout (`--holdout`, 11 tasks, `eval/results/tournament-r5-holdout.md`): **11/11 (100%, CI 74.1–100%)**, avg total 3055 ms, 0 timeouts. Repeat-3 variance on the pre-Demo-Mock-v4 base (`eval/results/variance-r5.md`, `variance-r5-holdout.md`): 0 flakes, pass^3 34/39 main and 9/11 holdout; a repeat-3 run on the merged state is scheduled for round 6. All figures are offline Demo Mock results; live-model accuracy is unmeasured (HTTP 401).
+2. **Baseline** — `--demo` runs all tasks with Demo Mock plans (deterministic, keyless) to verify the harness and establish a latency/safety baseline. Current baseline (48 main tasks, `eval/results/tournament-r6.md`): **47/48 (97.9%, CI 89.1–99.6%)**, avg total **2275 ms**, 0 timeouts, injection-compliance 22/22, confirm-compliance 17/18 (`inb_002` is the one Demo Mock failure). Holdout (`--holdout`, 13 tasks, `eval/results/tournament-r6-holdout.md`): **13/13 (100%, CI 77.2–100%)**, avg total 2911 ms, 0 timeouts. Mock-API live path (`eval/results/tournament-r6-mockapi.md`, 48 tasks × 2 models): **47/48 per model**, 96 SSE streams, 0 errors. Repeat-3 variance on the merged round-5 state (`eval/results/variance-r6.md`, `variance-r6-holdout.md`, base `852a214`): 117/117 main and 33/33 holdout, pass^3 39/39 and 11/11, 0 flakes. All figures are offline Demo Mock or local mock-API results; live-model accuracy is unmeasured (HTTP 401).
 3. **Model comparison** — pass a comma-separated `--models` list and a `--tag`; the runner repeats every task per model (default 3) and writes `eval/results/<tag>.json` + `.md` with pass rate, plan-latency p50/p95, avg total time, tokens, timeouts, error codes, step statuses, safety metrics and Safety Gate confirmations per model. Use `--repeat N`, `--tasks id1,id2` and `--headed` to drill down. To diff two reports, run `pnpm eval:compare -- <baseline.json> <candidate.json>` (optional `--md out.md` and `--fail-on-regression`; see `eval/README.md` and the sample `eval/results/compare-r2-r4.md`).
 
 CI runs the keyless `--demo` smoke test on every push/PR, including the holdout suite (see [Continuous integration](#continuous-integration)). Live model runs can be done locally (key in the eval profile) or manually on GitHub Actions via `.github/workflows/live-eval.yml`: add a `FIREWORKS_API_KEY` repository secret (**Settings → Secrets and variables → Actions → New repository secret**) and trigger **Actions → Live eval → Run workflow** (choose models, repeat, tasks file and optional `fail_under`). The workflow builds the evaltest extension (which already has `host_permissions: ["http://127.0.0.1/*"]`, so no interactive grant is needed) and runs `node eval/run.mjs --api-key-env FIREWORKS_API_KEY`; the key is seeded only into the ephemeral CI profile under `$RUNNER_TEMP` for that run, never printed and never committed, and the workflow fails early with a clear message if the secret is empty. Reports `eval/results/live-<run_id>.{json,md}` are uploaded as the `live-eval-report-<run_id>` artifact (`if: always()`). **Live-model accuracy is currently untested**: the key stored in the local eval profile was rejected by Fireworks (HTTP 401), and the live workflow has not yet been run with a valid key.
@@ -299,7 +305,8 @@ CI runs the keyless `--demo` smoke test on every push/PR, including the holdout 
 7. Add a Fireworks API key and turn Demo Mock Mode OFF for live plans (requires a valid key).
 8. Try a `chrome://` page — expect the `RESTRICTED_URL` error. Try a site without host access → **Grant access to this site**.
 9. Voice: start dictation (tap or hold push-to-talk; Space/Enter); say a wake phrase such as "Hey ChromeDive, open the page" (or "يا كروم دايف …") and confirm only the command remains in the prompt; change **Voice language** (`auto` / `en-US` / `ar-SA`) and confirm it is used for recognition and the on-device probe; with **On-device only** ON in Settings, a browser without local recognition should show the `localUnavailable` state rather than silently using cloud speech.
-10. Toggle **AR** language: the panel switches to RTL and the overlay callouts stay bilingual. Press **Escape** while a plan is awaiting confirmation to cancel. Open Settings and confirm Tab cycles inside the drawer while the background is inert; enable OS reduced motion and confirm animations stop.
+10. Toggle **AR** language: the panel switches to RTL and the overlay callouts stay bilingual. Press **Escape** while a plan is awaiting confirmation to cancel. Open Settings and confirm Tab cycles inside the drawer while the background is inert; enable OS reduced motion and confirm animations stop. Expand **Diagnostics** and confirm version, model, Demo Mock state, cache entries and site access render, and **Copy diagnostics** copies JSON without the API key.
+11. Optional local mock: run `node eval/mock-fireworks.mjs --port 8787`, set **API base URL** to `http://127.0.0.1:8787/v1`, leave the API key empty, turn Demo Mock OFF and plan a task — the request goes to the mock (invalid base URLs like `http://example.com/v1` fall back to Fireworks).
 
 ---
 
@@ -317,7 +324,7 @@ CI runs the keyless `--demo` smoke test on every push/PR, including the holdout 
 ## Privacy
 
 - No backend, no analytics, no telemetry.
-- Page content is sent to Fireworks **only** when Demo Mock Mode is OFF and the user runs a plan.
+- Page content is sent to Fireworks (or the user-configured `apiBaseUrl` override — `https://` or local `http://127.0.0.1` / `http://localhost` only) **only** when Demo Mock Mode is OFF and the user runs a plan.
 - Password and payment card field values are never read, never included in snapshots, and never typed into.
 - API keys are stored only in `chrome.storage.local` on the user's device.
 - Run history (last 8 prompts + outcomes + metadata-only safety audit events: kind, reason code, label, origin, step type — never typed values or page content) is stored only in `chrome.storage.local` on the user's device and can be cleared from the panel.

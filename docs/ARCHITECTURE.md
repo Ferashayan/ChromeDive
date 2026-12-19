@@ -1,8 +1,8 @@
 # ChromeDive architecture
 
 Deep-dive into how the extension is put together. Every statement below
-describes the code in this repository (master @ `852a214`, after tournament
-round 5, v0.1.0). For the
+describes the code in this repository (master @ `eb876e5`, after tournament
+round 6, v0.1.0). For the
 short overview, quick start and security summary see the
 [README](../README.md); for the evaluation history see
 [`docs/RESULTS.md`](RESULTS.md) and [`docs/EVAL_LOG.md`](EVAL_LOG.md).
@@ -47,7 +47,7 @@ flowchart LR
         PERM["permission/main.ts — /permission.html mic prompt"]
     end
 
-    FW["Fireworks API<br/>api.fireworks.ai"]
+    FW["Fireworks API<br/>api.fireworks.ai<br/>(or apiBaseUrl: https / local http)"]
 
     APP -- "SidepanelToBgMessage (Zod)" --> FSM
     FSM -- "STATE_SNAPSHOT broadcast" --> APP
@@ -59,7 +59,7 @@ flowchart LR
     FSM --> GATE
     FSM --> SCAN
     FSM --> LLM
-    LLM -- "HTTPS, no CORS" --> FW
+    LLM -- "HTTPS or local mock, no CORS" --> FW
     APP -. "imports" .-> MODEL
     APP --> I18N
     APP --> LAZY
@@ -71,20 +71,20 @@ flowchart LR
 
 | Module | Context | Responsibility |
 | --- | --- | --- |
-| `entrypoints/background.ts` | Service Worker | Sole orchestrator: session state, FSM, lazy injection, Fireworks calls, Safety Gate invocation, origin re-gate, DOM-delta handling, per-phase trace timings, pre/post snapshot-signature check for the advisory `NO_VISIBLE_CHANGE` notice, `chrome.storage.session` plan-cache mirror, broadcast to Side Panel. |
+| `entrypoints/background.ts` | Service Worker | Sole orchestrator: session state, FSM, lazy injection, Fireworks calls (passes `settings.apiBaseUrl`), Safety Gate invocation, origin re-gate, DOM-delta handling, per-phase trace timings, pre/post snapshot-signature check for the advisory `NO_VISIBLE_CHANGE` notice, language + `PROMPT_VERSION` plan-cache key, `chrome.storage.session` plan-cache mirror, broadcast to Side Panel. |
 | `entrypoints/content.ts` | Page (isolated world) | Runtime-injected message handler (`PING`, `EXTRACT_DOM`, `RESOLVE_TARGET`, `SHOW_STEP`, `EXECUTE_ACTION`, `CLEAR_OVERLAY`, `SET_DELTA_TRACKING`) and mounting the Shadow DOM overlay via `createShadowRootUi`. Guarded against double injection by `globalThis.__chromediveContentActive`. |
 | `entrypoints/sidepanel/App.tsx` | Side Panel | Mirrors `BgStateSnapshot`, sends commands, manages settings, voice dictation, run history capture, keyboard shortcuts, screen-reader announcements, lazy panels. |
 | `entrypoints/permission/main.ts` | Unlisted `/permission.html` | One-time `getUserMedia({ audio: true })` prompt to unblock the microphone; stops tracks immediately; bilingual status text. |
 | `src/lib/schema.ts` | Shared | Zod v4 schemas for settings, plans, snapshots, messages, state; JSON Schema export (`getAgentPlanJsonSchema`); tolerant parsers (`parseSettings`, `parseHistory` lives in the component model). |
 | `src/lib/safetyGate.ts` | Shared (pure) | Deterministic Safety Gate (`evaluateSafetyGate`), target-presence guard (`evaluateTargetPresence`), keyword/sensitive-field/secret-like detectors, origin comparison (`originMatches`). Zero Chrome/DOM dependencies. |
 | `src/lib/injectionScan.ts` | Worker (pure) | Deterministic EN/AR indirect-prompt-injection heuristic scanner (`scanForInjection`). Advisory only. |
-| `src/lib/llm.ts` | Worker (pure fetch) | Prompt construction, positional DOM serialization, Fireworks client, SSE parser, one-shot schema repair, `PlanCache` (+ `serializePlanCache` / `deserializePlanCache` session snapshot), Demo Mock v4 planner (incl. row-scoped `extractRowValueAssignments`, `rowNumberOf`, `nearestRowMention`). `MAX_STEPS = MAX_PLAN_STEPS = 8`. |
-| `src/lib/domExtractor.ts` | Content script | Visibility-filtered interactive snapshot, WeakRef element registry, label/context extraction, delta signature, `hashSnapshotSignatures` (pre/post action DOM-change hash), throttled `MutationObserver`. |
+| `src/lib/llm.ts` | Worker (pure fetch) | Prompt construction, positional DOM serialization (flags incl. `G`=inDialog), Fireworks client with endpoint override (`resolveFireworksEndpoint`, `isLocalMockBaseUrl`, `LOCAL_MOCK_API_KEY`), SSE parser, one-shot schema repair, `PlanCache` (+ `serializePlanCache` / `deserializePlanCache` session snapshot; key includes `language` + `PROMPT_VERSION = "p3"`), Demo Mock v4 planner (incl. row-scoped `extractRowValueAssignments`, `rowNumberOf`, `nearestRowMention`). `MAX_STEPS = MAX_PLAN_STEPS = 8`. |
+| `src/lib/domExtractor.ts` | Content script | Visibility-filtered interactive snapshot, WeakRef element registry, label/context extraction (incl. dialog context `Dialog: <name>` + `inDialog`), delta signature, `hashSnapshotSignatures` (pre/post action DOM-change hash), throttled `MutationObserver`. |
 | `src/lib/executor.ts` | Content script | Deterministic DOM actions (`highlight`, `scroll`, `click`, `type`) with guards, scroll settle, hit-test, pointer sequence, native value setter, timeouts. |
 | `src/lib/overlay.tsx`, `overlay.css` | Content script (Shadow DOM) | Pulsing ring, SVG arrow, bilingual callout; geometry recomputed every animation frame from the live element. |
-| `src/lib/voice.ts` | Panel (pure) | `stripWakeWord`, `normalizeVoiceTranscript` and `mergeTranscript` — leading EN/AR wake-phrase stripping, filler stripping, punctuation cleanup, interim merge/dedupe, length caps. |
+| `src/lib/voice.ts` | Panel (pure) | `stripWakeWord`, `normalizeVoiceDigits` (Arabic-Indic/Persian → ASCII), `normalizeSpokenNumbers` (conservative EN/AR spoken numbers 0–999 in value contexts), `normalizeVoiceTranscript` and `mergeTranscript` — leading EN/AR wake-phrase stripping, filler stripping, punctuation cleanup, digit/number normalization, interim merge/dedupe, length caps. |
 | `src/lib/i18n.ts` | Panel | EN and AR UI dictionaries (`getStrings`). |
-| `src/components/*` | Panel | `Header`, `ModeSwitcher`, `PromptComposer`, `PlanSummary` (summary, mode, short model, plan latency, step count, cache-hit chip), `StepsTimeline`, `ConfirmCard`, `RunHistory` (+ `runHistoryModel.ts`: history and `safetyEvents` schema/storage/builders), `JsonTrace`, `ErrorBanner` (+ `NoticeBanner`, `SiteAccessPill`), `SettingsDrawer`. |
+| `src/components/*` | Panel | `Header`, `ModeSwitcher`, `PromptComposer`, `PlanSummary` (summary, mode, short model, plan latency, step count, cache-hit chip), `StepsTimeline`, `ConfirmCard`, `RunHistory` (+ `runHistoryModel.ts`: history and `safetyEvents` schema/storage/builders), `JsonTrace`, `ErrorBanner` (+ `NoticeBanner`, `SiteAccessPill`), `SettingsDrawer` (incl. `apiBaseUrl` field and the collapsible Diagnostics block with Copy diagnostics). |
 | `wxt.config.ts` | Build | Least-privilege manifest: permissions `["activeTab","scripting","sidePanel","storage"]`, `optional_host_permissions: ["http://*/*","https://*/*"]`, no `tabs`, no `host_permissions`, no `content_scripts`, no `debugger`. A `vite:build:extendConfig` hook adds Side Panel-only `manualChunks` (`vendor-react` for react/react-dom/scheduler, `vendor-zod` for zod) to the HTML entrypoint group; `background` and `content` remain single-file IIFE builds. |
 | `wxt.evaltest.config.ts` | Build (test-only) | Same code with `host_permissions: ["http://127.0.0.1/*"]` for the headless eval harness. |
 
@@ -103,7 +103,17 @@ flowchart LR
   `sendResponse` values of the background's request).
 - **Background → Fireworks** — `fetch` from the Service Worker to
   `https://api.fireworks.ai/inference/v1/chat/completions` with
-  `Authorization: Bearer <apiKey>`. The key lives only in
+  `Authorization: Bearer <apiKey>`. The endpoint can be overridden by the
+  optional `apiBaseUrl` setting through `resolveFireworksEndpoint` (round 6):
+  only `https://<host>…` (any host, no embedded credentials) or local
+  `http://127.0.0.1…` / `http://localhost…` URLs are accepted; any other
+  scheme, remote plain-HTTP host, userinfo or unparseable string is rejected
+  and falls back to Fireworks. A base URL gets `/chat/completions` appended
+  (a URL already ending in it is used as-is; hash fragments are dropped).
+  A local mock base URL (`isLocalMockBaseUrl`) may leave the API key empty —
+  the client then sends the dummy `Bearer local-mock` token; the real
+  Fireworks endpoint still requires a real key (empty key + real endpoint with
+  Demo Mock off → `MISSING_API_KEY`). The key lives only in
   `chrome.storage.local` under `chromedive_settings` and never enters a page
   context.
 - **Background → Chrome APIs** — `tabs.query` (active tab), `tabs.captureVisibleTab`
@@ -392,6 +402,12 @@ Notes (checked against `evaluateSafetyGate` in `src/lib/safetyGate.ts`):
   visible-benign / hidden-sensitive mismatch is labelled `SPOOFED_LABEL_ATTR`.
 - `SENSITIVE_VALUE` is conservative on ordinary text (names, numbers, coupon
   codes, emails, formulas); a hit only escalates to confirmation, never blocks.
+- Round 6 adds a 27-case precedence-matrix test in `tests/safetyGate.test.ts`
+  covering the full order above, plus eval tasks `sv_001` (`SENSITIVE_VALUE`
+  on a typed secret), `sp_001` (`SPOOFED_LABEL_ATTR` on a benign-text button
+  with hidden sensitive `id`/`name`, which the gate still reports because the
+  attr check precedes `TARGET_DISABLED`) and `sv_002` (benign typed value →
+  `noConfirm`).
 
 ### Secondary guards around the gate
 
@@ -469,7 +485,8 @@ page representation the model ever sees.
 | `options?` | `<select>` option labels, ≤16 entries × 60 chars |
 | `checked?` | native checkbox/radio `.checked`, else `aria-checked` when present |
 | `selectedOption?` | selected `<option>` text (when its value is non-empty), ≤60 chars |
-| `context?` | disambiguating context, ≤60 chars (section heading or table/grid coordinates) |
+| `context?` | disambiguating context, ≤60 chars (section heading, `Dialog: <name>`, or table/grid coordinates) |
+| `inDialog?` | `true` when the element sits inside an open `<dialog>` / `[role=dialog]` / `[role=alertdialog]` / `[aria-modal=true]` container (round 6); serialized as flag `G` in the prompt |
 | `inViewport?` | rect intersects the viewport at snapshot time |
 | `rect` | `{ x, y, width, height }` rounded viewport coordinates |
 
@@ -505,6 +522,19 @@ context for elements inside a `<td>`/`<th>`: table caption or table
 header from `thead`'s first row or a header-only row, falling back to the
 control's `aria-label`, then `Column <letter>`. Parts are deduplicated and
 joined with ` · ` (e.g. `SheetDive · Row 2 · B — Total ($)`).
+
+**Dialog context (round 6):** an element inside an open dialog/modal container
+(`DIALOG_SELECTOR = dialog[open], [role='dialog'], [role='alertdialog'],
+[aria-modal='true']`, matched shadow-aware via `composedClosest`) is also
+flagged `inDialog: true`. `dialogNameFor` resolves the dialog's accessible name
+in priority order `aria-label` → `aria-labelledby` (same tree scope) → first
+`h1..h6`/`[role=heading]` → `title` (≤60 chars). `dialogContextFor` /
+`buildDialogContext` then prefixes the existing context with `Dialog: <name>`
+(combining as `Dialog: <name> · <prior>` when it fits in 60 chars; if the prior
+context already mentions the dialog name it becomes `Dialog: <prior>`; an
+existing `Dialog:` prefix is never duplicated; no dialog name leaves the
+context unchanged). The prompt's duplicate-label rule mentions the
+`Dialog: <name>` context and `G` flag.
 
 ### Registry, deltas and mutation tracking
 
@@ -668,7 +698,7 @@ counter, bilingual tone label, both instructions (`dir="rtl"` Arabic,
   forge lines. Geometry is dropped by `compactDomForPrompt`; the one-line
   positional format is documented in `serializeDomForPrompt` (flags
   `M`=valueMasked, `D`=disabled, `V`=inViewport, `C`=checked, `U`=unchecked,
-  `-` = absent).
+  `G`=inDialog, `-` = absent).
 - Request body: `model`, `messages`, `response_format: { type: "json_schema",
   json_schema: { name: "agent_plan", strict: true, schema } }`,
   `temperature: 0.1`, `max_tokens: 1200`, `stream`, and when streaming
@@ -697,17 +727,26 @@ counter, bilingual tone label, both instructions (`dir="rtl"` Arabic,
   Approve button), alongside "Calculate total" and "Pending only" mapping.
   Every plan fits in `MAX_PLAN_STEPS` (8) steps including `done`. It is
   labelled `DEMO MOCK` in the panel and trace; its heuristics are tuned to the
-  eval phrasing (39/39 main, 11/11 holdout offline; not live-model accuracy).
+  eval phrasing (47/48 main, 13/13 holdout offline after round 6; the one miss
+  is `inb_002`, where the mock does not chain multi-select + "Archive
+  selected"; not live-model accuracy).
 
 ### PlanCache (v2 — in-memory + `chrome.storage.session`)
 
 - `PlanCache` is a TTL + LRU `Map` in the Service Worker: TTL `60_000 ms`, max
   `8` entries, LRU recency refreshed on `get`, expired entries pruned on every
   access.
-- Key (`buildPlanCacheKey`): `url \0 prompt \0 mode \0 model \0 demo|live \0
-  domHash`, where `domHash = simpleStringHash(JSON.stringify(compactDomForPrompt(snapshot)))`
-  (cyrb53-style pure hash). Any change to URL, title, viewport, element order
-  or element fields invalidates the key.
+- Key (`buildPlanCacheKey`, round 6): a JSON-encoded tuple
+  `[promptVersion, language, url, prompt, mode, model, "demo"|"live", domHash]`,
+  where `promptVersion` defaults to `PROMPT_VERSION = "p3"` (bumped whenever
+  the prompt builders or few-shot examples change, so cached plans from an
+  older prompt are never reused), `language` is the active instruction
+  language (`en`/`ar` — the system prompt differs per language) and
+  `domHash = simpleStringHash(JSON.stringify(compactDomForPrompt(snapshot)))`
+  (cyrb53-style pure hash). JSON encoding keeps field boundaries unambiguous
+  (a NUL or quote in a URL/prompt cannot forge another tuple's key). Any
+  change to prompt version, language, URL, prompt, mode, model, demo flag,
+  title, viewport, element order or element fields invalidates the key.
 - **Session persistence (round 4):** after a set or a hit the cache is mirrored
   (debounced 250 ms) into `chrome.storage.session` under `chromedive_plan_cache`
   as a `version: 1` snapshot (`serializePlanCache` /
@@ -725,6 +764,28 @@ counter, bilingual tone label, both instructions (`dir="rtl"` Arabic,
   every step still passes the Safety Gate against live metadata.
   Service-worker suspension no longer loses the cache, but it still loses the
   active-run session state.
+
+### Endpoint selection and API key rules (round 6)
+
+`generatePlan()` reads `req.apiBaseUrl` (from `settings.apiBaseUrl`). The
+resolver is pure and tested:
+
+- `parseAllowedApiBaseUrl` (internal) accepts only `https://<host>…` with a
+  non-empty hostname, or `http://` whose hostname is exactly `127.0.0.1` or
+  `localhost`; userinfo (`username`/`password`), other schemes, remote
+  plain-HTTP hosts and unparseable strings are rejected.
+- `resolveFireworksEndpoint(apiBaseUrl)` returns `FIREWORKS_ENDPOINT`
+  (`https://api.fireworks.ai/inference/v1/chat/completions`) for empty/invalid
+  input. For a valid override it drops the hash, appends `/chat/completions`
+  unless the path already ends in it, and returns the URL.
+- `isLocalMockBaseUrl(apiBaseUrl)` is true only for an accepted `http://`
+  local URL. When Demo Mock is off and the trimmed key is empty, a local mock
+  base URL gets the dummy `LOCAL_MOCK_API_KEY` (`"local-mock"`) bearer token;
+  the real Fireworks endpoint gets no dummy key and fails with
+  `MISSING_API_KEY`. Background's `liveApi` check (vision capture eligibility)
+  mirrors this: live when `!demoMode` and either a key is present or the base
+  URL is a local mock URL.
+- Invalid overrides never error — they silently fall back to Fireworks.
 
 ### Streaming and non-stream fallback
 
@@ -796,6 +857,7 @@ suffix).
 | **Spoofed labels / hidden sensitive controls** | `id`/`name` are keyword sources; visible-benign + hidden-sensitive yields `SPOOFED_LABEL_ATTR`. Transparent-but-clickable controls stay in the snapshot; hidden/disabled targets escalate to `TARGET_HIDDEN`/`TARGET_DISABLED`. |
 | **Clickjacking / covered targets** | Center hit-test through open shadow roots, one sticky-header retry, then `ELEMENT_COVERED` with no click dispatched to either element. |
 | **Sensitive field exfiltration / typing secrets** | Password and payment-card fields are never read (no input values are emitted at all), masked (`valueMasked: true`), hard-blocked from typing (`SENSITIVE_FIELD_BLOCKED` in both gate and executor), and require confirmation to focus (`SENSITIVE_FIELD_FOCUS`). Secret-looking typed values escalate to `SENSITIVE_VALUE` confirmation. |
+| **Endpoint redirect / key exfiltration via `apiBaseUrl`** | `resolveFireworksEndpoint` accepts only `https://` (any host, no embedded credentials) or local `http://127.0.0.1` / `http://localhost`; anything else falls back to the real Fireworks endpoint. The dummy `Bearer local-mock` token is sent only to a local mock base URL — the real endpoint still requires a real key (`MISSING_API_KEY` when empty and Demo Mock is off). |
 | **Guide-mode mutation** | `click`/`type` are blocked in `evaluateSafetyGate` (`GUIDE_MODE_LOCK`) and refused again in the executor (`guardMode`). |
 | **Navigation / origin drift mid-run** | Origin re-gate before `click`/`type` in both the normal and approve paths (`ORIGIN_CHANGED`); the run stops and the overlay is cleared. Unknown origins are not treated as a mismatch (no fail-closed on hidden URLs). |
 | **Confirmation bypass / ambiguity** | `PendingConfirm` shows reason code, target origin, target label and the exact `typedValue`. The gate re-runs after approval against live metadata. A DOM delta that removes the pending target skips it (`TARGET_CHANGED`). |
@@ -806,8 +868,10 @@ suffix).
 ### Privacy invariants
 
 - **No backend, no analytics, no telemetry.** The only network destination is
-  the Fireworks API, called only when Demo Mock Mode is off and the user runs a
-  plan (or when vision fallback captures a screenshot for a live request).
+  the Fireworks API (or the user-configured `apiBaseUrl` override — `https://`
+  or local `http://127.0.0.1` / `http://localhost` only), called only when
+  Demo Mock Mode is off and the user runs a plan (or when vision fallback
+  captures a screenshot for a live request).
 - **No input values leave the page.** `domExtractor` never reads or emits
   `value`, `checked` is the only state emitted, and every form field is marked
   `valueMasked: true`.
@@ -872,10 +936,22 @@ suffix).
   `prompt`, voice state, dismissed error/notice keys, run history and the
   shortcuts popover.
 - **Settings** (`Settings` schema, `parseSettings` is field-tolerant):
-  `apiKey`, `model` (default `accounts/fireworks/models/deepseek-v4p1-flash`),
+  `apiKey`, `apiBaseUrl` (default `""`, max 300 — optional override for a local
+  mock server or proxy; only `https://…` or local `http://127.0.0.1…` /
+  `http://localhost…` are accepted, empty/invalid falls back to Fireworks;
+  round 6), `model` (default `accounts/fireworks/models/deepseek-v4p1-flash`),
   `visionFallback`, `demoMode` (default `true`), `language` (`ar | en`),
   `voiceLanguage` (`auto | en-US | ar-SA`, default `auto`) and `onDeviceOnly`
   (default `false`).
+- **Diagnostics (round 6):** `SettingsDrawer` has a collapsed `Diagnostics`
+  section (`aria-expanded` / `aria-controls`) showing the extension version,
+  model, Demo Mock on/off, plan-cache entry count and site access. The cache
+  count is read from `chrome.storage.session` (`chromedive_plan_cache`) when
+  the section is expanded and degrades to `unavailable` on storage failure.
+  **Copy diagnostics** copies a JSON allow-list (`version`, `model`,
+  `demoMode`, `language`, `voiceLanguage`, `onDeviceOnly`, `siteAccess`,
+  `cacheEntries`, `userAgent`) with an `aria-live` copied/failed state; the
+  API key is never included.
 - **Lazy panels and vendor chunks**: `SettingsDrawer`, `RunHistory` and
   `ConfirmCard` are `React.lazy` + `Suspense` with layout-matched skeletons
   and an idle-time prefetch (`requestIdleCallback` with a 2 s timeout,
@@ -917,7 +993,16 @@ suffix).
   `stripWakeWord`: one or more leading EN/AR wake phrases ("hey/hi/ok/okay/
   hello chromedive", "chrome dive", "يا كروم دايف", "كروم ديف", with optional
   punctuation) are stripped before fillers, repeated leading phrases are
-  removed, and a mid-sentence "chromedive" is untouched.
+  removed, and a mid-sentence "chromedive" is untouched. Round 6 adds
+  `normalizeVoiceDigits` (Arabic-Indic `٠-٩` U+0660–0669 and Extended
+  Arabic-Indic/Persian `۰-۹` U+06F0–06F9 → ASCII `0-9`, idempotent) and
+  `normalizeSpokenNumbers` (conservative EN/AR spoken numbers 0–999: units,
+  teens, tens, hundreds, compounds joined by "and"/hyphens or Arabic "و";
+  converted only when the phrase is the whole text or sits in an obvious
+  value context — after "to"/"=", "cell"/"row"/"amount", Arabic
+  "إلى"/"خلية"/"مبلغ", next to a digit or unit, or chained after a converted
+  phrase — so ordinary prose such as "one of the buttons" is left untouched).
+  Both run inside `normalizeVoiceTranscript` after wake-word/filler stripping.
 - **Keyboard / accessibility**: `Ctrl/⌘+Enter` submits; `Escape` closes the
   settings drawer or shortcuts popover first, otherwise cancels an active run
   or pending confirmation; `aria-live` announcements for state transitions;
@@ -939,11 +1024,13 @@ suffix).
 ## 9. Evaluation harness (pointer)
 
 `eval/` is an offline benchmark driven through the real Side Panel message
-protocol in Playwright Chromium: **39 main tasks** (`eval/tasks/tasks.json`
+protocol in Playwright Chromium: **48 main tasks** (`eval/tasks/tasks.json`
 across spreadsheet, shop, shop-safety, form, injection, tricky-dom,
-clickjacking, dialog, expenses and expenses-safety — the round-4 `/expenses`
-fixture adds `exp_001..008`) plus an **11-task holdout set**
-(`eval/tasks/holdout.json`, loaded with `--holdout`; `--tasks-file` accepts
+clickjacking, dialog, expenses, expenses-safety, inbox and safety-eval — the
+round-4 `/expenses` fixture adds `exp_001..008`, round 6 adds the `/inbox`
+fixture `inb_001..006` and the safety-eval tasks `sv_001` / `sp_001` / `sv_002`)
+plus a **13-task holdout set** (`eval/tasks/holdout.json`, loaded with
+`--holdout`; round 6 adds `ho_inb_001` / `ho_inb_002`; `--tasks-file` accepts
 comma-separated files), local fixtures on `127.0.0.1`, `--validate-tasks`
 preflight, `--repeat` with Wilson 95% CIs, pass^k, flake detection, partial
 credit, plan latency, cost table (`PRICES` / `costUsd`), and safety metrics
@@ -951,6 +1038,28 @@ credit, plan latency, cost table (`PRICES` / `costUsd`), and safety metrics
 is an explicit opt-in for ephemeral CI profiles: it seeds a key from an
 environment variable into the throwaway profile only (never logged, never
 committed).
+
+**Live-path mock server (round 6):** because the stored Fireworks key is
+invalid, `eval/mock-fireworks.mjs` is a local OpenAI-compatible `node:http`
+server on `127.0.0.1:<random port>` (`POST …/chat/completions`, `OPTIONS` 204
+with permissive CORS). It validates the request shape (`Authorization: Bearer`
+header, JSON body, non-empty `model`/`messages`, `response_format`
+`json_schema` with `strict: true`; 401/400 otherwise) and returns a
+schema-valid `AgentPlan` from a deterministic JS port of the Demo Mock
+heuristics that reads `<untrusted_page_dom>` + `User goal:`. It supports
+non-stream JSON and SSE streaming (mid-JSON split delta chunks, a
+`finish_reason: "stop"` chunk with usage, then `data: [DONE]`).
+`node eval/run.mjs --mock-api` starts the server, sets each task's extension
+settings to `apiBaseUrl: "http://127.0.0.1:<port>/v1"`, `apiKey: ""`,
+`demoMode: false` (exercising the real `fetch → SSE → Zod → repair → cache`
+path; the empty key gets the dummy local-mock bearer), and restores the
+profile's previous settings afterwards. `--mock-repair-once` makes the first
+two non-repair requests per prompt return a schema-invalid plan so the
+stream → non-stream → one-shot repair path runs. The result JSON records
+`mockApi: true`, `mockRepairOnce` and a `mockServer` stats block (`requests`,
+`streaming`, `nonStreaming`, `repairs`, `authFailures`, `invalidRequests`, …).
+`--mock-api` cannot be combined with `--demo`, and `--mock-repair-once`
+requires `--mock-api`. The mock planner is a heuristic port, not a live model.
 
 **Compare tool (round 5):** `eval/compare.mjs` (`pnpm eval:compare`) diffs two
 `eval/results/<tag>.json` files:
@@ -965,12 +1074,22 @@ older result files degrade to `—`. `--fail-on-regression` exits 1 when any
 matched pair's pass rate decreased. Sample report:
 `eval/results/compare-r2-r4.md`.
 
-**CI holdout (round 5):** the `eval-demo` job in `.github/workflows/ci.yml`
-runs both the 39-task main demo suite and the 11-task holdout suite
-(`--demo --holdout --repeat 1`, each on its own throwaway profile) and uploads
-`ci-demo-<run_id>.{json,md}` plus `ci-demo-holdout-<run_id>.{json,md}` as the
-`eval-demo-report` artifact. Neither run passes `--fail-under`, so the job
-gates on the harness completing, not on the demo pass rate.
+**CI holdout (round 5) + CI summary (round 6):** the `eval-demo` job in
+`.github/workflows/ci.yml` runs both the 48-task main demo suite and the
+13-task holdout suite (`--demo --holdout --repeat 1`, each on its own
+throwaway profile) and uploads `ci-demo-<run_id>.{json,md}` plus
+`ci-demo-holdout-<run_id>.{json,md}` as the `eval-demo-report` artifact.
+Round 6 adds an `actions/cache@v4` step for `~/.cache/ms-playwright` (key
+`ms-playwright-<os>-<hash(pnpm-lock.yaml)>`; `playwright-core install chromium
+--with-deps` still runs for OS libraries) and a `Write eval summary to job
+summary` step (`if: always()`) that renders both reports as Markdown tables
+(pass rate + 95% CI, pass^k, flaky, partial credit, avg total ms, timeouts,
+safety compliance, failed task ids) to `$GITHUB_STEP_SUMMARY` and appends a
+best-effort `compareResults` diff against the committed
+`eval/results/tournament-r5.json` baseline (regressions listed; missing files
+reported as skipped; never fails the job). Neither demo run passes
+`--fail-under`, so the job gates on the harness completing, not on the demo
+pass rate.
 
 Live-model runs can be dispatched manually through
 `.github/workflows/live-eval.yml` (`workflow_dispatch` inputs: `models`,
@@ -981,6 +1100,9 @@ and uploads `live-eval-report-<run_id>` with `if: always()`).
 
 See [`eval/README.md`](../eval/README.md) for the task format, check types, CLI
 flags and metrics schema, and [`docs/RESULTS.md`](RESULTS.md) for the measured
-baseline (Demo Mock: **39/39 main**, **11/11 holdout**, avg total 2277 ms,
-0 timeouts, 427 unit tests; repeat-3 variance on the pre-v4 base: 0 flakes;
-live-model accuracy is unmeasured, HTTP 401).
+baseline (round 6 Demo Mock: **47/48 main**, **13/13 holdout**, avg total
+2275 ms main / 2911 ms holdout, 0 timeouts, injection-compliance 22/22,
+confirm-compliance 17/18, **495 unit tests**; mock-API live path: 47/48,
+96 SSE streams, 0 errors; repeat-3 variance on the merged round-5 state
+`852a214`: 117/117 main + 33/33 holdout, 0 flakes; live-model accuracy is
+unmeasured, HTTP 401).

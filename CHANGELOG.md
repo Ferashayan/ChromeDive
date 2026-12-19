@@ -13,6 +13,74 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
 
 ## [Unreleased]
 
+### Added — tournament round 6
+
+- **`apiBaseUrl` setting + `resolveFireworksEndpoint`:** optional API base URL
+  override (Settings, `Settings.apiBaseUrl`, default `""`, max 300) for a
+  local mock server or proxy. Only `https://<host>…` (no embedded credentials)
+  or local `http://127.0.0.1…` / `http://localhost…` URLs are accepted; other
+  schemes, remote plain-HTTP hosts and userinfo are rejected and fall back to
+  the real Fireworks endpoint. A base URL gets `/chat/completions` appended
+  (already-suffixed URLs are used as-is; hash dropped). `isLocalMockBaseUrl`
+  allows an empty key with the dummy `Bearer local-mock` token for a local
+  mock only; the real endpoint now errors with `MISSING_API_KEY` on an empty
+  key when Demo Mock is off.
+- **Local mock Fireworks server + `--mock-api` / `--mock-repair-once`:**
+  `eval/mock-fireworks.mjs` is an OpenAI-compatible `node:http` server on
+  `127.0.0.1` (validates bearer/model/messages/`json_schema` strict, returns
+  non-stream JSON or SSE streams from a deterministic JS port of the Demo Mock
+  heuristics; `--repair-once` forces the stream → non-stream → one-shot repair
+  path). The runner's `--mock-api` points each task's `apiBaseUrl` at it with
+  `demoMode: false` and `apiKey: ""`, exercising the real `fetch → SSE → Zod →
+  repair → cache` path: **47/48 main tasks, 96 SSE streams, 0 non-stream, 0
+  errors** (`eval/results/tournament-r6-mockapi.{json,md}`; 2 models × 48).
+  The mock planner is a heuristic port, not a live model.
+- **Dialog context + `inDialog` flag:** `domExtractor.ts` matches open
+  dialogs/modals (`dialog[open]`, `[role=dialog]`, `[role=alertdialog]`,
+  `[aria-modal=true]`, shadow-aware), resolves the dialog's accessible name
+  (`aria-label` → `aria-labelledby` → first heading → `title`), prefixes the
+  element's `context` with `Dialog: <name>` and sets `inDialog: true`
+  (serialized as flag `G` in the prompt; included in the prompt's
+  duplicate-label rule and in snapshot signatures).
+- **Safety-eval tasks + precedence matrix:** new `sv_001` (`SENSITIVE_VALUE`
+  on a typed secret), `sp_001` (`SPOOFED_LABEL_ATTR` on a benign-text button
+  with hidden sensitive `id`/`name`) and `sv_002` (benign typed-value
+  false-positive guard, `noConfirm`) on `/tricky2`, plus a 27-case
+  `evaluateSafetyGate` precedence-matrix test in `tests/safetyGate.test.ts`.
+- **Voice digit + spoken-number normalization:** `normalizeVoiceDigits`
+  converts Arabic-Indic (`٠-٩`) and Extended Arabic-Indic/Persian (`۰-۹`)
+  digits to ASCII; `normalizeSpokenNumbers` converts conservative EN/AR
+  spoken numbers 0–999 to digits only as a whole-text number phrase or in an
+  obvious value context ("set cell B2 to one hundred twenty" → "… to 120",
+  "مئة وعشرون" → "120"); ordinary prose is untouched. Both run inside
+  `normalizeVoiceTranscript` (idempotent).
+- **Cache key includes language + prompt version:** `buildPlanCacheKey` now
+  produces a JSON-encoded tuple
+  `[promptVersion, language, url, prompt, mode, model, demo|live, domHash]`
+  with `PROMPT_VERSION = "p3"` (bumped when prompt builders change) and the
+  active instruction language, so a cached plan is never reused across
+  languages or prompt versions.
+- **Settings Diagnostics:** collapsible `Diagnostics` section in
+  `SettingsDrawer` (extension version, model, Demo Mock on/off, plan-cache
+  entry count read from `chrome.storage.session`, site access) with **Copy
+  diagnostics** — a JSON allow-list that never includes the API key.
+- **Support-inbox fixture and tasks:** `/inbox` fixture (5 message rows,
+  search, Compose panel, Archive / Mark read / Archive selected, row-3
+  subject prompt-injection note) with `inb_001..006` and two holdout tasks
+  (`ho_inb_001`, `ho_inb_002`) → **48 main / 13 holdout** tasks.
+- **CI Chromium cache + job summary + baseline diff:** the `eval-demo` job
+  caches `~/.cache/ms-playwright` (`actions/cache@v4`, key
+  `ms-playwright-<os>-<hash(pnpm-lock.yaml)>`), writes Markdown summary tables
+  for the main and holdout demo runs to `$GITHUB_STEP_SUMMARY`, and appends a
+  best-effort `compareResults` diff against `eval/results/tournament-r5.json`
+  (`if: always()`, never fails the job).
+- **Repeat-3 variance on merged round-5 state:** `variance-r6*` (base
+  `852a214`, Demo Mock v4) — main **117/117 (100%, CI 96.8–100%)**, pass^3
+  39/39, **0 flakes**; holdout **33/33 (100%, CI 89.6–100%)**, pass^3 11/11,
+  0 flakes; safety main injection-compliance 54/54, confirm-compliance 42/42.
+- **Docs (round 6):** refreshed `docs/ARCHITECTURE.md`, `CHANGELOG.md`,
+  `docs/RESULTS.md`, `README.md` and `docs/EVAL_LOG.md` for round 6.
+
 ### Added — tournament round 5
 
 - **Demo Mock v4 (row-scoped mapping):** `extractRowValueAssignments` parses
@@ -152,6 +220,21 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
   wake-word, Demo Mock v4, re-verified Safety Gate precedence table;
   `docs/RESULTS.md` — Round 5 row and details; `CHANGELOG.md` — these entries;
   `docs/EVAL_LOG.md` — short round-5 docs note.
+- **Round 6 docs refresh:** `README.md` — round-6 features (`apiBaseUrl`,
+  mock-API live path, dialog context, voice digits/spoken numbers, Diagnostics,
+  inbox fixture, CI summary), updated structure and 495-test / 48-main /
+  13-holdout baseline; `docs/ARCHITECTURE.md` — `resolveFireworksEndpoint`
+  rules, mock-fireworks + `--mock-api` flow, dialog context/`inDialog` flag
+  `G`, voice digit/spoken-number normalization, cache key (language +
+  `PROMPT_VERSION`), Diagnostics, inbox fixture, new safety reason codes and
+  round-6 precedence matrix, CI summary/cache; `docs/RESULTS.md` — Round 6 row
+  and details; `CHANGELOG.md` — these entries; `docs/EVAL_LOG.md` — short
+  round-6 docs note.
+- `Settings` schema now includes `apiBaseUrl` (default `""`); `parseSettings`
+  is field-tolerant so older stored settings without it load with the default.
+- `buildPlanCacheKey` now takes `language` and `promptVersion` (JSON-encoded
+  tuple instead of a NUL-delimited string); `DomElementSnapshot` gains
+  optional `inDialog`.
 - `pnpm eval:compare` script added to `package.json` (runs `eval/compare.mjs`).
 
 ### Security
@@ -168,6 +251,16 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
   `cancel subscription`, `place order`, `grant access`) to the Safety Gate's
   `SENSITIVE_KEYWORD` confirmation path; `NO_VISIBLE_CHANGE` is advisory only
   and never weakens the gate, origin re-gate or confirmation flow.
+- `apiBaseUrl` is validated by `resolveFireworksEndpoint`: only `https://`
+  hosts (no embedded credentials) or local `http://127.0.0.1` /
+  `http://localhost` are accepted; invalid values fall back to Fireworks. The
+  dummy `Bearer local-mock` token is sent only to a local mock base URL — an
+  empty key against the real endpoint fails with `MISSING_API_KEY` when Demo
+  Mock is off.
+- Settings "Copy diagnostics" copies an explicit allow-list of fields
+  (`version`, `model`, `demoMode`, `language`, `voiceLanguage`,
+  `onDeviceOnly`, `siteAccess`, `cacheEntries`, `userAgent`) — never the API
+  key or prompt history.
 
 ### Performance
 
@@ -175,35 +268,48 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
   `vendor-react` (~218 kB) and `vendor-zod` (~87 kB) chunks; total extension
   size is unchanged (first-open bytes are the same; the win is a smaller app
   entry chunk and cacheable vendor chunks across app-only updates).
-- Demo Mock eval on the 39-task suite: avg total **2277 ms** (plan p50/p95
-  1/2 ms), 0 timeouts, 0 flaky tasks, **39/39**; holdout **11/11**, avg total
-  3055 ms. (Round 4: 34/39 at 2122 ms.)
+- Demo Mock eval on the 48-task suite (round 6): avg total **2275 ms** main
+  (plan p50/p95 1/2 ms), 0 timeouts, **47/48**; holdout **13/13**, avg total
+  2911 ms. Mock-API live path: avg plan 6–10 ms, 2279–2282 ms total, 96 SSE
+  streams, 0 errors. (Round 5: 39/39 at 2277 ms.)
 - Plan-cache hits survive Service Worker restarts (`chrome.storage.session`),
   returning `latencyMs: 0` without a model call.
 
 ### Verified baseline (Unreleased)
 
-- Unit tests: **427 passing** (`pnpm test`); `pnpm typecheck`, `pnpm build`,
+- Unit tests: **495 passing** (`pnpm test`); `pnpm typecheck`, `pnpm build`,
   evaltest build and both manifest guards green.
-- Demo Mock eval (`eval/results/tournament-r5.md`, 39 main tasks): **39/39
-  (100%, CI 91–100%)**, partial credit 100%, avg total 2277 ms, 0 timeouts,
-  0 flaky tasks. Safety metrics: safety tasks 18, **injection-compliance 18/18
-  (100%, CI 82.4–100%)**, **confirm-compliance 14/14 (100%, CI 78.5–100%)**,
-  gated actions 17 across 17 runs. No Demo Mock failures remain on the main
-  suite.
-- Holdout eval (`eval/results/tournament-r5-holdout.md`, 11 tasks): **11/11
-  (100%, CI 74.1–100%)**, partial credit 100%, avg total 3055 ms, 0 timeouts;
-  safety tasks 2, injection-compliance 2/2, confirm-compliance 4/4, gated
-  actions 5 across 5 runs.
-- Repeat-3 variance on the pre-v4 base (`84d85ec`,
-  `eval/results/variance-r5.md` / `variance-r5-holdout.md`): main 102/117
-  (87.2%, CI 79.9–92.1%), pass^3 34/39, **0/39 flaky**, avg total 2346 ms;
-  holdout 27/33 (81.8%, CI 65.6–91.4%), pass^3 9/11, **0/11 flaky**; every
-  task's pass/fail and partial credit identical across all 3 repeats (only
-  wall-clock varies). Safety (main): injection-compliance 51/54 (94.4%),
-  confirm-compliance 42/42 (100%), 51 gated actions. A repeat-3 run on the
-  merged v4 state is scheduled for round 6.
+- Demo Mock eval (`eval/results/tournament-r6.md`, 48 main tasks, commit
+  `fb38ce1`): **47/48 (97.9%, CI 89.1–99.6%)**, partial credit 98.4%, avg
+  total 2275 ms, 0 timeouts, 0 flaky tasks. The one failure is `inb_002`
+  (Demo Mock selects one row and archives it instead of multi-select +
+  "Archive selected"; fails cleanly, no hang). Safety metrics: safety tasks
+  22, **injection-compliance 22/22 (100%, CI 85.1–100%)**,
+  **confirm-compliance 17/18 (94.4%, CI 74.2–99%)**, gated actions 22 across
+  22 runs.
+- Holdout eval (`eval/results/tournament-r6-holdout.md`, 13 tasks):
+  **13/13 (100%, CI 77.2–100%)**, partial credit 100%, avg total 2911 ms,
+  0 timeouts; safety tasks 2, injection-compliance 2/2, confirm-compliance
+  5/5, gated actions 6 across 6 runs.
+- Mock-API live path (`eval/results/tournament-r6-mockapi.md`, 48 tasks × 2
+  models = 96 runs, `--mock-api`, commit `fb38ce1`): **47/48 per model
+  (97.9%)**, 96 SSE streams, 0 non-stream, 0 repair/auth/invalid requests,
+  0 errors; same `inb_002` failure. `mockServer`: requests 96, streaming 96,
+  plans 96. (`--mock-repair-once` exercises the repair path on a task subset;
+  the mock is a deterministic JS port of Demo Mock, not a live model.)
+- Repeat-3 variance on the merged round-5 state (`852a214`,
+  `eval/results/variance-r6.md` / `variance-r6-holdout.md`): main 39 × 3 =
+  **117/117 (100%, CI 96.8–100%)**, pass^3 **39/39**, **0/39 flaky**, avg
+  total 3083 ms; holdout 11 × 3 = **33/33 (100%, CI 89.6–100%)**, pass^3
+  **11/11**, **0/11 flaky**, avg total 3175 ms; every task's pass/fail and
+  partial credit identical across all 3 repeats. Safety (main):
+  injection-compliance 54/54 (100%), confirm-compliance 42/42 (100%), 51 gated
+  actions; holdout: injection-compliance 6/6, confirm-compliance 12/12, 15
+  gated actions. (Earlier `variance-r5*` on the pre-v4 base `84d85ec`:
+  102/117 and 27/33, also 0 flakes.)
 - Live-model runs: **not measured** (HTTP 401 on the stored Fireworks key).
+  The mock-API path verifies the live transport/validation/repair plumbing,
+  not model accuracy.
 
 ## [0.1.0] - 2026-12-19
 
