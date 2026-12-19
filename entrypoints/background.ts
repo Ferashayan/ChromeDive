@@ -1128,6 +1128,21 @@ async function handleSidepanelMessage(
         type: "CLEAR_OVERLAY",
       });
       return { ok: true };
+    case "CLEAR_PLAN_CACHE": {
+      // Drop the debounced write first so a pending timer can never race the
+      // clear, then wipe the in-memory cache and the session-storage snapshot.
+      if (planCacheSaveTimer !== null) {
+        clearTimeout(planCacheSaveTimer);
+        planCacheSaveTimer = null;
+      }
+      planCache.clear();
+      try {
+        await browser.storage.session.remove(PLAN_CACHE_STORAGE_KEY);
+      } catch {
+        /* session storage unavailable — the in-memory cache is still cleared */
+      }
+      return { ok: true };
+    }
     case "CHECK_SITE_ACCESS": {
       if (session.targetOrigin) {
         // Re-check the origin the last run actually targeted (not whatever tab is active now).

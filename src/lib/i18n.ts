@@ -84,6 +84,9 @@ export const EN = {
   diagCopy: "Copy diagnostics",
   diagCopied: "Copied",
   diagCopyFailed: "Copy failed",
+  diagClearCache: "Clear plan cache",
+  diagCacheCleared: "Cleared",
+  diagCacheClearFailed: "Clear failed",
   diagHint: "Never includes your API key.",
 
   stepsTitle: "Plan steps",
@@ -258,6 +261,9 @@ export const AR: Record<UiKey, string> = {
   diagCopy: "نسخ التشخيص",
   diagCopied: "تم النسخ",
   diagCopyFailed: "تعذّر النسخ",
+  diagClearCache: "مسح ذاكرة الخطط المؤقتة",
+  diagCacheCleared: "تم المسح",
+  diagCacheClearFailed: "تعذّر المسح",
   diagHint: "لا يتضمّن مفتاح API أبداً.",
 
   stepsTitle: "خطوات الخطة",

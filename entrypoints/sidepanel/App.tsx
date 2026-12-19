@@ -746,6 +746,11 @@ export default function App() {
     void sendToBg({ type: "HIGHLIGHT_STEP", stepIndex });
   }, []);
 
+  const clearPlanCache = useCallback(async (): Promise<boolean> => {
+    const response = await sendToBg({ type: "CLEAR_PLAN_CACHE" });
+    return response?.ok === true;
+  }, []);
+
   const grantAccess = useCallback(async () => {
     try {
       // Prefer the origin the background recorded for the failed run; only fall
@@ -995,6 +1000,7 @@ export default function App() {
             onChange={updateSettings}
             canGrant={canGrant}
             onGrant={() => void grantAccess()}
+            onClearCache={clearPlanCache}
           />
         </Suspense>
       ) : null}

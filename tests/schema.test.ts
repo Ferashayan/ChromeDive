@@ -295,6 +295,25 @@ describe("message contracts", () => {
     );
   });
 
+  it("accepts CLEAR_PLAN_CACHE and rejects extra fields on it", () => {
+    expect(SidepanelToBgMessageSchema.safeParse({ type: "CLEAR_PLAN_CACHE" }).success).toBe(true);
+    expect(
+      SidepanelToBgMessageSchema.safeParse({ type: "CLEAR_PLAN_CACHE", force: true }).success,
+    ).toBe(false);
+    expect(
+      SidepanelToBgMessageSchema.safeParse({ type: "CLEAR_PLAN_CACHE", key: "chromedive_plan_cache" })
+        .success,
+    ).toBe(false);
+  });
+
+  it("round-trips CLEAR_PLAN_CACHE through parseSidepanelToBg", () => {
+    const parsed = parseSidepanelToBg({ type: "CLEAR_PLAN_CACHE" });
+    expect(parsed).toEqual({ type: "CLEAR_PLAN_CACHE" });
+    const reencoded = JSON.parse(JSON.stringify(parsed)) as unknown;
+    expect(parseSidepanelToBg(reencoded)).toEqual({ type: "CLEAR_PLAN_CACHE" });
+    expect(parseSidepanelToBg({ type: "CLEAR_PLAN_CACHE", extra: 1 })).toBeNull();
+  });
+
   it("validates background <-> content messages", () => {
     expect(BgToContentMessageSchema.safeParse({ type: "PING" }).success).toBe(true);
     expect(BgToContentMessageSchema.safeParse({ type: "EXECUTE_ACTION" }).success).toBe(false);

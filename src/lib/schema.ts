@@ -380,6 +380,7 @@ export const SidepanelToBgMessageSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("CLEAR_OVERLAY") }),
   z.strictObject({ type: z.literal("CHECK_SITE_ACCESS") }),
+  z.strictObject({ type: z.literal("CLEAR_PLAN_CACHE") }),
 ]);
 export type SidepanelToBgMessage = z.infer<typeof SidepanelToBgMessageSchema>;
 

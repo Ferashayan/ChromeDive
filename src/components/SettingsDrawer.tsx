@@ -1,4 +1,4 @@
-import { Check, ChevronDown, Copy, Eye, EyeOff, Globe, KeyRound, Lock, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Eye, EyeOff, Globe, KeyRound, Lock, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { browser } from "wxt/browser";
 import type { Strings } from "@lib/i18n";
@@ -21,6 +21,8 @@ interface SettingsDrawerProps {
   onChange: (patch: Partial<Settings>) => void;
   canGrant: boolean;
   onGrant: () => void;
+  /** Asks the background to clear the in-memory + session plan cache. Resolves true on success. */
+  onClearCache: () => Promise<boolean>;
 }
 
 const CUSTOM_VALUE = "__custom__";
@@ -29,6 +31,17 @@ const PLAN_CACHE_KEY = "chromedive_plan_cache" as const;
 const COPIED_RESET_MS = 1800;
 
 type CopyState = "idle" | "copied" | "failed";
+type ClearCacheState = "idle" | "cleared" | "failed";
+
+/** Reads the persisted plan-cache entry count; null when storage is unavailable. */
+async function readCacheEntryCount(): Promise<number | null> {
+  try {
+    const stored = await browser.storage.session.get(PLAN_CACHE_KEY);
+    return countCacheEntries(stored?.[PLAN_CACHE_KEY]);
+  } catch {
+    return null;
+  }
+}
 
 /** Reads the extension version; tolerates a missing runtime (e.g. tests). */
 function getExtensionVersion(): string | null {
@@ -97,6 +110,7 @@ export function SettingsDrawer({
   onChange,
   canGrant,
   onGrant,
+  onClearCache,
 }: SettingsDrawerProps) {
   const [showKey, setShowKey] = useState(false);
   const [modelChoice, setModelChoice] = useState<string>(() =>
@@ -105,9 +119,11 @@ export function SettingsDrawer({
   const [diagOpen, setDiagOpen] = useState(false);
   const [cacheEntries, setCacheEntries] = useState<number | null>(null);
   const [diagCopyState, setDiagCopyState] = useState<CopyState>("idle");
+  const [clearCacheState, setClearCacheState] = useState<ClearCacheState>("idle");
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const diagCopyTimerRef = useRef<number | null>(null);
+  const clearCacheTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setModelChoice(
@@ -120,14 +136,9 @@ export function SettingsDrawer({
   useEffect(() => {
     if (!open || !diagOpen) return;
     let cancelled = false;
-    void (async () => {
-      try {
-        const stored = await browser.storage.session.get(PLAN_CACHE_KEY);
-        if (!cancelled) setCacheEntries(countCacheEntries(stored?.[PLAN_CACHE_KEY]));
-      } catch {
-        if (!cancelled) setCacheEntries(null);
-      }
-    })();
+    void readCacheEntryCount().then((count) => {
+      if (!cancelled) setCacheEntries(count);
+    });
     return () => {
       cancelled = true;
     };
@@ -136,9 +147,25 @@ export function SettingsDrawer({
   useEffect(
     () => () => {
       if (diagCopyTimerRef.current !== null) window.clearTimeout(diagCopyTimerRef.current);
+      if (clearCacheTimerRef.current !== null) window.clearTimeout(clearCacheTimerRef.current);
     },
     [],
   );
+
+  // Reset the transient "Cleared" / "Copied" feedback whenever the drawer closes.
+  useEffect(() => {
+    if (open) return;
+    setClearCacheState("idle");
+    setDiagCopyState("idle");
+    if (clearCacheTimerRef.current !== null) {
+      window.clearTimeout(clearCacheTimerRef.current);
+      clearCacheTimerRef.current = null;
+    }
+    if (diagCopyTimerRef.current !== null) {
+      window.clearTimeout(diagCopyTimerRef.current);
+      diagCopyTimerRef.current = null;
+    }
+  }, [open]);
 
   // Move focus into the dialog when it opens so keyboard users land inside it,
   // and trap Tab/Shift+Tab so focus cycles within the panel while it is open.
@@ -213,6 +240,20 @@ export function SettingsDrawer({
     diagCopyTimerRef.current = window.setTimeout(() => {
       diagCopyTimerRef.current = null;
       setDiagCopyState("idle");
+    }, COPIED_RESET_MS);
+  };
+
+  const onClearCacheClick = async (): Promise<void> => {
+    const ok = await onClearCache();
+    // Background already removed the session key; re-read so the displayed
+    // count reflects storage (and any entry persisted by a concurrent run).
+    const count = await readCacheEntryCount();
+    setCacheEntries(count);
+    setClearCacheState(ok ? "cleared" : "failed");
+    if (clearCacheTimerRef.current !== null) window.clearTimeout(clearCacheTimerRef.current);
+    clearCacheTimerRef.current = window.setTimeout(() => {
+      clearCacheTimerRef.current = null;
+      setClearCacheState("idle");
     }, COPIED_RESET_MS);
   };
 
@@ -469,6 +510,24 @@ export function SettingsDrawer({
                     {siteAccess}
                   </dd>
                 </dl>
+                <button
+                  type="button"
+                  onClick={() => void onClearCacheClick()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                >
+                  {clearCacheState === "cleared" ? (
+                    <Check size={12} aria-hidden="true" className="text-emerald-300" />
+                  ) : (
+                    <Trash2 size={12} aria-hidden="true" />
+                  )}
+                  <span aria-live="polite">
+                    {clearCacheState === "cleared"
+                      ? t.diagCacheCleared
+                      : clearCacheState === "failed"
+                        ? t.diagCacheClearFailed
+                        : t.diagClearCache}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={() => void onCopyDiagnostics()}
