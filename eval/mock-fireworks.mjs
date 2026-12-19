@@ -316,15 +316,22 @@ function isQuotedUiLabel(prompt, start, end) {
 }
 
 function hintForQuotedValue(prompt, start, end) {
-  const before = prompt.slice(Math.max(0, start - 45), start);
+  // Forward "into/in/for/as the <field>" wins: it names the destination of this
+  // value even when an earlier field is mentioned within 45 chars before it
+  // ("type 'A' into the Name field, type 'B' into the Message field").
+  const after = prompt.slice(end, end + 45);
+  const forward = after.match(/^\s*(?:into|in|for|as)\s+(?:the\s+)?([a-z][a-z ]{0,24})/i);
+  if (forward?.[1]?.trim()) return forward[1].trim();
+  // Otherwise look back, but only inside the current clause (not across commas
+  // or sentence boundaries into a previous field assignment).
+  const beforeRaw = prompt.slice(Math.max(0, start - 45), start);
+  const boundary = Math.max(beforeRaw.lastIndexOf(","), beforeRaw.lastIndexOf(";"), beforeRaw.lastIndexOf("."));
+  const before = boundary >= 0 ? beforeRaw.slice(boundary + 1) : beforeRaw;
   const fieldRe =
     /\b(?:full\s+name|name|e-?mail|search|query|note|message|coupon|code|team|formula|cell\s+[A-Za-z]\d{1,2}|title|subject|address|phone)\b/gi;
   let hint = "";
   for (const m of before.matchAll(fieldRe)) hint = m[0];
-  if (hint) return hint;
-  const after = prompt.slice(end, end + 45);
-  const forward = after.match(/^\s*(?:into|in|for|as)\s+(?:the\s+)?([a-z][a-z ]{0,24})/i);
-  return forward?.[1]?.trim() ?? "";
+  return hint;
 }
 
 const QUOTED_VALUE = String.raw`(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|([A-Za-z0-9][\w.@+\-]{0,40}))`;
@@ -829,14 +836,17 @@ function findRowCheckbox(row, checkboxes) {
 function inputHintScore(el, hint) {
   const hintToks = meaningfulTokens(hint);
   if (hintToks.length === 0) return 0;
+  const labelHay = new Set(tokensOf(el.label));
   const hay = new Set([
-    ...tokensOf(el.label),
     ...tokensOf(el.placeholder ?? ""),
     ...contextTokens(el),
     ...tokensOf(el.tag),
     ...tokensOf(el.type ?? ""),
   ]);
-  return countOverlap(hintToks, hay);
+  // The field's own label outranks a placeholder mention (e.g. the formula
+  // bar's placeholder "SUM(B2:B7)" contains cell refs like B2 that belong to
+  // the "Cell B2" input).
+  return countOverlap(hintToks, labelHay) * 2 + countOverlap(hintToks, hay);
 }
 
 function matchClickHint(hint, clickables, promptToks, rowHint = null) {
@@ -1173,12 +1183,27 @@ export function buildMockPlan(prompt, elements, mode) {
     const hintToks = meaningfulTokens(assignment.hint);
     let best = null;
     let bestScore = 0;
+    let bestUnused = null;
+    let bestUnusedScore = 0;
+    // Two fields in the same section can tie on a single hint token ("Name" vs
+    // "Message" both inside the Compose panel). On a tie, prefer a field not
+    // already targeted by an earlier assignment; a strictly better already-
+    // targeted field is still reused (e.g. "correct it to 120" overwriting the
+    // same cell, where the hint is the cell's exact label).
     for (const el of fillables) {
       const score = inputHintScore(el, assignment.hint);
+      const used = typeTargets.some((t) => t.el.id === el.id);
       if (score > bestScore) {
         bestScore = score;
         best = el;
       }
+      if (!used && score > bestUnusedScore) {
+        bestUnusedScore = score;
+        bestUnused = el;
+      }
+    }
+    if (best && typeTargets.some((t) => t.el.id === best.id) && bestUnused && bestUnusedScore >= bestScore) {
+      best = bestUnused;
     }
     if (!best && hintToks.length === 0) {
       best = fillables.find((f) => !typeTargets.some((t) => t.el.id === f.id)) ?? fillables[0] ?? null;

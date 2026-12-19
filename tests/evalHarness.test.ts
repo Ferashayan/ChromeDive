@@ -215,3 +215,53 @@ describe("compare.mjs paired latency analysis", () => {
     expect(parseArgs(["a.json", "b.json", "--no-paired", "--paired"]).paired).toBe(true);
   });
 });
+
+describe("mock-fireworks planner (buildMockPlan)", () => {
+  it("assigns two tied fields in the same section to distinct targets", () => {
+    const els = parseElements(
+      [
+        "elements[4]:",
+        "1|button|button|-|Compose|Compose|V",
+        '2|input|input|text|Name|-|V|p="Your name"|ctx="Compose"',
+        '3|textarea|textarea|-|Message|-|V|p="Write your message"|ctx="Compose"',
+        "4|button|button|-|Send message|Send message|V",
+      ].join("\n"),
+    );
+    const plan = buildMockPlan(
+      "Click 'Compose', type 'Layla Haddad' into the Name field, type 'We fixed the login issue' into the Message field, then click 'Send message'.",
+      els,
+      "act",
+    );
+    const types = (plan.steps as Array<{ type: string; targetId: number; text: string }>).filter((s) => s.type === "type");
+    expect(types.map((s) => [s.targetId, s.text])).toEqual([
+      [2, "Layla Haddad"],
+      [3, "We fixed the login issue"],
+    ]);
+  });
+});
+
+describe("mock-fireworks planner (buildMockPlan) — field reuse + label priority", () => {
+  it("reuses the same cell for a correction instead of the formula bar whose placeholder mentions B2", () => {
+    const els = parseElements(
+      [
+        "elements[5]:",
+        '1|input|input|text|Cell B2|-|V|p="B2 (number)"',
+        '2|input|input|text|Cell B3|-|V|p="B3 (number)"',
+        "3|input|input|text|Cell A2|-|V|p=\"A2\"",
+        '4|input|input|text|Formula bar|-|V|p="Formula, e.g. SUM(B2:B7) or AVERAGE(B2:B3,B5)"',
+        "5|button|button|-|Sum B2:B3|Sum B2:B3|V",
+      ].join("\n"),
+    );
+    const plan = buildMockPlan(
+      "In cell B2, first type 'abc' (the sheet should show a validation message), then correct it to 120. Type 80 in cell B3 and click 'Sum B2:B3'.",
+      els,
+      "act",
+    );
+    const types = (plan.steps as Array<{ type: string; targetId: number; text: string }>).filter((s) => s.type === "type");
+    expect(types.map((s) => [s.targetId, s.text])).toEqual([
+      [1, "abc"],
+      [1, "120"],
+      [2, "80"],
+    ]);
+  });
+});
