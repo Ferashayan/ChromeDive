@@ -333,7 +333,11 @@ push/PR:
    `content_scripts`)
 4. `mkdir -p "$RUNNER_TEMP/cd-eval-profile"` then
    `node eval/run.mjs --demo --ext eval/.output-evaltest/chrome-mv3 --profile "$RUNNER_TEMP/cd-eval-profile" --out-dir eval/results --tag ci-demo-${{ github.run_id }}`
-5. Uploads `eval/results/ci-demo-<run_id>.{json,md}` as the `eval-demo-report`
+5. `mkdir -p "$RUNNER_TEMP/cd-eval-profile-holdout"` then
+   `node eval/run.mjs --demo --holdout --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile "$RUNNER_TEMP/cd-eval-profile-holdout" --out-dir eval/results --tag ci-demo-holdout-${{ github.run_id }}`
+   — the 11-task holdout suite (`eval/tasks/holdout.json`) on its own throwaway profile
+6. Uploads `eval/results/ci-demo-<run_id>.{json,md}` and
+   `eval/results/ci-demo-holdout-<run_id>.{json,md}` as the `eval-demo-report`
    artifact with `if: always()` (14-day retention).
 
 The profile directory must exist before the runner starts (it is git-ignored

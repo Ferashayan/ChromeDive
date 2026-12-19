@@ -559,3 +559,17 @@ confirm-compliance 14/14 — identical pass set to baseline (the 5 expenses
 failures); the Side Panel loaded the vendor chunks and rendered for all 39
 runs with no crash. Manifest and permissions unchanged; content CSS injection
 unchanged.
+
+## Round 5 — CI runs the holdout suite too (`r5/10-ci-holdout`)
+
+CI-only change (no extension or eval code): the `eval-demo` job in
+`.github/workflows/ci.yml` now runs the 11-task holdout suite
+(`--demo --holdout --repeat 1`) right after the 39-task main demo run, on its
+own throwaway profile (`$RUNNER_TEMP/cd-eval-profile-holdout`), and the
+`eval-demo-report` artifact uploads both `ci-demo-<run_id>.{json,md}` and
+`ci-demo-holdout-<run_id>.{json,md}`. Like the main demo run, the holdout run
+has no `--fail-under`, so the job gates on the harness completing, not on the
+Demo Mock pass rate. Locally verified: both runs complete on Windows with the
+same baseline numbers (main 34/39, holdout 9/11, 0 timeouts) and YAML parses.
+Not yet exercised on GitHub-hosted Linux runners — the first CI run after
+merge will confirm.

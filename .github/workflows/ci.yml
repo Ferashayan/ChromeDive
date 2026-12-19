@@ -186,7 +186,19 @@ jobs:
             --out-dir eval/results \
             --tag "ci-demo-${{ github.run_id }}"
 
-      - name: Upload eval report
+      - name: Run keyless demo eval (holdout)
+        # Separate 11-task holdout suite (eval/tasks/holdout.json) on its own
+        # throwaway profile. Like the main demo run, some tasks fail by design
+        # under Demo Mock; this gates on the holdout suite completing cleanly.
+        run: |
+          mkdir -p "$RUNNER_TEMP/cd-eval-profile-holdout"
+          node eval/run.mjs --demo --holdout --repeat 1 \
+            --ext eval/.output-evaltest/chrome-mv3 \
+            --profile "$RUNNER_TEMP/cd-eval-profile-holdout" \
+            --out-dir eval/results \
+            --tag "ci-demo-holdout-${{ github.run_id }}"
+
+      - name: Upload eval reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -194,5 +206,7 @@ jobs:
           path: |
             eval/results/ci-demo-${{ github.run_id }}.json
             eval/results/ci-demo-${{ github.run_id }}.md
+            eval/results/ci-demo-holdout-${{ github.run_id }}.json
+            eval/results/ci-demo-holdout-${{ github.run_id }}.md
           if-no-files-found: warn
           retention-days: 14
