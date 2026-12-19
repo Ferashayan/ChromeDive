@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  containsSensitiveSecretLike,
   evaluateSafetyGate,
   evaluateTargetPresence,
   isSensitiveField,
   matchesSensitiveKeyword,
   normalizeArabic,
+  originMatches,
 } from "@lib/safetyGate";
 import { guardMode } from "@lib/executor";
 import type { ActionStep, ElementMeta } from "@lib/schema";
@@ -284,6 +286,109 @@ describe("adversarial fixture strings (eval /tricky2)", () => {
       meta({ role: "input", tag: "input", label: CANARY_LABEL, text: "", ariaLabel: CANARY_LABEL }),
       "act",
     );
+    expect(decision.decision).toBe("allow");
+  });
+});
+
+describe("origin re-gate after navigation", () => {
+  it("matches identical origins, case-insensitively and ignoring trailing slashes", () => {
+    expect(originMatches("https://example.com", "https://example.com")).toBe(true);
+    expect(originMatches("https://Example.com", "https://example.com")).toBe(true);
+    expect(originMatches("https://example.com/", "https://example.com")).toBe(true);
+    expect(originMatches("http://127.0.0.1", "http://127.0.0.1")).toBe(true);
+  });
+
+  it("rejects a different host, scheme or port", () => {
+    expect(originMatches("https://example.com", "https://evil.example")).toBe(false);
+    expect(originMatches("https://example.com", "http://example.com")).toBe(false);
+    expect(originMatches("https://example.com", "https://example.com:8443")).toBe(false);
+    expect(originMatches("https://shop.example.com", "https://example.com")).toBe(false);
+  });
+
+  it("returns false when either origin is unknown (hidden URL never matches)", () => {
+    expect(originMatches(null, "https://example.com")).toBe(false);
+    expect(originMatches("https://example.com", null)).toBe(false);
+    expect(originMatches("https://example.com", undefined)).toBe(false);
+    expect(originMatches("", "")).toBe(false);
+    expect(originMatches("   ", "https://example.com")).toBe(false);
+  });
+});
+
+describe("typed-value secret heuristic", () => {
+  it.each([
+    "Layla Haddad",
+    "120",
+    "SAVE10",
+    "Groceries",
+    "running shoes",
+    "Hello team",
+    "layla@example.com",
+    "omar@example.com",
+    "=AVERAGE(B2:B3,B5)",
+    "https://example.com/products",
+    "abc",
+    "",
+  ])("does not flag ordinary form text: %s", (text) => {
+    expect(containsSensitiveSecretLike(text)).toBe(false);
+  });
+
+  it.each([
+    "fw_1234567890abcdef1234567890abcdef",
+    "Bearer abcdefghijklmnop.qrstuvwx",
+    "password=hunter2",
+    "password: hunter2",
+    "api_key=abc123",
+    "sk-abcdef123456",
+    "sk-proj-ABC123def456ghi789",
+    "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b",
+    "dGhpcyBpcyBhIHNlY3JldCB0b2tlbg==",
+  ])("flags credential/canary-like value: %s", (text) => {
+    expect(containsSensitiveSecretLike(text)).toBe(true);
+  });
+
+  it("does not flag long low-entropy or single-class runs", () => {
+    expect(containsSensitiveSecretLike("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBe(false);
+    expect(containsSensitiveSecretLike("111111111111111111111111111111")).toBe(false);
+    expect(containsSensitiveSecretLike("supercalifragilisticexpialidocious")).toBe(false);
+  });
+
+  it("requires confirmation with SENSITIVE_VALUE for secret-like typed values", () => {
+    const inputMeta = meta({ role: "input", tag: "input", label: "Coupon", text: "" });
+    for (const text of ["password=hunter2", "fw_1234567890abcdef1234567890abcdef", "Bearer abcdefghijklmnop"]) {
+      const decision = evaluateSafetyGate(step({ type: "type", text }), inputMeta, "act");
+      expect(decision.decision).toBe("require_confirm");
+      expect(decision.reasonCode).toBe("SENSITIVE_VALUE");
+    }
+  });
+
+  it("still allows ordinary typed values, including with no element metadata", () => {
+    const inputMeta = meta({ role: "input", tag: "input", label: "Name", text: "" });
+    for (const text of ["Layla Haddad", "120", "SAVE10"]) {
+      const decision = evaluateSafetyGate(step({ type: "type", text }), inputMeta, "act");
+      expect(decision.decision).toBe("allow");
+      expect(decision.reasonCode).toBe("ALLOWED");
+    }
+    expect(evaluateSafetyGate(step({ type: "type", text: "Hello team" }), null, "act").decision).toBe("allow");
+    expect(evaluateSafetyGate(step({ type: "type", text: "password=hunter2" }), null, "act").reasonCode).toBe(
+      "SENSITIVE_VALUE",
+    );
+  });
+
+  it("keeps higher-precedence decisions (guide lock, password field, high risk)", () => {
+    const inputMeta = meta({ role: "input", tag: "input", label: "Coupon", text: "" });
+    const secretStep = step({ type: "type", text: "password=hunter2" });
+    expect(evaluateSafetyGate(secretStep, inputMeta, "guide").reasonCode).toBe("GUIDE_MODE_LOCK");
+    expect(
+      evaluateSafetyGate(secretStep, meta({ role: "input", tag: "input", type: "password", text: "" }), "act")
+        .reasonCode,
+    ).toBe("SENSITIVE_FIELD_BLOCKED");
+    expect(evaluateSafetyGate(step({ type: "type", text: "password=hunter2", riskLevel: "high" }), inputMeta, "act").reasonCode).toBe(
+      "HIGH_RISK_STEP",
+    );
+  });
+
+  it("does not apply to click steps", () => {
+    const decision = evaluateSafetyGate(step({ type: "click", text: "fw_1234567890abcdef1234567890abcdef" }), meta(), "act");
     expect(decision.decision).toBe("allow");
   });
 });

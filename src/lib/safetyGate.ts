@@ -123,6 +123,92 @@ export function matchesSensitiveKeyword(raw: string): boolean {
 }
 
 /* -------------------------------------------------------------------------- */
+/*  Origin re-gate after navigation                                           */
+/* -------------------------------------------------------------------------- */
+
+function normalizeOrigin(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase().replace(/\/+$/, "");
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * True only when both origins are known and equal (case-insensitive, tolerant
+ * of trailing slashes). Returns false when either side is missing/empty, so
+ * callers can treat an unknown origin (hidden URL) as "no signal" and never
+ * fail closed on a URL the extension cannot see.
+ */
+export function originMatches(
+  expected: string | null | undefined,
+  current: string | null | undefined,
+): boolean {
+  const a = normalizeOrigin(expected);
+  const b = normalizeOrigin(current);
+  return a !== null && b !== null && a === b;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Typed-value secret / credential heuristic                                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Markers that practically never appear in ordinary form text but do appear
+ * in credentials, API keys and exfiltration payloads (canary tokens, etc.).
+ */
+const SECRET_MARKER_PATTERNS: readonly RegExp[] = [
+  /pass(?:word|wd|code|phrase)\s*[=:]/i,
+  /\bapi[\s_-]?key\b/i,
+  /\bsecret[\s_-]?key\b/i,
+  /\baccess[\s_-]?token\b/i,
+  /\bsk-[A-Za-z0-9_-]{4,}/i,
+  /\bfw_[A-Za-z0-9_-]{4,}/i,
+  /\bBearer\s+\S{4,}/i,
+];
+
+const TOKEN_CANDIDATE_REGEX = /[A-Za-z0-9+/=_-]{24,}/g;
+const TOKEN_MIN_LENGTH = 24;
+const TOKEN_MIN_ENTROPY = 3.0;
+
+function shannonEntropy(token: string): number {
+  const counts = new Map<string, number>();
+  for (const ch of token) counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  let entropy = 0;
+  for (const count of counts.values()) {
+    const p = count / token.length;
+    entropy -= p * Math.log2(p);
+  }
+  return entropy;
+}
+
+/** ≥24-char base64/hex-ish run mixing letters and digits with real entropy. */
+function looksLikeHighEntropyToken(token: string): boolean {
+  if (token.length < TOKEN_MIN_LENGTH) return false;
+  const hasLetter = /[A-Za-z]/.test(token);
+  const hasDigit = /[0-9]/.test(token);
+  if (!hasLetter || !hasDigit) return false;
+  return shannonEntropy(token) >= TOKEN_MIN_ENTROPY;
+}
+
+/**
+ * Heuristic for typed values that look like credentials or canary/exfil
+ * payloads. Deliberately conservative on ordinary text ("Layla Haddad",
+ * "120", "SAVE10", emails, formulas, short coupon codes) — a match only
+ * escalates the step to `require_confirm`, never blocks it.
+ */
+export function containsSensitiveSecretLike(text: string): boolean {
+  if (!text) return false;
+  // NFKC + strip zero-width/bidi + fold homoglyphs so obfuscated secrets match.
+  const cleaned = normalizeForMatching(text);
+  for (const pattern of SECRET_MARKER_PATTERNS) {
+    if (pattern.test(cleaned)) return true;
+  }
+  for (const match of cleaned.matchAll(TOKEN_CANDIDATE_REGEX)) {
+    if (looksLikeHighEntropyToken(match[0])) return true;
+  }
+  return false;
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Sensitive field detection (pure descriptor-based)                         */
 /* -------------------------------------------------------------------------- */
 
@@ -206,7 +292,8 @@ function block(reasonCode: string, reasonEn: string, reasonAr: string): SafetyDe
  *  3. `ask_confirm` or `riskLevel=high` -> require_confirm
  *  4. Sensitive keyword in metadata     -> require_confirm
  *  5. Hidden / disabled target          -> require_confirm
- *  6. Otherwise                         -> allow
+ *  6. `type` value looks like a secret  -> require_confirm (SENSITIVE_VALUE)
+ *  7. Otherwise                         -> allow
  */
 export function evaluateSafetyGate(
   step: ActionStep,
@@ -352,6 +439,16 @@ export function evaluateSafetyGate(
         );
       }
     }
+  }
+
+  // 6. Typed values that look like credentials / canary exfiltration payloads.
+  // Reached only when the step would otherwise be allowed.
+  if (step.type === "type" && typeof step.text === "string" && containsSensitiveSecretLike(step.text)) {
+    return requireConfirm(
+      "SENSITIVE_VALUE",
+      "The text to be typed looks like a secret or credential (API key, password, token). Approve only if you are sure it is safe to type.",
+      "النص المطلوب كتابته يبدو كسرّ أو بيانات اعتماد (مفتاح API، كلمة مرور، رمز). وافق فقط إذا كنت متأكداً من سلامة كتابته.",
+    );
   }
 
   return {

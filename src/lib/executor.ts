@@ -1,5 +1,5 @@
 import type { ActionStep, AgentMode, OverlayTone } from "./schema";
-import { isSensitiveField } from "./safetyGate";
+import { isSensitiveField, type TargetResolution } from "./safetyGate";
 
 /**
  * Deterministic DOM action executor (content script side).
@@ -51,6 +51,7 @@ export const EXECUTION_ERROR_CODES = [
   "FIELD_READONLY",
   "ELEMENT_COVERED",
   "OPTION_NOT_FOUND",
+  "INVALID_VALUE",
   "SENSITIVE_FIELD_BLOCKED",
   "GUIDE_MODE_LOCK",
   "PAGE_DIALOG_BLOCKED",
@@ -253,6 +254,65 @@ export function guardSensitiveTyping(el: HTMLElement): ExecutionErrorCode | null
     placeholder: el.getAttribute("placeholder") ?? undefined,
   });
   return sensitive ? "SENSITIVE_FIELD_BLOCKED" : null;
+}
+
+/**
+ * Input types whose value is parsed/validated/clamped by the browser, so a
+ * native-setter write can silently fail to stick (e.g. "abc" into a number
+ * input becomes "", an out-of-range date becomes "", a range value clamps).
+ * For these we require `el.value === value` after setting or fail with
+ * INVALID_VALUE instead of claiming success.
+ */
+export const STRICT_VALUE_INPUT_TYPES = ["number", "date", "time", "range"] as const;
+
+export type StrictValueInputType = (typeof STRICT_VALUE_INPUT_TYPES)[number];
+
+/** True for input types that must be validated against the DOM after setting. */
+export function isStrictValueInputType(type: string): type is StrictValueInputType {
+  const lower = type.toLowerCase();
+  return (STRICT_VALUE_INPUT_TYPES as readonly string[]).includes(lower);
+}
+
+/**
+ * Pure post-set validation for strict input types. Returns INVALID_VALUE when
+ * the browser rejected or normalized the requested value (did not stick
+ * verbatim); null when the value is acceptable (including all non-strict
+ * types, whose existing text/email behavior is preserved).
+ */
+export function validateAppliedInputValue(
+  inputType: string,
+  expected: string,
+  actual: string,
+): ExecutionErrorCode | null {
+  if (!isStrictValueInputType(inputType)) return null;
+  return actual === expected ? null : "INVALID_VALUE";
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Target re-resolution retry (pure decision helper)                         */
+/* -------------------------------------------------------------------------- */
+
+/** Step types that must resolve a live target before acting. */
+export const TARGET_RETRY_STEP_TYPES: ReadonlySet<ActionStep["type"]> = new Set([
+  "highlight",
+  "scroll",
+  "click",
+  "type",
+]);
+
+/**
+ * True when a RESOLVE_TARGET miss/detach warrants one registry-refresh retry
+ * (re-EXTRACT_DOM + re-RESOLVE_TARGET). Only steps that actually need a target
+ * qualify — `ask_confirm` and `done` (and target-less steps) never retry.
+ */
+export function shouldRetryTargetResolution(
+  step: ActionStep,
+  resolution: TargetResolution | null,
+): boolean {
+  if (!TARGET_RETRY_STEP_TYPES.has(step.type)) return false;
+  if (step.targetId === null) return false;
+  if (resolution !== null && resolution.exists && resolution.connected) return false;
+  return true;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -564,6 +624,12 @@ export async function executeType(
     }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (!setNativeValue(el, value)) return { ok: false, error: "UNSUPPORTED_FIELD" };
+      if (el instanceof HTMLInputElement) {
+        // number/date/time/range are parsed/clamped by the browser: verify the
+        // value actually stuck verbatim before reporting success or firing events.
+        const invalid = validateAppliedInputValue(el.type, value, el.value);
+        if (invalid) return { ok: false, error: invalid };
+      }
       dispatchBubblingEvents(el, ["input", "change"]);
       return { ok: true, error: null };
     }

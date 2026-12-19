@@ -3,12 +3,16 @@ import {
   EXECUTION_ERROR_CODES,
   PAGE_DIALOG_BLOCKED,
   POINTER_SEQUENCE,
+  STRICT_VALUE_INPUT_TYPES,
   buildPointerSequence,
   guardInteractionState,
   guardMode,
   isRectStable,
+  isStrictValueInputType,
   parseDesiredChecked,
   scrollBehaviorFor,
+  shouldRetryTargetResolution,
+  validateAppliedInputValue,
   type ExecutionErrorCode,
   type RectSnapshot,
 } from "@lib/executor";
@@ -232,6 +236,7 @@ describe("EXECUTION_ERROR_CODES", () => {
       "FIELD_READONLY",
       "ELEMENT_COVERED",
       "OPTION_NOT_FOUND",
+      "INVALID_VALUE",
       "SENSITIVE_FIELD_BLOCKED",
       "GUIDE_MODE_LOCK",
       "PAGE_DIALOG_BLOCKED",
@@ -249,5 +254,91 @@ describe("EXECUTION_ERROR_CODES", () => {
   it("is type-compatible with guard return values", () => {
     const code: ExecutionErrorCode | null = guardMode(step({ type: "click" }), "guide");
     expect(code).toBe("GUIDE_MODE_LOCK");
+  });
+});
+
+describe("strict input value validation", () => {
+  it("covers number, date, time and range input types", () => {
+    expect([...STRICT_VALUE_INPUT_TYPES]).toEqual(["number", "date", "time", "range"]);
+    for (const t of ["number", "date", "time", "range", "NUMBER", "Date"]) {
+      expect(isStrictValueInputType(t)).toBe(true);
+    }
+    for (const t of ["text", "email", "password", "checkbox", "radio", "search", ""]) {
+      expect(isStrictValueInputType(t)).toBe(false);
+    }
+  });
+
+  it("returns null when a strict value sticks verbatim", () => {
+    expect(validateAppliedInputValue("number", "42", "42")).toBeNull();
+    expect(validateAppliedInputValue("date", "2026-12-19", "2026-12-19")).toBeNull();
+    expect(validateAppliedInputValue("time", "14:30", "14:30")).toBeNull();
+    expect(validateAppliedInputValue("range", "50", "50")).toBeNull();
+  });
+
+  it("returns INVALID_VALUE when the browser rejects or clamps a strict value", () => {
+    // number input rejects non-numeric text (value becomes "")
+    expect(validateAppliedInputValue("number", "abc", "")).toBe("INVALID_VALUE");
+    // date/time inputs reject malformed or out-of-range values
+    expect(validateAppliedInputValue("date", "19/12/2026", "")).toBe("INVALID_VALUE");
+    expect(validateAppliedInputValue("date", "2026-02-31", "")).toBe("INVALID_VALUE");
+    expect(validateAppliedInputValue("time", "25:99", "")).toBe("INVALID_VALUE");
+    // range clamps to min/max/step
+    expect(validateAppliedInputValue("range", "500", "100")).toBe("INVALID_VALUE");
+  });
+
+  it("preserves text/email behavior (no stick check)", () => {
+    expect(validateAppliedInputValue("text", "  padded  ", "  padded  ")).toBeNull();
+    expect(validateAppliedInputValue("email", "a@b.co", "a@b.co")).toBeNull();
+    // Non-strict types never fail the stick check, even if the browser normalized.
+    expect(validateAppliedInputValue("email", "A@B.CO", "a@b.co")).toBeNull();
+  });
+
+  it("INVALID_VALUE is part of the closed error-code union", () => {
+    expect(EXECUTION_ERROR_CODES).toContain("INVALID_VALUE");
+  });
+});
+
+describe("shouldRetryTargetResolution", () => {
+  it("retries once when a target-requiring step misses or detaches", () => {
+    for (const type of ["highlight", "scroll", "click", "type"] as const) {
+      expect(shouldRetryTargetResolution(step({ type }), null)).toBe(true);
+      expect(shouldRetryTargetResolution(step({ type }), { exists: false, connected: false })).toBe(
+        true,
+      );
+      expect(shouldRetryTargetResolution(step({ type }), { exists: true, connected: false })).toBe(
+        true,
+      );
+    }
+  });
+
+  it("does not retry when the target resolves live", () => {
+    expect(
+      shouldRetryTargetResolution(step({ type: "click" }), { exists: true, connected: true }),
+    ).toBe(false);
+    expect(
+      shouldRetryTargetResolution(step({ type: "type" }), { exists: true, connected: true }),
+    ).toBe(false);
+  });
+
+  it("never retries ask_confirm or done", () => {
+    expect(shouldRetryTargetResolution(step({ type: "ask_confirm", targetId: 5 }), null)).toBe(
+      false,
+    );
+    expect(
+      shouldRetryTargetResolution(step({ type: "done", targetId: 5 }), {
+        exists: false,
+        connected: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("does not retry steps without a targetId", () => {
+    expect(shouldRetryTargetResolution(step({ type: "click", targetId: null }), null)).toBe(false);
+    expect(
+      shouldRetryTargetResolution(step({ type: "highlight", targetId: null }), {
+        exists: false,
+        connected: false,
+      }),
+    ).toBe(false);
   });
 });

@@ -11,9 +11,11 @@ import {
 import {
   evaluateSafetyGate,
   evaluateTargetPresence,
+  originMatches,
   type TargetResolution,
 } from "@lib/safetyGate";
 import { scanForInjection } from "@lib/injectionScan";
+import { shouldRetryTargetResolution } from "@lib/executor";
 import {
   BgStateSnapshotSchema,
   DomSnapshotPayloadSchema,
@@ -230,6 +232,14 @@ function errorInfo(code: string, detail?: string): ErrorInfo {
         code,
         messageEn: "No active browser tab was found.",
         messageAr: "لم يتم العثور على تبويب نشط.",
+      };
+    case "ORIGIN_CHANGED":
+      return {
+        code,
+        messageEn:
+          "The page navigated to a different site while the plan was running — plan stopped for safety.",
+        messageAr:
+          "انتقلت الصفحة إلى موقع مختلف أثناء تشغيل الخطة — تم إيقاف الخطة حفاظاً على الأمان.",
       };
     case "PAGE_DIALOG_BLOCKED":
       return {
@@ -453,6 +463,36 @@ async function stopTracking(tabId: number | null): Promise<void> {
   await sendToContent(tabId, { type: "CLEAR_OVERLAY" });
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Re-gate after navigation (origin drift)                                   */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * True when the active tab's visible URL is on a DIFFERENT origin than the one
+ * this run started on. Never true when either origin is unknown (hidden URL —
+ * no activeTab/host permission): a URL we cannot see must not fail closed.
+ *
+ * Compared against `runOrigin` (captured at plan start, never overwritten by
+ * tab switches / GET_STATE polls) with `targetOrigin` as fallback.
+ */
+async function hasOriginChanged(): Promise<boolean> {
+  const expected = session.runOrigin ?? session.targetOrigin;
+  if (!expected) return false;
+  const tab = await getActiveTab();
+  const current = originForUrl(tab?.url);
+  if (!current) return false;
+  return !originMatches(expected, current);
+}
+
+/** Stop the run with ORIGIN_CHANGED: step marked error, notice + error shown. */
+async function failOriginChanged(tabId: number, index: number): Promise<void> {
+  const info = errorInfo("ORIGIN_CHANGED");
+  markStep(index, "error", "ORIGIN_CHANGED");
+  session.notice = { code: info.code, messageEn: info.messageEn, messageAr: info.messageAr };
+  await stopTracking(tabId);
+  fail("ORIGIN_CHANGED");
+}
+
 async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   const token = ++runToken;
   const tab = await getActiveTab();
@@ -660,6 +700,23 @@ async function processCurrentStep(token: number): Promise<void> {
     if (token !== runToken) return;
     resolution = resolved.resolution;
     meta = resolved.meta;
+
+    // A miss/detach can be a stale registry entry (e.g. the node was briefly
+    // detached and re-attached, which prunes the WeakRef registry on resolve).
+    // Refresh the registry once via EXTRACT_DOM and retry RESOLVE_TARGET once
+    // before applying the TARGET_MISSING / TARGET_DETACHED block. Never retries
+    // for ask_confirm / done (or target-less steps), and always token-guarded.
+    if (shouldRetryTargetResolution(step, resolution)) {
+      await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
+        type: "EXTRACT_DOM",
+        requestId: crypto.randomUUID(),
+      });
+      if (token !== runToken) return;
+      const retried = await resolveTarget(tabId, step.targetId);
+      if (token !== runToken) return;
+      resolution = retried.resolution;
+      meta = retried.meta;
+    }
   }
 
   // Secondary guard: missing / detached target.
@@ -669,6 +726,14 @@ async function processCurrentStep(token: number): Promise<void> {
     session.notice = noticeFor(presence);
     broadcast();
     await advance(token);
+    return;
+  }
+
+  // Re-gate after navigation: before any mutating step, make sure the tab is
+  // still on the origin this run started on (skipped when the URL is hidden).
+  if ((step.type === "click" || step.type === "type") && (await hasOriginChanged())) {
+    if (token !== runToken) return;
+    await failOriginChanged(tabId, index);
     return;
   }
 
@@ -718,6 +783,15 @@ async function executeCurrentStep(token: number): Promise<void> {
   const step = plan.steps[index] as ActionStep;
 
   markStep(index, "running", null);
+
+  // Re-gate after navigation. Also covers the approveStep path: the page may
+  // have navigated to another origin while the confirmation card was open.
+  if ((step.type === "click" || step.type === "type") && (await hasOriginChanged())) {
+    if (token !== runToken) return;
+    await failOriginChanged(tabId, index);
+    return;
+  }
+
   setState("EXECUTING");
 
   const tone: OverlayTone = session.mode === "guide" ? "guide" : "act";
