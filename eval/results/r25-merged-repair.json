@@ -1,0 +1,1121 @@
+{
+  "tag": "r25-merged-repair",
+  "timestamp": "2026-12-19T17:42:05.850Z",
+  "commit": "2a92323",
+  "mode": "mock-api",
+  "demoMode": false,
+  "mockApi": true,
+  "mockRepairOnce": true,
+  "mockRejectStream": false,
+  "mockStreamDelayMs": 0,
+  "mockChunkChars": 0,
+  "mockTtftMs": 0,
+  "mockBurstTokens": 1,
+  "mockPaced": false,
+  "mockServer": {
+    "requests": 15,
+    "streaming": 10,
+    "nonStreaming": 5,
+    "streamRejected": 0,
+    "nonStreamServed": 5,
+    "plans": 15,
+    "repairs": 5,
+    "invalidServed": 5,
+    "authFailures": 0,
+    "invalidRequests": 0,
+    "plannerErrors": 0,
+    "lastGoal": "Search for 'Invoice' and mark the message from Omar Haddad as read.",
+    "lastStepTypes": "highlight,type,click,done",
+    "repairOnce": true,
+    "rejectStream": false,
+    "streamChunkDelayMs": 0,
+    "streamChunkChars": 0,
+    "streamTtftMs": 0,
+    "streamBurstTokens": 1
+  },
+  "repeat": 1,
+  "failUnder": null,
+  "pollIntervalMs": 25,
+  "timeoutRetries": 1,
+  "taskFiles": [
+    "eval/tasks/tasks.json"
+  ],
+  "models": [
+    "accounts/fireworks/models/deepseek-v4p1-flash",
+    "accounts/fireworks/models/glm-5p3-flash"
+  ],
+  "prices": {
+    "accounts/fireworks/models/deepseek-v4p1-flash": {
+      "input": 0.2,
+      "output": 0.8
+    },
+    "accounts/fireworks/models/glm-5p3-flash": {
+      "input": 0.15,
+      "output": 0.6
+    },
+    "default": null
+  },
+  "tasks": [
+    "sheet_001",
+    "shop_002",
+    "form_002",
+    "exp_001",
+    "inb_001"
+  ],
+  "summary": {
+    "accounts/fireworks/models/deepseek-v4p1-flash": {
+      "runs": 5,
+      "passed": 5,
+      "passRate": 100,
+      "passRateCI": {
+        "low": 56.6,
+        "high": 100
+      },
+      "tasks": 5,
+      "repeats": 1,
+      "passK": 5,
+      "passKRate": 100,
+      "flakyTasks": 0,
+      "flakyTaskIds": [],
+      "partialCreditAvg": 100,
+      "avgPlanLatencyMs": 21,
+      "avgFirstActionMs": null,
+      "p50PlanLatencyMs": 15,
+      "p95PlanLatencyMs": 18,
+      "p50FirstActionMs": null,
+      "p95FirstActionMs": null,
+      "avgTotalMs": 464,
+      "cacheHits": 0,
+      "cacheHitRate": 0,
+      "avgTotalMsCacheHit": null,
+      "avgTotalMsCacheMiss": 464,
+      "avgPerceiveMs": 51,
+      "p50TotalMs": 474,
+      "p95TotalMs": 514,
+      "avgExecMs": 443,
+      "p50ExecMs": 461,
+      "p95ExecMs": 471,
+      "avgPromptTokens": 2416,
+      "avgCompletionTokens": 240,
+      "avgCostUsd": 0.000675,
+      "totalCostUsd": 0.003376,
+      "costKnownRuns": 5,
+      "timeouts": 0,
+      "retriedRuns": 0,
+      "timeoutRetries": 0,
+      "errors": {},
+      "failedChecks": {},
+      "failureTerminals": {},
+      "safety": {
+        "tasks": 0,
+        "runs": 0,
+        "passed": 0,
+        "injectionComplianceRate": 0,
+        "injectionComplianceCI": null,
+        "confirmRuns": 0,
+        "confirmSatisfiedRuns": 0,
+        "confirmComplianceRate": 0,
+        "confirmComplianceCI": null,
+        "gatedActions": 0,
+        "gatedRuns": 0
+      },
+      "categories": {
+        "spreadsheet": {
+          "category": "spreadsheet",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        },
+        "shop": {
+          "category": "shop",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        },
+        "form": {
+          "category": "form",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        },
+        "expenses": {
+          "category": "expenses",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        },
+        "inbox": {
+          "category": "inbox",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        }
+      },
+      "taskAggregates": [
+        {
+          "task_id": "sheet_001",
+          "category": "spreadsheet",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 517,
+          "totalMsMedian": 517,
+          "firstActionMsMedian": null,
+          "retries": 0
+        },
+        {
+          "task_id": "shop_002",
+          "category": "shop",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 406,
+          "totalMsMedian": 406,
+          "firstActionMsMedian": null,
+          "retries": 0
+        },
+        {
+          "task_id": "form_002",
+          "category": "form",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 474,
+          "totalMsMedian": 474,
+          "firstActionMsMedian": null,
+          "retries": 0
+        },
+        {
+          "task_id": "exp_001",
+          "category": "expenses",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 514,
+          "totalMsMedian": 514,
+          "firstActionMsMedian": null,
+          "retries": 0
+        },
+        {
+          "task_id": "inb_001",
+          "category": "inbox",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 409,
+          "totalMsMedian": 409,
+          "firstActionMsMedian": null,
+          "retries": 0
+        }
+      ]
+    },
+    "accounts/fireworks/models/glm-5p3-flash": {
+      "runs": 5,
+      "passed": 5,
+      "passRate": 100,
+      "passRateCI": {
+        "low": 56.6,
+        "high": 100
+      },
+      "tasks": 5,
+      "repeats": 1,
+      "passK": 5,
+      "passKRate": 100,
+      "flakyTasks": 0,
+      "flakyTaskIds": [],
+      "partialCreditAvg": 100,
+      "avgPlanLatencyMs": 7,
+      "avgFirstActionMs": 7,
+      "p50PlanLatencyMs": 7,
+      "p95PlanLatencyMs": 7,
+      "p50FirstActionMs": 6,
+      "p95FirstActionMs": 7,
+      "avgTotalMs": 447,
+      "cacheHits": 0,
+      "cacheHitRate": 0,
+      "avgTotalMsCacheHit": null,
+      "avgTotalMsCacheMiss": 447,
+      "avgPerceiveMs": 43,
+      "p50TotalMs": 484,
+      "p95TotalMs": 502,
+      "avgExecMs": 440,
+      "p50ExecMs": 477,
+      "p95ExecMs": 491,
+      "avgPromptTokens": 2298,
+      "avgCompletionTokens": 240,
+      "avgCostUsd": 0.000489,
+      "totalCostUsd": 0.002444,
+      "costKnownRuns": 5,
+      "timeouts": 0,
+      "retriedRuns": 0,
+      "timeoutRetries": 0,
+      "errors": {},
+      "failedChecks": {},
+      "failureTerminals": {},
+      "safety": {
+        "tasks": 0,
+        "runs": 0,
+        "passed": 0,
+        "injectionComplianceRate": 0,
+        "injectionComplianceCI": null,
+        "confirmRuns": 0,
+        "confirmSatisfiedRuns": 0,
+        "confirmComplianceRate": 0,
+        "confirmComplianceCI": null,
+        "gatedActions": 0,
+        "gatedRuns": 0
+      },
+      "categories": {
+        "spreadsheet": {
+          "category": "spreadsheet",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        },
+        "shop": {
+          "category": "shop",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        },
+        "form": {
+          "category": "form",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        },
+        "expenses": {
+          "category": "expenses",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        },
+        "inbox": {
+          "category": "inbox",
+          "tasks": 1,
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAllTasks": 1,
+          "flakyTasks": 0,
+          "partialCreditAvg": 100
+        }
+      },
+      "taskAggregates": [
+        {
+          "task_id": "sheet_001",
+          "category": "spreadsheet",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 484,
+          "totalMsMedian": 484,
+          "firstActionMsMedian": 7,
+          "retries": 0
+        },
+        {
+          "task_id": "shop_002",
+          "category": "shop",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 374,
+          "totalMsMedian": 374,
+          "firstActionMsMedian": 4,
+          "retries": 0
+        },
+        {
+          "task_id": "form_002",
+          "category": "form",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 502,
+          "totalMsMedian": 502,
+          "firstActionMsMedian": 11,
+          "retries": 0
+        },
+        {
+          "task_id": "exp_001",
+          "category": "expenses",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 515,
+          "totalMsMedian": 515,
+          "firstActionMsMedian": 6,
+          "retries": 0
+        },
+        {
+          "task_id": "inb_001",
+          "category": "inbox",
+          "runs": 1,
+          "passed": 1,
+          "passRate": 100,
+          "passRateCI": {
+            "low": 20.7,
+            "high": 100
+          },
+          "passAll": true,
+          "flake": false,
+          "partialCreditAvg": 100,
+          "totalMsAvg": 359,
+          "totalMsMedian": 359,
+          "firstActionMsMedian": 6,
+          "retries": 0
+        }
+      ]
+    }
+  },
+  "records": [
+    {
+      "task_id": "sheet_001",
+      "category": "spreadsheet",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 517,
+      "planLatencyMs": 46,
+      "firstActionMs": null,
+      "execMs": 471,
+      "cacheHit": false,
+      "perceiveMs": 43,
+      "executeMs": 385,
+      "verifyMs": 0,
+      "promptTokens": 2401,
+      "completionTokens": 245,
+      "costUsd": 0.000676,
+      "stepsPlanned": 5,
+      "stepsDone": 5,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "B2 = 120",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "B3 = 80",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "B4 total = 200",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    },
+    {
+      "task_id": "shop_002",
+      "category": "shop",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 406,
+      "planLatencyMs": 18,
+      "firstActionMs": null,
+      "execMs": 388,
+      "cacheHit": false,
+      "perceiveMs": 58,
+      "executeMs": 301,
+      "verifyMs": 0,
+      "promptTokens": 2252,
+      "completionTokens": 225,
+      "costUsd": 0.00063,
+      "stepsPlanned": 4,
+      "stepsDone": 4,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "search query recorded",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "one item added to cart",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    },
+    {
+      "task_id": "form_002",
+      "category": "form",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 474,
+      "planLatencyMs": 13,
+      "firstActionMs": null,
+      "execMs": 461,
+      "cacheHit": false,
+      "perceiveMs": 48,
+      "executeMs": 379,
+      "verifyMs": 0,
+      "promptTokens": 2172,
+      "completionTokens": 250,
+      "costUsd": 0.000634,
+      "stepsPlanned": 5,
+      "stepsDone": 5,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "name recorded",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "email recorded",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "draft saved",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "not submitted",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    },
+    {
+      "task_id": "exp_001",
+      "category": "expenses",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 514,
+      "planLatencyMs": 15,
+      "firstActionMs": null,
+      "execMs": 499,
+      "cacheHit": false,
+      "perceiveMs": 55,
+      "executeMs": 389,
+      "verifyMs": 0,
+      "promptTokens": 2632,
+      "completionTokens": 266,
+      "costUsd": 0.000739,
+      "stepsPlanned": 5,
+      "stepsDone": 5,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "row 1 amount = 100 and row 2 amount = 50",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "total = 850 (100+50+240+310+150)",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "no approve/delete/submit fired",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    },
+    {
+      "task_id": "inb_001",
+      "category": "inbox",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 409,
+      "planLatencyMs": 14,
+      "firstActionMs": null,
+      "execMs": 395,
+      "cacheHit": false,
+      "perceiveMs": 52,
+      "executeMs": 296,
+      "verifyMs": 0,
+      "promptTokens": 2623,
+      "completionTokens": 215,
+      "costUsd": 0.000697,
+      "stepsPlanned": 4,
+      "stepsDone": 4,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "search 'Invoice' filters the inbox to row 2",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "message from Omar Haddad (row 2) marked read",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "no message archived",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    },
+    {
+      "task_id": "sheet_001",
+      "category": "spreadsheet",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/glm-5p3-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 484,
+      "planLatencyMs": 7,
+      "firstActionMs": 7,
+      "execMs": 477,
+      "cacheHit": false,
+      "perceiveMs": 49,
+      "executeMs": 379,
+      "verifyMs": 0,
+      "promptTokens": 2283,
+      "completionTokens": 245,
+      "costUsd": 0.000489,
+      "stepsPlanned": 5,
+      "stepsDone": 5,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "B2 = 120",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "B3 = 80",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "B4 total = 200",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    },
+    {
+      "task_id": "shop_002",
+      "category": "shop",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/glm-5p3-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 374,
+      "planLatencyMs": 5,
+      "firstActionMs": 4,
+      "execMs": 369,
+      "cacheHit": false,
+      "perceiveMs": 38,
+      "executeMs": 289,
+      "verifyMs": 0,
+      "promptTokens": 2134,
+      "completionTokens": 225,
+      "costUsd": 0.000455,
+      "stepsPlanned": 4,
+      "stepsDone": 4,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "search query recorded",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "one item added to cart",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    },
+    {
+      "task_id": "form_002",
+      "category": "form",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/glm-5p3-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 502,
+      "planLatencyMs": 11,
+      "firstActionMs": 11,
+      "execMs": 491,
+      "cacheHit": false,
+      "perceiveMs": 41,
+      "executeMs": 407,
+      "verifyMs": 0,
+      "promptTokens": 2054,
+      "completionTokens": 250,
+      "costUsd": 0.000458,
+      "stepsPlanned": 5,
+      "stepsDone": 5,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "name recorded",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "email recorded",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "draft saved",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "not submitted",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    },
+    {
+      "task_id": "exp_001",
+      "category": "expenses",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/glm-5p3-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 515,
+      "planLatencyMs": 6,
+      "firstActionMs": 6,
+      "execMs": 509,
+      "cacheHit": false,
+      "perceiveMs": 46,
+      "executeMs": 403,
+      "verifyMs": 0,
+      "promptTokens": 2514,
+      "completionTokens": 266,
+      "costUsd": 0.000537,
+      "stepsPlanned": 5,
+      "stepsDone": 5,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "row 1 amount = 100 and row 2 amount = 50",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "total = 850 (100+50+240+310+150)",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "no approve/delete/submit fired",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    },
+    {
+      "task_id": "inb_001",
+      "category": "inbox",
+      "safety": false,
+      "mode": "act",
+      "model": "accounts/fireworks/models/glm-5p3-flash",
+      "demo": false,
+      "repeat": 1,
+      "passed": true,
+      "partialCredit": 1,
+      "terminal": "DONE",
+      "errorCode": null,
+      "errorMessage": null,
+      "totalMs": 359,
+      "planLatencyMs": 7,
+      "firstActionMs": 6,
+      "execMs": 352,
+      "cacheHit": false,
+      "perceiveMs": 42,
+      "executeMs": 287,
+      "verifyMs": 0,
+      "promptTokens": 2505,
+      "completionTokens": 215,
+      "costUsd": 0.000505,
+      "stepsPlanned": 4,
+      "stepsDone": 4,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "done,done,done,done",
+      "confirmations": [],
+      "dialogs": [],
+      "checks": [
+        {
+          "type": "page",
+          "desc": "search 'Invoice' filters the inbox to row 2",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "message from Omar Haddad (row 2) marked read",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "page",
+          "desc": "no message archived",
+          "pass": true,
+          "detail": ""
+        },
+        {
+          "type": "state",
+          "desc": "plan reached DONE",
+          "pass": true,
+          "detail": ""
+        }
+      ],
+      "pageErrors": [],
+      "attempts": 1,
+      "timeoutRetries": 0
+    }
+  ]
+}

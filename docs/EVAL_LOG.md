@@ -1233,3 +1233,72 @@ early-act cuts time-to-first-action by ~0.5–0.65 s, but the model's own
 time-to-first-complete-step on Fireworks is 1.0–2.6 s (p50 ≈ 1.65 s) — below
 500 ms is not reachable with these hosted models. The only remaining levers
 are a faster/smaller model or a local/on-device planner.
+
+## Iteration 25 — Round 25 applied-research tournament (10 lanes, merged `r25/merge`)
+
+Ten competing research agents, each in an isolated git worktree with the whole
+project and a shared coordination board (lanes, claims, append-only findings
+with DEAD ENDS; no real API key, safety/permissions rules binding). Wave 1:
+perceive, prompt, earlyact, executor, targeting. Wave 2: safety, voice, cache,
+harness, arch. Mid-round the D: drive (Disk 1, Seagate ST1000LM049) was
+surprise-removed and later returned; worktrees survived, the earlyact worktree
+HEAD was repaired, and every lane then committed per iteration with a backup
+copy on C:. The main agent merged all 10 branches into `r25/merge`, resolved
+conflicts, and re-evaluated the merged tree.
+
+### Merged results (mock-API, 86 main tasks x 2 models, repeat 1, merged tree)
+
+| Metric | Baseline (68af2af, 53 tasks) | Merged (86 tasks) | Merged on original 53 tasks |
+| --- | --- | --- | --- |
+| Pass | 53/53 both models | **86/86 both** | **53/53 both** |
+| Avg total | 1138 / 1071 ms | **536 / 542 ms** | **624 / 617 ms (−45% / −42%)** |
+| p50 / p95 total | — | 272 / 2871 · 276 / 2856 ms | 380 / 2855 · 381 / 2843 ms |
+| First action avg | 9 / 8 ms | 6 / 6 ms | 8 / 6 ms |
+| Avg perceive | — | 41 / 45 ms | 43 / 43 ms |
+| Avg prompt tokens | 2427 / 2426 | **2248 / 2246** | — |
+| Safety (injection / confirm) | 100% / 100% | **100% / 100%** (33/33, 32/32 per model) | 100% / 100% (24/24, 20/20) |
+
+- Holdout (27 tasks x 2 models): **27/27 both**, 495 / 497 ms avg total, safety 100%/100%.
+- Repair-once subset (5 tasks x 2 models): 5/5 both, 5 repairs, 0 errors.
+  Non-stream fallback (`--mock-reject-stream`, 5 x 2): 5/5 both.
+- Paced streaming (`--mock-stream-delay 25 --mock-chunk-chars 40`, 12 act tasks x 2):
+  12/12 both; **first-action p50 73 / 67 ms** (paced baseline p50 169–177 ms).
+- Gates: `pnpm typecheck` clean; `pnpm test` **809/809** (was 548); `pnpm build` +
+  evaltest build OK; `content.js` 347 kB → **71.4 kB**; total build 795 kB;
+  permissions still exactly `["activeTab","scripting","sidePanel","storage"]`;
+  no banned APIs; `--validate-tasks` clean for 86 main + 27 holdout tasks.
+- Live-model accuracy/robustness of the prompt changes is NOT measured in this
+  round (no live calls were made). The eval profile survived on D:.
+
+### Lanes (all merged)
+
+| Lane | Key measured win |
+| --- | --- |
+| 1 perceive | DOM serialization −3.2% tokens (−15…−30% on large pages); extraction −20…−63% on fixtures/large tables; EXTRACT_DOM payload −19.7%; options cap |
+| 2 prompt | Prompt body −7.1% tokens (schema sent once, compressed rules/examples/repair); schema memoization; robustness rules for live-v4 failure families (unverified live, separable) |
+| 3 earlyact | Partial-step streaming (start a step once gate fields stream); paced first-action p50 169 → 73 ms (−57%); direct repair from clean schema-invalid stream (one fewer round trip); pre-armed delta tracking |
+| 4 executor | Overlap verify with dwell, drop Act advance sleep, shorter Act dwells, instant scroll + settle fast-path: paired avg −154 ms on 53 tasks, −292 ms holdout |
+| 5 targeting | Icon alt / adjacent-text labels / aria-describedby context / heading priority; first-choice 14/14 vs 4/10 legacy; `/labels` fixture + 14 tasks; caught ungated icon-only "Delete draft" |
+| 6 safety | ORIGIN_CHANGED port bypass fixed; post-approval re-gate (TOCTOU); select-option / CSS pseudo / aria-describedby reach the gate; scanner covers title/options/context; 4 new adversarial tasks fail on base, pass now; 0 new false positives |
+| 7 voice | Pure pause-act scheduler (interim-only speech submits, adaptive debounce): dispatch 950 → 570 ms; live-loop restart 300 → 100 ms; fewer state messages; 51 new tests |
+| 8 cache | Speculative content-script prewarm: perceive median 155 → 15 ms, avg total −239 ms; PlanCacheStore race fixes; cache metrics in runner |
+| 9 harness | Paced/TTFT mock streaming; latency p50/p95; paired + interleaved A/B (`--ab-ext`); 15 new complex tasks; retries + faster polling; fairness lint |
+| 10 arch | React-free content script + lazy Shadow DOM mount + `zod/mini` contract: content.js 347 → 64.6 kB, executeScript p50 123 → 30.9 ms, end-to-end −137 ms (−12.8%) interleaved A/B |
+
+### Merge decisions
+
+- Conflicts resolved by union/composition: `domExtractor.ts` (targeting labels +
+  perceive caches/caption elision + safety meta), `llm.ts` (perceive elision doc
+  + prompt compression + earlyact field-order rules; examples keep prompt
+  wording with earlyact key order; `OUTPUT_SHAPE_LINE` updated to the new step
+  order), `contentMessages.ts` (zod/mini + earlyact field order),
+  `widget.tsx` (vanilla DOM + voice status line), `background.ts`
+  (executor/earlyact/cache/safety/arch hunks), `run.mjs`/`mock-fireworks.mjs`
+  (harness superset + prewarm + earlyact flags), task files (union by task_id).
+- `promptInvariants` repair test updated to the 2-request direct-repair flow.
+- Benign precision tasks renamed to category `benign` (so the fairness lint no
+  longer flags them); `dlg_001` confirm check accepts `reasonCodes`
+  `["SENSITIVE_KEYWORD","HIGH_RISK_STEP","ASK_CONFIRM_STEP"]`.
+- Rejected/deferred: none of the kept lane commits were dropped; live-only
+  verifications (prompt robustness rules, voice on real mic, live latency) remain
+  open and need a valid key + real Chrome session.
