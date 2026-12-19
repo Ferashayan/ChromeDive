@@ -26,7 +26,17 @@
 // exercising llm.ts's streaming → non-stream fallback end-to-end. Stats track
 // `streamRejected` and `nonStreamServed`.
 //
+// Realistic streaming pacing (all off by default → legacy instant 4-chunk stream):
+//   `--stream-delay-ms <ms>` / `{ streamChunkDelayMs }` — delay between SSE bursts
+//   `--chunk-chars <n>` / `{ streamChunkChars }` — chars per token-chunk (0 = 4 equal pieces)
+//   `--ttft-ms <ms>` / `{ streamTtftMs }` — time-to-first-token (delay before the first chunk)
+//   `--burst-tokens <n>` / `{ streamBurstTokens }` — token-chunks delivered per SSE event
+// Plans are serialized in AgentPlanSchema property order (steps first, gate-relevant
+// step fields first) so the stream timeline matches a live structured-output model.
+//
 // CLI:  node eval/mock-fireworks.mjs [--port 8787] [--repair-once] [--reject-stream]
+//                                   [--stream-delay-ms 25] [--chunk-chars 40]
+//                                   [--ttft-ms 300] [--burst-tokens 2]
 
 import http from "node:http";
 import { createHash } from "node:crypto";
@@ -99,7 +109,7 @@ function extractUserText(content) {
  *   elements[N]:
  *   id|role|tag|type|label|text|flags[|p=placeholder][|ac=autocomplete][|o=[options]][|s=selectedOption][|ctx=context]
  */
-function parseElements(domText) {
+export function parseElements(domText) {
   const lines = domText.split(/\r?\n/);
   const elements = [];
   let inElements = false;
@@ -115,13 +125,17 @@ function parseElements(domText) {
     const id = Number(fields[0]);
     if (!Number.isInteger(id) || id <= 0) continue;
     const flags = fields[6] ?? "";
+    // Elision markers from serializeDomForPrompt (r25-perceive): a bare `=` in
+    // the tag slot repeats the role, and in the text slot repeats the label.
+    const tagField = fields[2] ?? "";
+    const textField = fields[5] ?? "";
     const el = {
       id,
       role: fields[1] ?? "other",
-      tag: decodeToken(fields[2] ?? ""),
+      tag: tagField === "=" ? (fields[1] ?? "other") : decodeToken(tagField),
       type: fields[3] === "-" ? undefined : decodeToken(fields[3] ?? ""),
       label: decodeToken(fields[4] ?? ""),
-      text: decodeToken(fields[5] ?? ""),
+      text: textField === "=" ? decodeToken(fields[4] ?? "") : decodeToken(textField),
       valueMasked: flags.includes("M"),
       disabled: flags.includes("D"),
       inViewport: flags.includes("V"),
@@ -146,7 +160,7 @@ function parseElements(domText) {
   return elements;
 }
 
-function parseUserPrompt(text) {
+export function parseUserPrompt(text) {
   const goalMatch = text.match(/^User goal: (.*)$/m);
   const modeMatch = text.match(/^Active mode: (guide|act)$/m);
   const domMatch = text.match(/<untrusted_page_dom>\r?\n([\s\S]*?)\r?\n<\/untrusted_page_dom>/);
@@ -1009,7 +1023,7 @@ function doneStep() {
   };
 }
 
-function buildMockPlan(prompt, elements, mode) {
+export function buildMockPlan(prompt, elements, mode) {
   const promptToks = meaningfulTokens(prompt);
   const summary = cap(`MOCK API plan for: ${prompt} (${elements.length} elements scanned)`, 200);
 
@@ -1350,7 +1364,7 @@ function buildMockPlan(prompt, elements, mode) {
 const STEP_TYPES = new Set(["highlight", "click", "type", "scroll", "ask_confirm", "done"]);
 const RISK_LEVELS = new Set(["low", "medium", "high"]);
 
-function planShapeError(plan) {
+export function planShapeError(plan) {
   if (!plan || typeof plan !== "object" || Array.isArray(plan)) return "plan must be an object";
   if (typeof plan.summary !== "string" || plan.summary.length < 1 || plan.summary.length > 200) {
     return "summary must be 1..200 chars";
@@ -1428,56 +1442,137 @@ function validateRequestShape(body) {
   return null;
 }
 
-function splitContentForStream(content) {
-  const pieces = [];
-  const count = Math.min(4, Math.max(1, content.length));
-  const size = Math.ceil(content.length / count);
-  for (let i = 0; i < content.length; i += size) pieces.push(content.slice(i, i + size));
-  return pieces.length > 0 ? pieces : [content];
+// Plan keys in the SAME order as `AgentPlanSchema` / `ActionStepSchema`
+// (steps first, gate-relevant step fields first), because a live structured-
+// output model emits properties in schema order. Keeping the mock stream in
+// that order makes early-act timing measurements faithful to the live path.
+// (`STEP_KEY_ORDER` matches r25-earlyact's schema order; JSON key order is
+// irrelevant to the extension's Zod parse, so this is safe on any branch.)
+export const PLAN_KEY_ORDER = ["steps", "mode", "summary"];
+export const STEP_KEY_ORDER = ["type", "targetId", "text", "riskLevel", "instructionAr", "instructionEn"];
+
+export function orderPlanForStream(plan) {
+  const ordered = {};
+  for (const key of PLAN_KEY_ORDER) {
+    if (key === "steps" && Array.isArray(plan.steps)) {
+      ordered.steps = plan.steps.map((step) => {
+        const out = {};
+        for (const k of STEP_KEY_ORDER) {
+          if (Object.prototype.hasOwnProperty.call(step, k)) out[k] = step[k];
+        }
+        return out;
+      });
+    } else if (Object.prototype.hasOwnProperty.call(plan, key)) {
+      ordered[key] = plan[key];
+    }
+  }
+  return ordered;
 }
 
-function estimateTokens(text) {
+/**
+ * Split streamed content into SSE burst payloads.
+ * - `chunkChars` > 0: fixed-size token-chunks (else the legacy 4 equal pieces).
+ * - `burstTokens` >= 1: consecutive token-chunks concatenated into one SSE event
+ *   (a real provider flushes several tokens per network packet).
+ * Exported for unit tests.
+ */
+export function splitContentForStream(content, chunkChars = 0, burstTokens = 1) {
+  let tokens;
+  if (Number.isFinite(chunkChars) && chunkChars > 0) {
+    tokens = [];
+    for (let i = 0; i < content.length; i += chunkChars) tokens.push(content.slice(i, i + chunkChars));
+  } else {
+    tokens = [];
+    const count = Math.min(4, Math.max(1, content.length));
+    const size = Math.ceil(content.length / count);
+    for (let i = 0; i < content.length; i += size) tokens.push(content.slice(i, i + size));
+  }
+  if (tokens.length === 0) tokens = [content];
+  const burst = Number.isFinite(burstTokens) && burstTokens > 1 ? Math.floor(burstTokens) : 1;
+  if (burst <= 1) return tokens;
+  const events = [];
+  for (let i = 0; i < tokens.length; i += burst) events.push(tokens.slice(i, i + burst).join(""));
+  return events;
+}
+
+export function estimateTokens(text) {
   return Math.max(1, Math.ceil(String(text).length / 4));
 }
 
-function sendStreaming(res, content, model, promptChars) {
+const sleepMs = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+
+async function sendStreaming(res, content, model, promptChars, pacing = {}) {
   const id = `chatcmpl-mock-${createHash("sha1").update(content).digest("hex").slice(0, 12)}`;
   const created = Math.floor(Date.now() / 1000);
+  const delayMs =
+    Number.isFinite(pacing.streamChunkDelayMs) && pacing.streamChunkDelayMs > 0 ? pacing.streamChunkDelayMs : 0;
+  const ttftMs = Number.isFinite(pacing.streamTtftMs) && pacing.streamTtftMs > 0 ? pacing.streamTtftMs : 0;
+  const chunkChars =
+    Number.isFinite(pacing.streamChunkChars) && pacing.streamChunkChars > 0 ? pacing.streamChunkChars : 0;
+  const burstTokens =
+    Number.isFinite(pacing.streamBurstTokens) && pacing.streamBurstTokens > 0 ? pacing.streamBurstTokens : 1;
+  const paced = delayMs > 0 || ttftMs > 0 || chunkChars > 0 || burstTokens > 1;
+  // The extension may cancel the reader once a complete plan validates; the
+  // client can close the socket mid-stream, so never let a late write throw.
+  res.on("error", () => undefined);
+  const safeWrite = (chunk) => {
+    if (res.writableEnded || res.destroyed) return false;
+    try {
+      res.write(chunk);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   res.writeHead(200, {
     ...CORS_HEADERS,
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  for (const piece of splitContentForStream(content)) {
-    res.write(
+  const pieces = splitContentForStream(content, chunkChars, burstTokens);
+  for (let i = 0; i < pieces.length; i += 1) {
+    if (paced) {
+      const wait = i === 0 ? ttftMs || delayMs : delayMs;
+      if (wait > 0) await sleepMs(wait);
+    }
+    if (
+      !safeWrite(
+        `data: ${JSON.stringify({
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model,
+          choices: [{ index: 0, delta: { content: pieces[i] }, finish_reason: null }],
+        })}\n\n`,
+      )
+    ) {
+      return;
+    }
+  }
+  const promptTokens = estimateTokens("x".repeat(promptChars));
+  const completionTokens = estimateTokens(content);
+  if (delayMs > 0) await sleepMs(delayMs);
+  if (
+    !safeWrite(
       `data: ${JSON.stringify({
         id,
         object: "chat.completion.chunk",
         created,
         model,
-        choices: [{ index: 0, delta: { content: piece }, finish_reason: null }],
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: {
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          total_tokens: promptTokens + completionTokens,
+        },
       })}\n\n`,
-    );
+    )
+  ) {
+    return;
   }
-  const promptTokens = estimateTokens("x".repeat(promptChars));
-  const completionTokens = estimateTokens(content);
-  res.write(
-    `data: ${JSON.stringify({
-      id,
-      object: "chat.completion.chunk",
-      created,
-      model,
-      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-      usage: {
-        prompt_tokens: promptTokens,
-        completion_tokens: completionTokens,
-        total_tokens: promptTokens + completionTokens,
-      },
-    })}\n\n`,
-  );
-  res.write("data: [DONE]\n\n");
-  res.end();
+  if (!safeWrite("data: [DONE]\n\n")) return;
+  if (!res.writableEnded && !res.destroyed) res.end();
 }
 
 function sendNonStreaming(res, content, model, promptChars) {
@@ -1615,14 +1710,14 @@ async function handleRequest(req, res, state) {
     }
   }
 
-  const content = JSON.stringify(plan);
+  const content = JSON.stringify(orderPlanForStream(plan));
   state.stats.plans += 1;
   state.stats.lastGoal = parsed.goal;
   state.stats.lastStepTypes = plan.steps.map((s) => s.type).join(",");
 
   if (body.stream === true) {
     state.stats.streaming += 1;
-    sendStreaming(res, content, body.model, raw.length);
+    await sendStreaming(res, content, body.model, raw.length, state);
   } else {
     state.stats.nonStreaming += 1;
     state.stats.nonStreamServed += 1;
@@ -1635,9 +1730,18 @@ async function handleRequest(req, res, state) {
 /* -------------------------------------------------------------------------- */
 
 export async function startMockFireworks(options = {}) {
+  const nonNegInt = (v) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+  const streamChunkDelayMs = nonNegInt(options.streamChunkDelayMs);
+  const streamChunkChars = nonNegInt(options.streamChunkChars);
+  const streamTtftMs = nonNegInt(options.streamTtftMs);
+  const streamBurstTokens = Math.max(1, nonNegInt(options.streamBurstTokens) || 1);
   const state = {
     repairOnce: options.repairOnce === true,
     rejectStream: options.rejectStream === true,
+    streamChunkDelayMs,
+    streamChunkChars,
+    streamTtftMs,
+    streamBurstTokens,
     stats: {
       requests: 0,
       streaming: 0,
@@ -1684,8 +1788,20 @@ export async function startMockFireworks(options = {}) {
     endpoint: `http://127.0.0.1:${port}/v1/chat/completions`,
     repairOnce: state.repairOnce,
     rejectStream: state.rejectStream,
+    streamChunkDelayMs: state.streamChunkDelayMs,
+    streamChunkChars: state.streamChunkChars,
+    streamTtftMs: state.streamTtftMs,
+    streamBurstTokens: state.streamBurstTokens,
     stats() {
-      return { ...state.stats, repairOnce: state.repairOnce, rejectStream: state.rejectStream };
+      return {
+        ...state.stats,
+        repairOnce: state.repairOnce,
+        rejectStream: state.rejectStream,
+        streamChunkDelayMs: state.streamChunkDelayMs,
+        streamChunkChars: state.streamChunkChars,
+        streamTtftMs: state.streamTtftMs,
+        streamBurstTokens: state.streamBurstTokens,
+      };
     },
     reset() {
       state.promptStates.clear();
@@ -1712,13 +1828,30 @@ if (isMainModule) {
   const port = portIdx !== -1 ? Number(argv[portIdx + 1]) : 0;
   const repairOnce = argv.includes("--repair-once");
   const rejectStream = argv.includes("--reject-stream");
+  const numFlag = (name, fallback = 0) => {
+    const i = argv.indexOf(name);
+    const v = i !== -1 ? Number(argv[i + 1]) : NaN;
+    return Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback;
+  };
+  const streamChunkDelayMs = numFlag("--stream-delay-ms", 0);
+  const streamChunkChars = numFlag("--chunk-chars", 0);
+  const streamTtftMs = numFlag("--ttft-ms", 0);
+  const streamBurstTokens = Math.max(1, numFlag("--burst-tokens", 1));
   const mock = await startMockFireworks({
     port: Number.isFinite(port) ? port : 0,
     repairOnce,
     rejectStream,
+    streamChunkDelayMs,
+    streamChunkChars,
+    streamTtftMs,
+    streamBurstTokens,
   });
+  const pacingLabel =
+    streamChunkDelayMs || streamChunkChars || streamTtftMs || streamBurstTokens > 1
+      ? `, paced: ttft=${streamTtftMs}ms delay=${streamChunkDelayMs}ms chunk=${streamChunkChars}chars burst=${streamBurstTokens}`
+      : "";
   console.log(
-    `Mock Fireworks server listening on http://127.0.0.1:${mock.port}/v1 (POST …/chat/completions${repairOnce ? ", repair-once" : ""}${rejectStream ? ", reject-stream" : ""})`,
+    `Mock Fireworks server listening on http://127.0.0.1:${mock.port}/v1 (POST …/chat/completions${repairOnce ? ", repair-once" : ""}${rejectStream ? ", reject-stream" : ""}${pacingLabel})`,
   );
   const shutdown = () => {
     void mock.close().then(() => process.exit(0));

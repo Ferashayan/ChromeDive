@@ -15,6 +15,11 @@
 //   node eval/run.mjs --mock-api --repeat 1               # REAL live path against local mock Fireworks server (no key)
 //   node eval/run.mjs --mock-api --mock-repair-once ...   # same, forcing the schema-invalid → repair path
 //   node eval/run.mjs --mock-reject-stream --tasks …      # same, mock rejects `stream: true` with HTTP 400 → non-stream fallback path
+//   node eval/run.mjs --mock-api --mock-stream-delay 25 --mock-chunk-chars 40 --tasks …
+//                                                         # same, token-paced mock SSE (small delayed chunks) for
+//                                                         # realistic early-act timing (firstActionMs) measurements
+//   node eval/run.mjs --mock-api --mock-ttft 300 --mock-stream-delay 20 --mock-chunk-chars 16 --mock-burst-tokens 2
+//                                                         # TTFT + per-token delay + bursty chunking (live-like timeline)
 //   FIREWORKS_API_KEY=… node eval/run.mjs --models m1 --api-key-env FIREWORKS_API_KEY
 //                                                         # seed key into the ephemeral eval profile for this run
 //
@@ -92,6 +97,15 @@ const DEMO = hasFlag("demo");
 const MOCK_REJECT_STREAM = hasFlag("mock-reject-stream");
 const MOCK_API = hasFlag("mock-api") || MOCK_REJECT_STREAM;
 const MOCK_REPAIR_ONCE = hasFlag("mock-repair-once");
+// Token-paced mock SSE streaming (all off by default → legacy instant 4-chunk stream):
+//   `--mock-stream-delay <ms>` per-burst delay, `--mock-chunk-chars <n>` chars per token-chunk,
+//   `--mock-ttft <ms>` time-to-first-token, `--mock-burst-tokens <n>` chunks per SSE event.
+const nonNegIntArg = (name) => Math.max(0, Math.floor(Number(arg(name, "0"))) || 0);
+const MOCK_STREAM_DELAY_MS = nonNegIntArg("mock-stream-delay");
+const MOCK_CHUNK_CHARS = nonNegIntArg("mock-chunk-chars");
+const MOCK_TTFT_MS = nonNegIntArg("mock-ttft");
+const MOCK_BURST_TOKENS = Math.max(1, nonNegIntArg("mock-burst-tokens") || 1);
+const MOCK_PACED = MOCK_STREAM_DELAY_MS > 0 || MOCK_CHUNK_CHARS > 0 || MOCK_TTFT_MS > 0 || MOCK_BURST_TOKENS > 1;
 const HEADED = hasFlag("headed") || SETUP;
 const VALIDATE_TASKS = hasFlag("validate-tasks");
 const HOLDOUT = hasFlag("holdout");
@@ -638,6 +652,11 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
     lines.push(
       `- Mock API: local OpenAI-compatible server${header.mockRepairOnce ? " (repair-once)" : ""}${header.mockRejectStream ? " (reject-stream)" : ""}`,
     );
+    if (header.mockPaced) {
+      lines.push(
+        `- Mock stream pacing: ttft ${header.mockTtftMs} ms · chunk delay ${header.mockStreamDelayMs} ms · chunk ${header.mockChunkChars || "legacy-4"} chars · burst ${header.mockBurstTokens} token-chunk(s)/event`,
+      );
+    }
   }
   lines.push(`- Commit: ${header.commit}`);
   lines.push(`- Timestamp: ${header.timestamp}`);
@@ -907,7 +926,14 @@ async function main() {
 
   const fixtures = await startFixtures();
   const mock = MOCK_API
-    ? await startMockFireworks({ repairOnce: MOCK_REPAIR_ONCE, rejectStream: MOCK_REJECT_STREAM })
+    ? await startMockFireworks({
+        repairOnce: MOCK_REPAIR_ONCE,
+        rejectStream: MOCK_REJECT_STREAM,
+        streamChunkDelayMs: MOCK_STREAM_DELAY_MS,
+        streamChunkChars: MOCK_CHUNK_CHARS,
+        streamTtftMs: MOCK_TTFT_MS,
+        streamBurstTokens: MOCK_BURST_TOKENS,
+      })
     : null;
   const mockBaseUrl = mock ? `http://127.0.0.1:${mock.port}/v1` : "";
   const ctx = await launchContext();
@@ -945,12 +971,17 @@ async function main() {
       mockApi: MOCK_API,
       mockRepairOnce: MOCK_REPAIR_ONCE,
       mockRejectStream: MOCK_REJECT_STREAM,
+      mockStreamDelayMs: MOCK_STREAM_DELAY_MS,
+      mockChunkChars: MOCK_CHUNK_CHARS,
+      mockTtftMs: MOCK_TTFT_MS,
+      mockBurstTokens: MOCK_BURST_TOKENS,
+      mockPaced: MOCK_PACED,
       timestamp: new Date().toISOString(),
       repeat: REPEAT,
       failUnder,
     };
     const modeLabel = MOCK_API
-      ? `MOCK-API (real live path → ${mockBaseUrl}${MOCK_REPAIR_ONCE ? ", repair-once" : ""}${MOCK_REJECT_STREAM ? ", reject-stream" : ""})`
+      ? `MOCK-API (real live path → ${mockBaseUrl}${MOCK_REPAIR_ONCE ? ", repair-once" : ""}${MOCK_REJECT_STREAM ? ", reject-stream" : ""}${MOCK_PACED ? `, paced ttft=${MOCK_TTFT_MS}ms delay=${MOCK_STREAM_DELAY_MS}ms chunk=${MOCK_CHUNK_CHARS} burst=${MOCK_BURST_TOKENS}` : ""})`
       : demoMode
         ? "DEMO MOCK"
         : "LIVE";
@@ -989,6 +1020,11 @@ async function main() {
             ? {
                 mockRepairOnce: MOCK_REPAIR_ONCE,
                 mockRejectStream: MOCK_REJECT_STREAM,
+                mockStreamDelayMs: MOCK_STREAM_DELAY_MS,
+                mockChunkChars: MOCK_CHUNK_CHARS,
+                mockTtftMs: MOCK_TTFT_MS,
+                mockBurstTokens: MOCK_BURST_TOKENS,
+                mockPaced: MOCK_PACED,
                 mockServer: mock.stats(),
               }
             : {}),
