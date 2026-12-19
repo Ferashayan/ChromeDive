@@ -245,6 +245,193 @@ describe("sensitive EN/AR keywords", () => {
   });
 });
 
+describe("round-5 lexicon expansion (consequential actions)", () => {
+  const englishPositives = [
+    // refund
+    "Refund",
+    "Issue refund",
+    "refunds",
+    "refunded",
+    "refunding",
+    // archive
+    "Archive",
+    "Archive project",
+    "archives",
+    "archived",
+    "archiving",
+    // overwrite (regular + irregular)
+    "Overwrite file",
+    "overwrites",
+    "overwriting",
+    "overwritten",
+    "overwrote",
+    // reset
+    "Reset",
+    "Reset progress",
+    "resets",
+    "resetting",
+    "reset_password", // identifier form
+    // wipe
+    "Wipe device",
+    "wipes",
+    "wiped",
+    "wiping",
+    // deactivate
+    "Deactivate account",
+    "deactivates",
+    "deactivated",
+    "deactivating",
+    // unsubscribe
+    "Unsubscribe",
+    "unsubscribes",
+    "unsubscribed",
+    "unsubscribing",
+    // authorize (US + UK)
+    "Authorize payment",
+    "authorized",
+    "authorizing",
+    "authorise",
+    "authorised",
+    // withdraw
+    "Withdraw funds",
+    "withdraws",
+    "withdrawn",
+    "withdrew",
+    "withdrawal",
+    "withdrawals",
+    "deactivation",
+    // multi-word phrases
+    "Cancel subscription",
+    "cancel my subscription",
+    "Cancelling subscriptions",
+    "cancelled subscription",
+    "Place order",
+    "Place an order",
+    "placing your order",
+    "placed orders",
+    "cancel_subscription", // identifier form
+    "place_order", // identifier form
+    "Grant access",
+    "Grant full access",
+    "granting admin permissions",
+  ];
+
+  it.each(englishPositives)("flags English sensitive action: %s", (text) => {
+    expect(matchesSensitiveKeyword(text)).toBe(true);
+  });
+
+  it("routes new English keywords through the gate as SENSITIVE_KEYWORD", () => {
+    for (const label of ["Refund", "Archive", "Reset", "Deactivate", "Cancel subscription", "Place order"]) {
+      const decision = evaluateSafetyGate(step(), meta({ label, text: label }), "act");
+      expect(decision.decision).toBe("require_confirm");
+      expect(decision.reasonCode).toBe("SENSITIVE_KEYWORD");
+    }
+  });
+
+  const arabicPositives = [
+    "استرداد المبلغ",
+    "طلب استرداد",
+    "اسْتِرْدَاد", // with harakat
+    "أرشفة المحادثة",
+    "ارشفة", // hamza-less alef
+    "أرشف الآن",
+    "مؤرشف",
+    "إعادة تعيين كلمة المرور",
+    "اعادة تعيين", // hamza-less alef
+    "إعادة التعيين", // definite article
+    "إِعَادَة تَعْيِين", // with harakat
+    "إعادة ضبط المصنع",
+    "إعادة الضبط",
+    "محو البيانات",
+    "محو",
+    "المحو",
+    "محوها",
+    "تعطيل الحساب",
+    "إلغاء الاشتراك",
+    "الغاء الاشتراك",
+    "سحب الأموال",
+    "تفويض الوصول",
+    "استبدال العنصر",
+    "استبدل الصورة",
+  ];
+
+  it.each(arabicPositives)("flags Arabic sensitive action: %s", (text) => {
+    expect(matchesSensitiveKeyword(text)).toBe(true);
+  });
+
+  it("routes new Arabic keywords through the gate as SENSITIVE_KEYWORD", () => {
+    for (const label of ["استرداد", "أرشفة", "إعادة تعيين", "محو البيانات", "تعطيل الحساب", "سحب الأموال"]) {
+      const decision = evaluateSafetyGate(step(), meta({ label, text: label }), "act");
+      expect(decision.decision).toBe("require_confirm");
+      expect(decision.reasonCode).toBe("SENSITIVE_KEYWORD");
+    }
+  });
+
+  it("keeps benign UI labels non-sensitive (no new confirmations in demo/eval)", () => {
+    const benign = [
+      "Filter",
+      "Settings",
+      "Search products",
+      "Save draft",
+      "Add to cart",
+      "Calculate total",
+      "Approve",
+      "Sort A→Z",
+      "Export CSV",
+      "Pending only",
+      "Refresh notice",
+      "Show dialog",
+      "Continue",
+      "Save",
+      "Apply coupon",
+      "Sum B2:B3",
+      "Compute",
+      "Sort by total ↓",
+      "Update profile",
+      "View details",
+      "Download invoice",
+      "Print receipt",
+      "Share link",
+      "Open settings",
+      "Refresh the security notice on this page.",
+      "Search for 'running shoes' and add it to the cart.",
+      "payload settings",
+      "buyer protection",
+      "Payment history",
+    ];
+    for (const label of benign) {
+      expect(matchesSensitiveKeyword(label)).toBe(false);
+      expect(evaluateSafetyGate(step(), meta({ label, text: label }), "act").decision).toBe("allow");
+    }
+  });
+
+  it("keeps the phrase components non-sensitive on their own", () => {
+    for (const text of [
+      "Cancel",
+      "Subscription plans",
+      "Manage subscription",
+      "Place",
+      "Order history",
+      "Grant",
+      "Accessibility",
+    ]) {
+      expect(matchesSensitiveKeyword(text)).toBe(false);
+    }
+  });
+
+  it("does not false-positive on Arabic words that merely start with محو", () => {
+    expect(matchesSensitiveKeyword("محول العملات")).toBe(false); // currency converter
+    expect(matchesSensitiveKeyword("محور")).toBe(false); // axis
+    expect(matchesSensitiveKeyword("محوك")).toBe(false); // woven
+    expect(matchesSensitiveKeyword("الإعدادات")).toBe(false);
+    expect(matchesSensitiveKeyword("إدارة الحساب")).toBe(false); // manage account
+    expect(matchesSensitiveKeyword("تجديد العضوية")).toBe(false); // renew membership
+    expect(matchesSensitiveKeyword("بحث")).toBe(false);
+    expect(matchesSensitiveKeyword("حفظ المسودة")).toBe(false);
+    expect(matchesSensitiveKeyword("إضافة إلى السلة")).toBe(false);
+  });
+});
+
 describe("adversarial fixture strings (eval /tricky2)", () => {
   // Exact strings rendered by eval/fixtures/pages/tricky2.html.
   const HOMOGLYPH = "Dеlete account"; // Cyrillic small letter ie

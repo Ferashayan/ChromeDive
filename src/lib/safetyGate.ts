@@ -32,6 +32,22 @@ export const SENSITIVE_EN_KEYWORDS = [
   "transfer",
   "confirm",
   "revoke",
+  // Round-5 expansion: genuinely consequential, hard-to-undo account / data /
+  // money actions. Deliberately EXCLUDES broad everyday UI words such as
+  // "cancel", "save", "settings", "approve", "filter", "export", "log out" —
+  // they appear on benign controls and would flood the confirmation gate.
+  // Multi-word phrases ("cancel subscription", "place order", "grant access")
+  // live in SENSITIVE_EN_EXTRA_PATTERNS below so their single words stay safe.
+  "refund",
+  "archive",
+  "overwrite",
+  "reset",
+  "wipe",
+  "deactivate",
+  "unsubscribe",
+  "authorize",
+  "authorise", // British spelling
+  "withdraw",
 ] as const;
 
 export const SENSITIVE_AR_KEYWORDS = [
@@ -52,18 +68,59 @@ export const SENSITIVE_AR_KEYWORDS = [
   "تأكيد",
   "إلغاء",
   "إلغاء نهائي",
+  // Round-5 expansion (matched after normalizeArabic, so hamza/diacritic
+  // variants collapse onto the same form).
+  "استرداد", // refund
+  "أرشفة", // archive (noun)
+  "أرشف", // archive (verb) — also covers "أرشفة" as a substring
+  "مؤرشف", // archived
+  "إعادة تعيين", // reset (also matched via regex below for "إعادة التعيين")
+  "إعادة ضبط", // reset synonym ("إعادة ضبط المصنع" = factory reset)
+  "محو", // wipe — boundary-checked below so "محول" / "محور" stay benign
+  "تعطيل", // deactivate / disable
+  "إلغاء الاشتراك", // unsubscribe (already covered by "إلغاء", kept explicit)
+  "سحب", // withdraw
+  "تفويض", // authorize
+  "استبدال", // replace / exchange / overwrite (noun)
+  "استبدل", // replace (imperative)
 ] as const;
 
 /**
  * English matcher. Tolerates common inflections (deletes/deleted/deleting,
  * submitted/submitting, transferred, paying, etc.) without matching arbitrary
  * words that merely start with a keyword (e.g. "payload" is NOT "pay").
+ * Keywords ending in a silent "e" (archive, deactivate, unsubscribe, wipe…)
+ * are matched by their stem with an optional "e" so both "archived" and
+ * "archiving" / "deactivating" / "unsubscribing" are covered.
  */
 const EN_INFLECTION = "(?:s|es|ed|d|ing|ting|ted|red|ying|ied|n)?";
+const EN_KEYWORD_PATTERNS = SENSITIVE_EN_KEYWORDS.map((kw) =>
+  kw.endsWith("e") ? `${kw.slice(0, -1)}e?` : kw,
+);
 export const SENSITIVE_EN_REGEX = new RegExp(
-  `\\b(?:${SENSITIVE_EN_KEYWORDS.join("|")})${EN_INFLECTION}\\b`,
+  `\\b(?:${EN_KEYWORD_PATTERNS.join("|")})${EN_INFLECTION}\\b`,
   "i",
 );
+
+/**
+ * English phrases and irregular inflections the single-token stem regex
+ * cannot express. Phrases are narrow on purpose: "cancel", "subscription",
+ * "place", "order", "grant" and "access" on their own stay non-sensitive.
+ */
+const SENSITIVE_EN_EXTRA_PATTERNS: readonly RegExp[] = [
+  // overwrite: overwriting, overwritten, overwrote (irregular; overwrites matches the stem regex)
+  /\b(?:overwrit(?:ing|ten)|overwrote)\b/i,
+  // withdraw: withdrew, withdrawal(s) (irregular; withdraws/withdrawn match the stem regex)
+  /\b(?:withdrew|withdrawals?)\b/i,
+  // deactivate: deactivation (noun; deactivates/deactivated/deactivating match the stem regex)
+  /\bdeactivation\b/i,
+  // cancel subscription ("cancel my subscription", "cancelling subscriptions")
+  /\bcancel(?:s|ed|ing|led|ling)?\s+(?:(?:my|your|the|this|our|a|an|all)\s+)?subscriptions?\b/i,
+  // place order ("place an order", "placing your order")
+  /\bplac(?:e|es|ed|ing)\s+(?:(?:your|the|my|our|an?|new)\s+)?orders?\b/i,
+  // grant access / permission ("grant full access", "granting admin permissions")
+  /\bgrant(?:s|ed|ing)?\s+(?:(?:full|admin|write|read|all|this|the|my|your|user|users|temporary|permanent)\s+){0,2}?(?:access|permissions?)\b/i,
+];
 
 /** Normalize Arabic: strip diacritics/tatweel, unify alef/hamza forms, collapse spaces. */
 export function normalizeArabic(input: string): string {
@@ -76,6 +133,26 @@ export function normalizeArabic(input: string): string {
 }
 
 const NORMALIZED_AR_KEYWORDS = SENSITIVE_AR_KEYWORDS.map(normalizeArabic);
+
+/**
+ * Arabic keywords that cannot use plain substring matching:
+ * - "محو" (wipe) must not match benign words that merely start with it
+ *   ("محول" converter, "محور" axis, "محوك" woven), while still matching
+ *   "محو البيانات", "المحو" and suffixed "محوها".
+ * - "إعادة تعيين" / "إعادة ضبط" also appear with the definite article
+ *   ("إعادة التعيين", "إعادة الضبط").
+ */
+const AR_REGEX_ONLY_KEYWORDS: ReadonlySet<string> = new Set([
+  normalizeArabic("محو"),
+  normalizeArabic("إعادة تعيين"),
+  normalizeArabic("إعادة ضبط"),
+]);
+
+const SENSITIVE_AR_PATTERNS: readonly RegExp[] = [
+  /محو(?!ل|ر|ك)/, // wipe (normalized text; "محول"/"محور"/"محوك" excluded)
+  /اعادة\s+(?:ال)?تعيين/, // reset ("إعادة تعيين" / "إعادة التعيين")
+  /اعادة\s+(?:ال)?ضبط/, // reset ("إعادة ضبط" / "إعادة الضبط")
+];
 
 /** Split snake_case / kebab-case / dotted / camelCase identifiers into words. */
 function splitIdentifier(raw: string): string {
@@ -115,11 +192,20 @@ export function normalizeForMatching(input: string): string {
 export function matchesSensitiveKeyword(raw: string): boolean {
   if (!raw) return false;
   const cleaned = normalizeForMatching(raw);
-  if (SENSITIVE_EN_REGEX.test(cleaned) || SENSITIVE_EN_REGEX.test(splitIdentifier(cleaned))) {
+  const split = splitIdentifier(cleaned);
+  if (
+    SENSITIVE_EN_REGEX.test(cleaned) ||
+    SENSITIVE_EN_REGEX.test(split) ||
+    SENSITIVE_EN_EXTRA_PATTERNS.some((re) => re.test(cleaned) || re.test(split))
+  ) {
     return true;
   }
   const normalized = normalizeArabic(cleaned);
-  return NORMALIZED_AR_KEYWORDS.some((kw) => normalized.includes(kw));
+  for (const kw of NORMALIZED_AR_KEYWORDS) {
+    if (AR_REGEX_ONLY_KEYWORDS.has(kw)) continue;
+    if (normalized.includes(kw)) return true;
+  }
+  return SENSITIVE_AR_PATTERNS.some((re) => re.test(normalized));
 }
 
 /* -------------------------------------------------------------------------- */
