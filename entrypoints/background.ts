@@ -772,9 +772,9 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       };
       session.currentStepIndex = 0;
       broadcast();
-      void sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true }).then(() => {
-        if (token === runToken) void processCurrentStep(token);
-      });
+      // Delta tracking was pre-armed before the model request (see below), so
+      // step 0 does not wait for a content-script round trip here.
+      void processCurrentStep(token);
     };
 
     const onPartialSteps = (partialSteps: ActionStep[]): void => {
@@ -833,6 +833,14 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     };
 
     const planRequestStartedAt = Date.now();
+    // Speculative prep: arm DOM-delta tracking BEFORE the model streams, so the
+    // first streamed step can start executing without waiting for this
+    // content-script round trip. Tracking only matters while a confirmation is
+    // pending (TARGET_CHANGED guard); during PLANNING/EXECUTING the DOM_DELTA
+    // handler is a no-op, so early arming is safe.
+    if (earlyEligible) {
+      void sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+    }
     try {
       planResult = await generatePlan(
         {
@@ -852,6 +860,12 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       planFinished = true;
       resolvePlanReady(null);
       if (token !== runToken) return;
+      // Tracking was pre-armed for eligible runs (and the early overlay may be
+      // showing a streamed step) — tear both down before entering ERROR.
+      if (earlyEligible) {
+        await stopTracking(tab.id);
+        if (token !== runToken) return;
+      }
       if (err instanceof PlanError) {
         fail(err.code, err.message);
       } else {
