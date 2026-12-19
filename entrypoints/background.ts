@@ -243,6 +243,28 @@ function stateSentences(): { en: string; ar: string } {
   }
 }
 
+/**
+ * Tab currently hosting the floating on-page widget (set on SHOW_WIDGET, cleared
+ * on hide / tab close / navigation). The widget is hidden during normal plan
+ * execution, so STATE_UPDATE content-script round trips are only sent while it
+ * is actually visible — broadcast() runs ~10x per task and each round trip is a
+ * message + Zod parse + controller update in the content script.
+ */
+let widgetTabId: number | null = null;
+
+function sendWidgetState(tabId: number): void {
+  const { en, ar } = stateSentences();
+  void sendToContent(tabId, {
+    type: "STATE_UPDATE",
+    state: session.state,
+    mode: session.mode,
+    language: cachedLanguage,
+    sentenceEn: en.slice(0, 240),
+    sentenceAr: ar.slice(0, 240),
+    pending: session.state === "AWAITING_CONFIRM",
+  });
+}
+
 function broadcast(): void {
   const snap = snapshot();
   void browser.runtime
@@ -250,17 +272,8 @@ function broadcast(): void {
     .catch(() => {
       /* side panel closed — nothing listening */
     });
-  if (session.tabId !== null) {
-    const { en, ar } = stateSentences();
-    void sendToContent(session.tabId, {
-      type: "STATE_UPDATE",
-      state: session.state,
-      mode: session.mode,
-      language: cachedLanguage,
-      sentenceEn: en.slice(0, 240),
-      sentenceAr: ar.slice(0, 240),
-      pending: session.state === "AWAITING_CONFIRM",
-    });
+  if (session.tabId !== null && widgetTabId === session.tabId) {
+    sendWidgetState(session.tabId);
   }
 }
 
@@ -1514,7 +1527,10 @@ async function handleContentMessage(message: ContentToBgMessage): Promise<void> 
         void browser.tabs.create({ url: browser.runtime.getURL("/sidepanel.html") });
         break;
       case "hide":
-        if (session.tabId !== null) await sendToContent(session.tabId, { type: "HIDE_WIDGET" });
+        if (session.tabId !== null) {
+          if (widgetTabId === session.tabId) widgetTabId = null;
+          await sendToContent(session.tabId, { type: "HIDE_WIDGET" });
+        }
         break;
     }
     return;
@@ -1705,6 +1721,7 @@ export default defineBackground(() => {
     if (tabId === voiceTabId) voiceTabId = null;
     if (prewarmed?.tabId === tabId) prewarmed = null;
     if (prewarmTask?.tabId === tabId) prewarmTask = null;
+    if (tabId === widgetTabId) widgetTabId = null;
   });
 
   browser.action.onClicked.addListener((tab) => {
@@ -1716,7 +1733,11 @@ export default defineBackground(() => {
         const injection = await ensureContentScript(tab.id);
         if (injection.ok) {
           if (session.tabId === null) session.tabId = tab.id;
-          await sendToContent(tab.id, { type: "SHOW_WIDGET" });
+          const shown = await sendToContent<{ ok?: boolean }>(tab.id, { type: "SHOW_WIDGET" });
+          if (shown?.ok) {
+            widgetTabId = tab.id;
+            sendWidgetState(tab.id);
+          }
         }
       }
       await refreshActiveTabState();
@@ -1727,7 +1748,11 @@ export default defineBackground(() => {
     void refreshActiveTabState();
   });
 
-  browser.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+  browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (tabId === widgetTabId && (changeInfo.status === "loading" || typeof changeInfo.url === "string")) {
+      // Navigation tears down the injected content script (and its widget).
+      widgetTabId = null;
+    }
     if (changeInfo.status === "complete" || typeof changeInfo.url === "string") {
       void refreshActiveTabState();
     }
