@@ -205,6 +205,8 @@ export default function App() {
   const autoRunOnEndRef = useRef(false);
   const busyRef = useRef(false);
   const submitPromptRef = useRef<(text: string) => void>(() => {});
+  /** Latest speculative-prewarm hook (keeps a long dictation's attach fresh). */
+  const prewarmRef = useRef<(force?: boolean) => void>(() => {});
   /** Live voice: pause-act timer + latest candidate text while speaking. */
   const pauseTimerRef = useRef<number | null>(null);
   const liveCandidateRef = useRef("");
@@ -417,6 +419,9 @@ export default function App() {
       // The textarea shows finalized text only; interim words render muted and
       // italic in the live preview until the engine finalizes them.
       setPrompt(merged.prompt);
+      // Long dictations can outlive the prewarm TTL — refresh the speculative
+      // content-script attach while the user is still speaking (throttled).
+      prewarmRef.current();
       // Live voice ("act while speaking"): after ~1 s without new words, run
       // the plan from the stabilized transcript — no need to stop the mic.
       // Interim text is never acted on while it is still changing.
@@ -713,7 +718,8 @@ export default function App() {
   useEffect(() => {
     busyRef.current = busy;
     submitPromptRef.current = submitPrompt;
-  }, [busy, submitPrompt]);
+    prewarmRef.current = prewarmActiveTab;
+  }, [busy, submitPrompt, prewarmActiveTab]);
 
   // Live voice loop: when a voice-started run finishes, resume listening for
   // the next command (until the user taps the mic to stop or cancels).
