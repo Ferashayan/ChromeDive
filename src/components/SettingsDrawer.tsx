@@ -1,5 +1,6 @@
-import { Eye, EyeOff, Globe, KeyRound, Lock, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Eye, EyeOff, Globe, KeyRound, Lock, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { browser } from "wxt/browser";
 import type { Strings } from "@lib/i18n";
 import {
   DEFAULT_MODEL,
@@ -23,6 +24,69 @@ interface SettingsDrawerProps {
 }
 
 const CUSTOM_VALUE = "__custom__";
+/** `chrome.storage.session` key holding the plan-cache snapshot (see background.ts). */
+const PLAN_CACHE_KEY = "chromedive_plan_cache" as const;
+const COPIED_RESET_MS = 1800;
+
+type CopyState = "idle" | "copied" | "failed";
+
+/** Reads the extension version; tolerates a missing runtime (e.g. tests). */
+function getExtensionVersion(): string | null {
+  try {
+    const version = browser.runtime.getManifest().version;
+    return typeof version === "string" && version ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Counts entries in the persisted plan-cache snapshot. The snapshot is stored
+ * as a JSON string (`{ version: 1, entries: {...} }`) but an already-parsed
+ * object is accepted too. Returns 0 when the key is absent, null when the
+ * value cannot be understood.
+ */
+function countCacheEntries(raw: unknown): number | null {
+  if (raw === undefined || raw === null) return 0;
+  let candidate: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      candidate = JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof candidate !== "object" || candidate === null) return null;
+  const entries = (candidate as { entries?: unknown }).entries;
+  if (typeof entries !== "object" || entries === null || Array.isArray(entries)) return null;
+  return Object.keys(entries).length;
+}
+
+/** Clipboard API with a legacy textarea fallback (mirrors JsonTrace). */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall through to the legacy path */
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 export function SettingsDrawer({
   open,
@@ -38,14 +102,43 @@ export function SettingsDrawer({
   const [modelChoice, setModelChoice] = useState<string>(() =>
     MODEL_OPTIONS.some((option) => option.id === settings.model) ? settings.model : CUSTOM_VALUE,
   );
+  const [diagOpen, setDiagOpen] = useState(false);
+  const [cacheEntries, setCacheEntries] = useState<number | null>(null);
+  const [diagCopyState, setDiagCopyState] = useState<CopyState>("idle");
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
+  const diagCopyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setModelChoice(
       MODEL_OPTIONS.some((option) => option.id === settings.model) ? settings.model : CUSTOM_VALUE,
     );
   }, [settings.model]);
+
+  // Read the plan-cache entry count from session storage when the diagnostics
+  // section is expanded; any storage failure degrades to "unavailable".
+  useEffect(() => {
+    if (!open || !diagOpen) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const stored = await browser.storage.session.get(PLAN_CACHE_KEY);
+        if (!cancelled) setCacheEntries(countCacheEntries(stored?.[PLAN_CACHE_KEY]));
+      } catch {
+        if (!cancelled) setCacheEntries(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [open, diagOpen]);
+
+  useEffect(
+    () => () => {
+      if (diagCopyTimerRef.current !== null) window.clearTimeout(diagCopyTimerRef.current);
+    },
+    [],
+  );
 
   // Move focus into the dialog when it opens so keyboard users land inside it,
   // and trap Tab/Shift+Tab so focus cycles within the panel while it is open.
@@ -98,6 +191,32 @@ export function SettingsDrawer({
     const parsed = VoiceLanguageSchema.safeParse(value);
     if (parsed.success) onChange({ voiceLanguage: parsed.data });
   };
+
+  const extensionVersion = getExtensionVersion();
+
+  const onCopyDiagnostics = async (): Promise<void> => {
+    // Explicit allow-list of fields — the API key is never included.
+    const payload = {
+      version: extensionVersion,
+      model: settings.model,
+      demoMode: settings.demoMode,
+      language: settings.language,
+      voiceLanguage: settings.voiceLanguage,
+      onDeviceOnly: settings.onDeviceOnly,
+      siteAccess,
+      cacheEntries,
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : null,
+    };
+    const ok = await copyText(JSON.stringify(payload, null, 2));
+    setDiagCopyState(ok ? "copied" : "failed");
+    if (diagCopyTimerRef.current !== null) window.clearTimeout(diagCopyTimerRef.current);
+    diagCopyTimerRef.current = window.setTimeout(() => {
+      diagCopyTimerRef.current = null;
+      setDiagCopyState("idle");
+    }, COPIED_RESET_MS);
+  };
+
+  const cacheLabel = cacheEntries === null ? t.diagUnavailable : String(cacheEntries);
 
   const languageButton = (lang: Language, label: string) => (
     <button
@@ -288,6 +407,67 @@ export function SettingsDrawer({
               )
             ) : null}
           </div>
+
+          {/* Diagnostics (collapsed by default) */}
+          <section className="rounded-xl border border-white/10 bg-white/[0.03]">
+            <button
+              type="button"
+              onClick={() => setDiagOpen((value) => !value)}
+              aria-expanded={diagOpen}
+              aria-controls="cd-diagnostics-panel"
+              className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-start text-[11px] font-semibold uppercase tracking-wider text-slate-300 transition hover:bg-white/5 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+            >
+              <ChevronDown
+                size={13}
+                aria-hidden="true"
+                className={`shrink-0 text-cyan-300 transition-transform ${diagOpen ? "rotate-180" : ""}`}
+              />
+              <span className="flex-1">{t.diagnostics}</span>
+            </button>
+            {diagOpen ? (
+              <div id="cd-diagnostics-panel" className="space-y-2 border-t border-white/10 px-3 pb-3 pt-2">
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-[10px] leading-snug">
+                  <dt className="text-slate-500">{t.diagVersion}</dt>
+                  <dd className="truncate text-end font-mono text-slate-200" dir="ltr">
+                    {extensionVersion ?? "—"}
+                  </dd>
+                  <dt className="text-slate-500">{t.model}</dt>
+                  <dd className="truncate text-end font-mono text-slate-200" dir="ltr" title={settings.model}>
+                    {settings.model || "—"}
+                  </dd>
+                  <dt className="text-slate-500">{t.diagDemoMode}</dt>
+                  <dd className="text-end text-slate-200">{settings.demoMode ? t.diagOn : t.diagOff}</dd>
+                  <dt className="text-slate-500">{t.diagCacheEntries}</dt>
+                  <dd className="text-end font-mono text-slate-200" dir="ltr">
+                    {cacheLabel}
+                  </dd>
+                  <dt className="text-slate-500">{t.siteAccess}</dt>
+                  <dd className="truncate text-end font-mono text-slate-200" dir="ltr">
+                    {siteAccess}
+                  </dd>
+                </dl>
+                <button
+                  type="button"
+                  onClick={() => void onCopyDiagnostics()}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                >
+                  {diagCopyState === "copied" ? (
+                    <Check size={12} aria-hidden="true" className="text-emerald-300" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                  <span aria-live="polite">
+                    {diagCopyState === "copied"
+                      ? t.diagCopied
+                      : diagCopyState === "failed"
+                        ? t.diagCopyFailed
+                        : t.diagCopy}
+                  </span>
+                </button>
+                <p className="text-[10px] leading-snug text-slate-500">{t.diagHint}</p>
+              </div>
+            ) : null}
+          </section>
 
           <p className="pt-1 text-center text-[10px] leading-snug text-slate-500">{t.privacyNote}</p>
         </div>
