@@ -8,6 +8,7 @@ import {
   dialogNameFor,
   extractElementMeta,
   hashSnapshotSignatures,
+  includeTableCaption,
   pickLabelSource,
   shouldSkipHiddenAncestor,
   tableContextForCell,
@@ -113,6 +114,13 @@ describe("table context helpers", () => {
       columnHeader: "Total expenses after adjustments and taxes",
     });
     expect(ctx.length).toBeLessThanOrEqual(60);
+  });
+
+  it("only repeats the table caption when the scope has multiple tables", () => {
+    expect(includeTableCaption(0)).toBe(false);
+    expect(includeTableCaption(1)).toBe(false);
+    expect(includeTableCaption(2)).toBe(true);
+    expect(includeTableCaption(5)).toBe(true);
   });
 });
 

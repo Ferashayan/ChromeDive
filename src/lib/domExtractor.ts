@@ -661,9 +661,30 @@ function cellText(el: Element): string {
 }
 
 /**
+ * Pure: whether a table's caption / accessible name should be repeated in
+ * every cell's context. When the page (or shadow root) contains a single
+ * table, its name is page-level context the model already has from the title,
+ * and repeating it on every element only burns prompt tokens; with two or more
+ * tables the caption is what tells them apart, so it is kept.
+ */
+export function includeTableCaption(tableCount: number): boolean {
+  return tableCount > 1;
+}
+
+/** Number of <table> elements in the table's own tree scope (document / shadow root). */
+function tableCountInScope(table: Element): number {
+  const root = table.getRootNode() as ParentNode | null;
+  if (root && typeof root.querySelectorAll === "function") {
+    return root.querySelectorAll("table").length;
+  }
+  return 1;
+}
+
+/**
  * Table/grid context for an element inside a <td>/<th>: table caption (or
- * accessible name) + row header + column header at the cell's column index
- * (fallback: the control's aria-label, then "Column <letter>").
+ * accessible name, only when the scope has multiple tables) + row header +
+ * column header at the cell's column index (fallback: the control's
+ * aria-label, then "Column <letter>").
  */
 function tableContextForElement(el: HTMLElement): string {
   const cell = composedClosest(el, "td, th");
@@ -678,7 +699,9 @@ function tableContextForElement(el: HTMLElement): string {
 
   const captionEl = table.querySelector("caption");
   const caption = captionEl ? cellText(captionEl) : "";
-  const tableName = caption || table.getAttribute("aria-label") || "";
+  const tableName = includeTableCaption(tableCountInScope(table))
+    ? caption || table.getAttribute("aria-label") || ""
+    : "";
 
   const rowHeader = rowCells.find(
     (candidate) => candidate !== cell && candidate.tagName.toLowerCase() === "th",
