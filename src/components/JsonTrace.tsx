@@ -145,6 +145,14 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
             DEMO MOCK
           </span>
         ) : null}
+        {trace.cacheHit ? (
+          <span
+            className="shrink-0 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-1.5 py-px text-[9px] font-bold tracking-wider text-emerald-200"
+            title="Plan served from the in-memory / session plan cache (no model call)"
+          >
+            cache hit
+          </span>
+        ) : null}
         <span
           className="ms-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] text-slate-500"
           title={`${t.traceLatency}: ${latencyLabel} · ${t.traceElements}: ${trace.elementCount}`}

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   AgentPlanSchema,
   MAX_PLAN_STEPS,
@@ -143,14 +144,98 @@ export function buildPlanCacheKey(input: PlanCacheKeyInput): string {
 
 export const PLAN_CACHE_TTL_MS = 60_000;
 export const PLAN_CACHE_MAX_ENTRIES = 8;
+/** `chrome.storage.session` key for the persisted plan-cache snapshot. */
+export const PLAN_CACHE_STORAGE_KEY = "chromedive_plan_cache" as const;
 
 /**
- * Tiny TTL + LRU in-memory cache of validated plans. Lives only in the MV3
- * service worker (never persisted). Reused plans still go through the Safety
- * Gate step-by-step against live element metadata.
+ * One serialized plan-cache entry. `expiresAt` is the absolute wall-clock
+ * expiry (storedAt + TTL) so a snapshot hydrated after an MV3 service-worker
+ * restart still honours the original TTL; `lastUsed` preserves LRU order.
+ */
+export const SerializedPlanCacheEntrySchema = z.strictObject({
+  plan: AgentPlanSchema,
+  rawJson: z.string().max(20_000),
+  model: z.string().max(160),
+  demo: z.boolean(),
+  usedVisionFallback: z.boolean(),
+  promptTokens: z.number().int().nonnegative().nullable(),
+  completionTokens: z.number().int().nonnegative().nullable(),
+  expiresAt: z.number().finite(),
+  lastUsed: z.number().finite(),
+});
+export type SerializedPlanCacheEntry = z.infer<typeof SerializedPlanCacheEntrySchema>;
+
+export const PlanCacheSnapshotSchema = z.strictObject({
+  version: z.literal(1),
+  entries: z.record(z.string().max(4096), SerializedPlanCacheEntrySchema),
+});
+export type PlanCacheSnapshot = z.infer<typeof PlanCacheSnapshotSchema>;
+
+/**
+ * Pure serializer for the plan-cache snapshot. Keeps at most
+ * `maxEntries` (default 8) live entries, preferring the most recently used,
+ * and emits them oldest-first so hydration restores LRU order. Expired entries
+ * are dropped when `now` is given.
+ */
+export function serializePlanCache(
+  entries: ReadonlyArray<readonly [string, SerializedPlanCacheEntry]>,
+  opts?: { now?: number; maxEntries?: number },
+): string {
+  const maxEntries = opts?.maxEntries ?? PLAN_CACHE_MAX_ENTRIES;
+  const live = entries
+    .filter(([, entry]) => (opts?.now === undefined ? true : entry.expiresAt > opts.now))
+    .slice()
+    .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
+    .slice(-maxEntries);
+  const record: Record<string, SerializedPlanCacheEntry> = {};
+  for (const [key, entry] of live) record[key] = entry;
+  const snapshot: PlanCacheSnapshot = { version: 1, entries: record };
+  return JSON.stringify(snapshot);
+}
+
+/**
+ * Pure, Zod-validated deserializer. Accepts a JSON string or an already
+ * parsed value (as returned by storage.get). Returns non-expired entries in
+ * LRU order (least recently used first), capped at `maxEntries`, newest kept.
+ * Any malformed / invalid / expired input degrades to an empty list — never
+ * throws.
+ */
+export function deserializePlanCache(
+  raw: unknown,
+  opts?: { now?: number; maxEntries?: number },
+): Array<[string, SerializedPlanCacheEntry]> {
+  const now = opts?.now ?? Date.now();
+  const maxEntries = opts?.maxEntries ?? PLAN_CACHE_MAX_ENTRIES;
+  let candidate: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      candidate = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  const parsed = PlanCacheSnapshotSchema.safeParse(candidate);
+  if (!parsed.success) return [];
+  return Object.entries(parsed.data.entries)
+    .filter(([, entry]) => entry.expiresAt > now)
+    .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
+    .slice(-maxEntries);
+}
+
+interface PlanCacheEntry {
+  value: CachedPlan;
+  storedAt: number;
+  lastUsed: number;
+}
+
+/**
+ * Tiny TTL + LRU plan cache of validated plans. Lives in the MV3 service
+ * worker; `entrypoints/background.ts` snapshots it into `chrome.storage.session`
+ * so hits survive service-worker restarts. Reused plans still go through the
+ * Safety Gate step-by-step against live element metadata.
  */
 export class PlanCache {
-  private readonly entries = new Map<string, { value: CachedPlan; storedAt: number }>();
+  private readonly entries = new Map<string, PlanCacheEntry>();
   private readonly ttlMs: number;
   private readonly maxEntries: number;
   private readonly now: () => number;
@@ -171,6 +256,7 @@ export class PlanCache {
     const entry = this.entries.get(key);
     if (!entry) return null;
     // Refresh recency (LRU): re-insert at the end of Map iteration order.
+    entry.lastUsed = this.now();
     this.entries.delete(key);
     this.entries.set(key, entry);
     return entry.value;
@@ -184,11 +270,57 @@ export class PlanCache {
       if (oldest === undefined) break;
       this.entries.delete(oldest);
     }
-    this.entries.set(key, { value, storedAt: this.now() });
+    const at = this.now();
+    this.entries.set(key, { value, storedAt: at, lastUsed: at });
   }
 
   clear(): void {
     this.entries.clear();
+  }
+
+  /** Snapshot live entries (LRU order) with absolute expiry for persistence. */
+  exportEntries(): Array<[string, SerializedPlanCacheEntry]> {
+    this.prune();
+    const out: Array<[string, SerializedPlanCacheEntry]> = [];
+    for (const [key, entry] of this.entries) {
+      out.push([
+        key,
+        {
+          ...entry.value,
+          expiresAt: entry.storedAt + this.ttlMs,
+          lastUsed: entry.lastUsed,
+        },
+      ]);
+    }
+    return out;
+  }
+
+  /**
+   * Merge serialized entries (e.g. hydrated from storage.session). Expired
+   * entries are ignored; original expiry is preserved; LRU order is restored
+   * from `lastUsed` and the cache is capped at `maxEntries` (newest kept).
+   */
+  hydrate(entries: ReadonlyArray<readonly [string, SerializedPlanCacheEntry]>): void {
+    const at = this.now();
+    const live = entries
+      .filter(([, entry]) => entry.expiresAt > at)
+      .slice()
+      .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
+      .slice(-this.maxEntries);
+    this.entries.clear();
+    for (const [key, entry] of live) {
+      const storedAt = entry.expiresAt - this.ttlMs;
+      const value: CachedPlan = {
+        plan: entry.plan,
+        rawJson: entry.rawJson,
+        model: entry.model,
+        demo: entry.demo,
+        usedVisionFallback: entry.usedVisionFallback,
+        promptTokens: entry.promptTokens,
+        completionTokens: entry.completionTokens,
+      };
+      this.entries.set(key, { value, storedAt, lastUsed: entry.lastUsed });
+    }
   }
 
   private prune(): void {

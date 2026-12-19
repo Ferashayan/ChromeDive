@@ -272,6 +272,8 @@ export const TraceSchema = z.strictObject({
   perceiveMs: z.number().int().nonnegative().nullable(),
   executeMs: z.number().int().nonnegative().nullable(),
   verifyMs: z.number().int().nonnegative().nullable(),
+  /** True when the plan came from the (memory/session) plan cache — latencyMs is 0. */
+  cacheHit: z.boolean().optional(),
 });
 export type Trace = z.infer<typeof TraceSchema>;
 

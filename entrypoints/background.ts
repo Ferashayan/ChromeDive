@@ -1,11 +1,14 @@
 import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import {
+  PLAN_CACHE_STORAGE_KEY,
   PlanCache,
   PlanError,
   buildPlanCacheKey,
+  deserializePlanCache,
   generatePlan,
   hashDomSnapshot,
+  serializePlanCache,
   type PlanResult,
 } from "@lib/llm";
 import {
@@ -118,12 +121,54 @@ let session: Session = createEmptySession();
 /** Monotonic token; bumped on every new run / cancel to invalidate stale async flows. */
 let runToken = 0;
 /**
- * Fast-act plan cache: in-memory only (never persisted), TTL 60 s, max 8
- * entries. A hit skips the Fireworks call for an identical (url, prompt, mode,
- * model, demoMode, DOM signature) request; every cached step still passes the
- * deterministic Safety Gate against live element metadata before execution.
+ * Fast-act plan cache: TTL 60 s, max 8 entries, keyed by (url, prompt, mode,
+ * model, demoMode, DOM signature). A hit skips the Fireworks call; every cached
+ * step still passes the deterministic Safety Gate against live element metadata
+ * before execution. A debounced snapshot is mirrored into
+ * `chrome.storage.session` (never `local`) so hits survive the MV3 service
+ * worker suspending and restarting, while still clearing on browser restart.
+ * Vision runs (captured screenshot) are never cached.
  */
 const planCache = new PlanCache();
+const PLAN_CACHE_SAVE_DEBOUNCE_MS = 250;
+let planCacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Hydrate the in-memory cache from session storage; expired entries are dropped. */
+async function hydratePlanCache(): Promise<void> {
+  try {
+    const stored = await browser.storage.session.get(PLAN_CACHE_STORAGE_KEY);
+    const entries = deserializePlanCache(stored[PLAN_CACHE_STORAGE_KEY]);
+    if (entries.length > 0) planCache.hydrate(entries);
+  } catch {
+    /* session storage unavailable — start with an empty in-memory cache */
+  }
+}
+const planCacheReady: Promise<void> = hydratePlanCache();
+
+/** Write the current live cache snapshot to session storage (capped at 8). */
+async function persistPlanCacheNow(): Promise<void> {
+  if (planCacheSaveTimer !== null) {
+    clearTimeout(planCacheSaveTimer);
+    planCacheSaveTimer = null;
+  }
+  try {
+    const entries = planCache.exportEntries();
+    if (entries.length === 0) return;
+    await browser.storage.session.set({
+      [PLAN_CACHE_STORAGE_KEY]: serializePlanCache(entries),
+    });
+  } catch {
+    /* session storage unavailable or quota — cache still works in memory */
+  }
+}
+
+function schedulePlanCachePersist(): void {
+  if (planCacheSaveTimer !== null) clearTimeout(planCacheSaveTimer);
+  planCacheSaveTimer = setTimeout(() => {
+    planCacheSaveTimer = null;
+    void persistPlanCacheNow();
+  }, PLAN_CACHE_SAVE_DEBOUNCE_MS);
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -598,7 +643,10 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   }
 
   // Plan cache lookup: only for text-only plans (a captured screenshot changes
-  // the model input, so vision runs bypass the cache).
+  // the model input, so vision runs bypass the cache). Wait for the
+  // session-storage hydration before the first lookup.
+  await planCacheReady;
+  if (token !== runToken) return;
   const cacheKey =
     tabImageDataUrl === null
       ? buildPlanCacheKey({
@@ -611,10 +659,13 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
         })
       : null;
   const cached = cacheKey !== null ? planCache.get(cacheKey) : null;
+  const cacheHit = cached !== null;
 
   let planResult: PlanResult;
   if (cached) {
     planResult = { ...cached, latencyMs: 0 };
+    // Refresh LRU recency in the persisted snapshot too.
+    schedulePlanCachePersist();
   } else {
     try {
       planResult = await generatePlan(
@@ -649,6 +700,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
         promptTokens: planResult.promptTokens,
         completionTokens: planResult.completionTokens,
       });
+      schedulePlanCachePersist();
     }
   }
   if (token !== runToken) return;
@@ -671,6 +723,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     perceiveMs,
     executeMs: 0,
     verifyMs: 0,
+    ...(cacheHit ? { cacheHit: true } : {}),
   };
   session.currentStepIndex = 0;
   broadcast();
@@ -1096,6 +1149,11 @@ export default defineBackground(() => {
   };
   configurePanelBehavior();
   browser.runtime.onInstalled.addListener(configurePanelBehavior);
+
+  // Flush any debounced plan-cache snapshot before the service worker suspends.
+  browser.runtime.onSuspend.addListener(() => {
+    void persistPlanCacheNow();
+  });
 
   browser.action.onClicked.addListener((tab) => {
     if (tab.id !== undefined) {

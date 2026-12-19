@@ -293,6 +293,29 @@ describe("message contracts", () => {
     expect(SettingsSchema.safeParse(withoutField).success).toBe(false);
   });
 
+  it("TraceSchema accepts an optional cacheHit boolean (omitted by default)", () => {
+    const base = {
+      rawPlanJson: null,
+      elementCount: 3,
+      latencyMs: 0,
+      model: "demo-mock",
+      usedVisionFallback: false,
+      demo: true,
+      promptTokens: null,
+      completionTokens: null,
+      perceiveMs: null,
+      executeMs: null,
+      verifyMs: null,
+    };
+    const without = TraceSchema.safeParse(base);
+    expect(without.success).toBe(true);
+    if (without.success) expect(without.data.cacheHit).toBeUndefined();
+    expect(TraceSchema.safeParse({ ...base, cacheHit: true }).success).toBe(true);
+    expect(TraceSchema.safeParse({ ...base, cacheHit: false }).success).toBe(true);
+    expect(TraceSchema.safeParse({ ...base, cacheHit: "yes" }).success).toBe(false);
+    expect(TraceSchema.safeParse({ ...base, cacheHit: null }).success).toBe(false);
+  });
+
   it("state snapshot carries the recorded targetOrigin (nullable, bounded)", () => {
     const base = {
       tabId: 7,

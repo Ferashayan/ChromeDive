@@ -1,9 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  PLAN_CACHE_MAX_ENTRIES,
+  PLAN_CACHE_STORAGE_KEY,
+  PLAN_CACHE_TTL_MS,
   PlanCache,
   PlanError,
   MAX_STEPS,
   buildPlanCacheKey,
+  deserializePlanCache,
+  serializePlanCache,
+  type SerializedPlanCacheEntry,
   EXAMPLE_PLAN_PREFIX,
   EXAMPLE_PLAN_PREFIX_2,
   buildSystemPrompt,
@@ -1009,6 +1015,171 @@ describe("PlanCache", () => {
     cache.set("a", entry("a"));
     cache.clear();
     expect(cache.get("a")).toBeNull();
+  });
+
+  it("exportEntries carries absolute expiry and lastUsed; hydrate restores TTL + LRU", () => {
+    let now = 1_000;
+    const cache = new PlanCache({ ttlMs: 60_000, maxEntries: 2, now: () => now });
+    cache.set("a", entry("a"));
+    now = 2_000;
+    cache.set("b", entry("b"));
+    now = 3_000;
+    // Touch "a" so "b" is least recently used.
+    expect(cache.get("a")?.model).toBe("a");
+    const exported = cache.exportEntries();
+    expect(exported.map(([k]) => k)).toEqual(["b", "a"]);
+    expect(exported[0]![1].expiresAt).toBe(62_000);
+    expect(exported[1]![1].expiresAt).toBe(61_000);
+    expect(exported[1]![1].lastUsed).toBe(3_000);
+
+    // Simulate a service-worker restart 10 s later.
+    now = 13_000;
+    const restored = new PlanCache({ ttlMs: 60_000, maxEntries: 2, now: () => now });
+    restored.hydrate(exported);
+    expect(restored.size).toBe(2);
+    // Original expiry is preserved: "a" dies at 61 000, not 71 000.
+    now = 60_999;
+    expect(restored.get("b")?.model).toBe("b");
+    now = 61_000;
+    expect(restored.get("a")).toBeNull();
+    expect(restored.get("b")?.model).toBe("b");
+    // Only "b" survives ("a" expired); adding "c" fills the cache, and "d"
+    // then evicts "b" — the oldest remaining entry.
+    now = 61_001;
+    restored.set("c", entry("c"));
+    expect(restored.size).toBe(2);
+    restored.set("d", entry("d"));
+    expect(restored.get("b")).toBeNull();
+    expect(restored.get("c")?.model).toBe("c");
+    expect(restored.get("d")?.model).toBe("d");
+  });
+
+  it("hydrate ignores expired entries and caps at maxEntries (newest kept)", () => {
+    const at = 100_000;
+    const make = (key: string, lastUsed: number, expiresAt: number): [string, SerializedPlanCacheEntry] => [
+      key,
+      {
+        plan,
+        rawJson: JSON.stringify(plan),
+        model: key,
+        demo: true,
+        usedVisionFallback: false,
+        promptTokens: null,
+        completionTokens: null,
+        expiresAt,
+        lastUsed,
+      },
+    ];
+    const cache = new PlanCache({ maxEntries: 2, now: () => at });
+    cache.hydrate([
+      make("expired", 1, at),
+      make("old", 2, at + 1),
+      make("mid", 3, at + 1),
+      make("new", 4, at + 1),
+    ]);
+    expect(cache.size).toBe(2);
+    expect(cache.get("expired")).toBeNull();
+    expect(cache.get("old")).toBeNull();
+    expect(cache.get("mid")?.model).toBe("mid");
+    expect(cache.get("new")?.model).toBe("new");
+  });
+});
+
+describe("serializePlanCache / deserializePlanCache", () => {
+  const plan = buildDemoPlan("Add to cart", snapshot, "act");
+  const makeEntry = (
+    overrides: Partial<SerializedPlanCacheEntry> = {},
+  ): SerializedPlanCacheEntry => ({
+    plan,
+    rawJson: JSON.stringify(plan),
+    model: "demo-mock",
+    demo: true,
+    usedVisionFallback: false,
+    promptTokens: 12,
+    completionTokens: 34,
+    expiresAt: 61_000,
+    lastUsed: 1_000,
+    ...overrides,
+  });
+
+  it("round-trips entries through JSON in LRU order", () => {
+    const entries: Array<[string, SerializedPlanCacheEntry]> = [
+      ["k-b", makeEntry({ model: "m-b", lastUsed: 2_000, expiresAt: 62_000 })],
+      ["k-a", makeEntry({ model: "m-a", lastUsed: 1_000, expiresAt: 61_000 })],
+    ];
+    const raw = serializePlanCache(entries, { now: 1_000 });
+    expect(typeof raw).toBe("string");
+    const parsed = JSON.parse(raw) as { version: number; entries: Record<string, unknown> };
+    expect(parsed.version).toBe(1);
+    expect(parsed.entries).toHaveProperty("k-a");
+    expect(PLAN_CACHE_STORAGE_KEY).toBe("chromedive_plan_cache");
+
+    const out = deserializePlanCache(raw, { now: 1_000 });
+    expect(out.map(([k]) => k)).toEqual(["k-a", "k-b"]);
+    expect(out[0]![1]).toEqual(entries[1]![1]);
+    expect(out[1]![1]).toEqual(entries[0]![1]);
+    // Also accepts an already-parsed value (as storage.get returns).
+    expect(deserializePlanCache(JSON.parse(raw), { now: 1_000 })).toHaveLength(2);
+  });
+
+  it("drops expired entries on both serialize and deserialize", () => {
+    const entries: Array<[string, SerializedPlanCacheEntry]> = [
+      ["live", makeEntry({ expiresAt: 61_000 })],
+      ["dead", makeEntry({ expiresAt: 60_000 })],
+    ];
+    const raw = serializePlanCache(entries, { now: 60_000 });
+    expect(Object.keys((JSON.parse(raw) as { entries: object }).entries)).toEqual(["live"]);
+    // Even if a stale snapshot contains an expired entry, deserialize filters it.
+    const stale = serializePlanCache(entries, { now: 1_000 });
+    expect(deserializePlanCache(stale, { now: 60_000 }).map(([k]) => k)).toEqual(["live"]);
+    expect(deserializePlanCache(stale, { now: 61_000 })).toEqual([]);
+  });
+
+  it("caps the snapshot at PLAN_CACHE_MAX_ENTRIES, keeping the most recently used", () => {
+    const entries: Array<[string, SerializedPlanCacheEntry]> = Array.from(
+      { length: PLAN_CACHE_MAX_ENTRIES + 3 },
+      (_, i) => [`k${i}`, makeEntry({ model: `m${i}`, lastUsed: i + 1, expiresAt: 100_000 })],
+    );
+    const raw = serializePlanCache(entries, { now: 1_000 });
+    const parsed = JSON.parse(raw) as { entries: Record<string, unknown> };
+    expect(Object.keys(parsed.entries)).toHaveLength(PLAN_CACHE_MAX_ENTRIES);
+    expect(parsed.entries).not.toHaveProperty("k0");
+    expect(parsed.entries).not.toHaveProperty("k2");
+    expect(parsed.entries).toHaveProperty(`k${PLAN_CACHE_MAX_ENTRIES + 2}`);
+
+    // Deserialize also enforces the cap if handed an oversized raw record.
+    const oversized = JSON.stringify({
+      version: 1,
+      entries: Object.fromEntries(entries),
+    });
+    const out = deserializePlanCache(oversized, { now: 1_000 });
+    expect(out).toHaveLength(PLAN_CACHE_MAX_ENTRIES);
+    expect(out[0]![0]).toBe("k3");
+    expect(out[out.length - 1]![0]).toBe(`k${PLAN_CACHE_MAX_ENTRIES + 2}`);
+  });
+
+  it("rejects malformed or schema-invalid snapshots without throwing", () => {
+    expect(deserializePlanCache(null)).toEqual([]);
+    expect(deserializePlanCache(undefined)).toEqual([]);
+    expect(deserializePlanCache("not json")).toEqual([]);
+    expect(deserializePlanCache(42)).toEqual([]);
+    expect(deserializePlanCache({ version: 2, entries: {} })).toEqual([]);
+    expect(deserializePlanCache({ version: 1, entries: [] })).toEqual([]);
+    // Missing required fields / extra unknown fields / bad plan / negative tokens.
+    const valid = makeEntry();
+    const wrap = (entry: unknown) => JSON.stringify({ version: 1, entries: { k: entry } });
+    const { rawJson: _omit, ...missingRaw } = valid;
+    expect(deserializePlanCache(wrap(missingRaw))).toEqual([]);
+    expect(deserializePlanCache(wrap({ ...valid, extra: true }))).toEqual([]);
+    expect(deserializePlanCache(wrap({ ...valid, plan: { summary: "x" } }))).toEqual([]);
+    expect(deserializePlanCache(wrap({ ...valid, promptTokens: -1 }))).toEqual([]);
+    expect(deserializePlanCache(wrap({ ...valid, demo: "yes" }))).toEqual([]);
+    expect(deserializePlanCache(wrap(valid), { now: 1_000 })).toHaveLength(1);
+  });
+
+  it("uses the 60 s TTL constant by default", () => {
+    expect(PLAN_CACHE_TTL_MS).toBe(60_000);
+    expect(PLAN_CACHE_MAX_ENTRIES).toBe(8);
   });
 });
 
