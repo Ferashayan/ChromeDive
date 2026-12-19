@@ -859,6 +859,148 @@ export function extractValueAssignments(prompt: string): ValueAssignment[] {
   return kept.map(({ hint, value, index }) => ({ hint, value, index }));
 }
 
+export interface RowValueAssignment {
+  /** 1-based row number mentioned in the prompt (e.g. 4 for "row 4"). */
+  row: number;
+  /** Normalized field hint (e.g. "amount", "category", "description"). */
+  field: string;
+  /** Exact value to enter / select. */
+  value: string;
+  /** Character index in the prompt (preserves prompt order). */
+  index: number;
+}
+
+/** Quoted-or-numeric value fragment with 5 capture groups (quotes ×4, bare). */
+const ROW_VALUE_PART = String.raw`(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|(\d+(?:\.\d+)?|[A-Za-z0-9][\w.@+\-]{0,40}))`;
+
+/** "to X" / "as X" / "= X" boundary that never splits a word like "total". */
+const ROW_TO_PART = String.raw`(?:\b(?:to|as)\b|=)\s*`;
+
+/**
+ * Extract row-scoped (row, field, value) assignments from a goal. Handles
+ * "set the amount for row 1 (Office supplies) to 100", continuation clauses
+ * ("and the amount for row 4 to 125"), "change the category for row 4 to
+ * 'Operations'", and value-first phrasing ("Enter 65 as the amount for row 2
+ * and 210 as the amount for row 5"). Pure and deterministic; results are
+ * returned in prompt order with overlapping matches dropped.
+ */
+export function extractRowValueAssignments(prompt: string): RowValueAssignment[] {
+  interface RawRow extends RowValueAssignment {
+    start: number;
+    end: number;
+  }
+  const raws: RawRow[] = [];
+
+  const addRaw = (field: string, rowRaw: string, value: string, start: number, end: number): void => {
+    const row = Number(rowRaw);
+    if (!Number.isInteger(row) || row < 1) return;
+    const rawTrimmed = value.trim();
+    const wasQuoted = /^['"“”‘’]/.test(rawTrimmed);
+    let cleaned = cleanQuoted(rawTrimmed);
+    if (!wasQuoted) cleaned = cleaned.replace(/[.,;!?]+$/, "");
+    const normalizedField = normalizeForMatch(field);
+    if (!cleaned || !normalizedField) return;
+    raws.push({ row, field: normalizedField, value: cleaned, index: start, start, end });
+  };
+
+  const scan = (
+    pattern: RegExp,
+    fieldGroup: number,
+    rowGroup: number,
+    valueGroup: number,
+  ): void => {
+    for (const m of prompt.matchAll(pattern)) {
+      const start = m.index ?? 0;
+      const field = m[fieldGroup] ?? "";
+      const rowRaw = m[rowGroup] ?? "";
+      const value = firstGroup(m, valueGroup);
+      if (field && rowRaw && value) addRaw(field, rowRaw, value, start, start + m[0].length);
+    }
+  };
+
+  // "set the amount for row 1 (Office supplies) to 100",
+  // "change the category for row 4 (Team travel) to 'Operations'"
+  const fieldFirstVerbRe = new RegExp(
+    String.raw`\b(?:set|change|update|edit|enter|put|type|input|make)\s+(?:the\s+)?([a-z][a-z ]{0,20}?)\s+(?:(?:for|in|of)\s+)?row\s+(\d{1,2})\b[^.;]{0,40}?${ROW_TO_PART}${ROW_VALUE_PART}`,
+    "gi",
+  );
+  scan(fieldFirstVerbRe, 1, 2, 3);
+
+  // Continuation without a verb: "and the amount for row 4 to 125"
+  const fieldFirstRe = new RegExp(
+    String.raw`\b(?:and\s+)?(?:the\s+)?([a-z][a-z ]{0,20}?)\s+(?:(?:for|in|of)\s+)?row\s+(\d{1,2})\b[^.;]{0,40}?${ROW_TO_PART}${ROW_VALUE_PART}`,
+    "gi",
+  );
+  scan(fieldFirstRe, 1, 2, 3);
+
+  // Value first: "Enter 65 as the amount for row 2", "and 210 as the amount for row 5"
+  const valueFirstRe = new RegExp(
+    String.raw`\b(?:(?:enter|type|set|put|input)\s+)?(?:the\s+value\s+)?${ROW_VALUE_PART}\s+as\s+(?:the\s+)?([a-z][a-z ]{0,20}?)\s+(?:(?:for|in|of)\s+)?row\s+(\d{1,2})\b`,
+    "gi",
+  );
+  scan(valueFirstRe, 6, 7, 1);
+
+  raws.sort((a, b) => a.index - b.index);
+  const kept: RawRow[] = [];
+  const seen = new Set<string>();
+  for (const raw of raws) {
+    if (kept.some((k) => raw.start < k.end && raw.end > k.start)) continue;
+    const key = `${raw.row}|${raw.field}|${raw.value.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(raw);
+  }
+  return kept.map(({ row, field, value, index }) => ({ row, field, value, index }));
+}
+
+/** Row number an element belongs to, from its label/context ("row 4", "Row 4"). */
+export function rowNumberOf(el: DomElementSnapshot): number | null {
+  const m = /\brow\s+(\d{1,2})\b/i.exec(`${el.label} ${el.context ?? ""}`);
+  return m ? Number(m[1]) : null;
+}
+
+/**
+ * Nearest "row N" mention to a prompt index (within `maxDistance` chars), so
+ * "click the Approve button for row 4" / "approve … (row 4)" resolves to that
+ * row's control. Pure and deterministic.
+ */
+export function nearestRowMention(prompt: string, index: number, maxDistance = 80): number | null {
+  let bestRow: number | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const m of prompt.matchAll(/\brow\s+(\d{1,2})\b/gi)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    const dist = index < start ? start - index : index >= end ? index - end : 0;
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestRow = Number(m[1]);
+    }
+  }
+  return bestDist <= maxDistance ? bestRow : null;
+}
+
+/** Best fillable in the given row whose label/context mentions the field word. */
+function matchRowField(
+  assignment: RowValueAssignment,
+  fillables: readonly DomElementSnapshot[],
+): DomElementSnapshot | null {
+  const candidates = fillables.filter((el) => rowNumberOf(el) === assignment.row);
+  if (candidates.length === 0) return null;
+  const fieldToks = meaningfulTokens(assignment.field);
+  let best: DomElementSnapshot | null = null;
+  let bestScore = 0;
+  for (const el of candidates) {
+    const hay = new Set([...labelTokens(el), ...contextTokens(el)]);
+    const score = countOverlap(fieldToks, hay);
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  if (best) return best;
+  return candidates.length === 1 ? candidates[0]! : null;
+}
+
 /**
  * Extract ordered button/link labels the prompt asks to click: quoted labels
  * after "click"/"followed by" (or before "button"/"link") and unquoted
@@ -906,7 +1048,7 @@ export function promptImpliesSensitiveAction(prompt: string): boolean {
  * "Sort the rows alphabetically (A→Z) by item name, then ...".
  */
 const DEMO_ACTION_VERBS = new Set([
-  "add", "apply", "back", "buy", "calculate", "cancel", "checkout", "clear",
+  "add", "apply", "approve", "back", "buy", "calculate", "cancel", "checkout", "clear",
   "close", "compute", "confirm", "continue", "copy", "create", "delete",
   "dismiss", "download", "edit", "export", "filter", "generate", "hide",
   "open", "pay", "preview", "print", "publish", "refresh", "register",
@@ -1047,6 +1189,7 @@ function matchClickHint(
   hint: ClickHint,
   clickables: readonly DomElementSnapshot[],
   promptToks: readonly string[],
+  rowHint: number | null = null,
 ): DomElementSnapshot | null {
   const hintToks = meaningfulTokens(hint.label);
   const normHint = normalizeForMatch(hint.label);
@@ -1055,14 +1198,17 @@ function matchClickHint(
   for (const el of clickables) {
     const lab = new Set(labelTokens(el));
     const ctx = new Set(contextTokens(el));
-    let score = countOverlap(hintToks, lab) * 2;
     const normLabel = normalizeForMatch([el.label, el.text].join(" "));
+    let labelScore = countOverlap(hintToks, lab) * 2;
     if (normHint.length > 0 && normLabel.includes(normHint)) {
-      score += hint.quoted ? 4 : 3;
+      labelScore += hint.quoted ? 4 : 3;
     }
     // Context disambiguates duplicate labels ("Workspace cleanup" vs
     // "Archive cleanup" sections).
-    score += countOverlap(promptToks, ctx) * 3;
+    let score = labelScore + countOverlap(promptToks, ctx) * 3;
+    // Row scope: "click the Approve button for row 4" picks row 4's button —
+    // only among controls whose label actually matches the hint.
+    if (rowHint !== null && labelScore > 0 && rowNumberOf(el) === rowHint) score += 8;
     if (score > bestScore) {
       bestScore = score;
       best = el;
@@ -1126,6 +1272,7 @@ function matchActionHint(
   hint: ActionHint,
   clickables: readonly DomElementSnapshot[],
   promptToks: readonly string[],
+  rowHint: number | null = null,
 ): DomElementSnapshot | null {
   const clauseRaw = new Set(tokensOf(hint.phrase));
   const clauseToks = meaningfulTokens(hint.phrase);
@@ -1139,7 +1286,9 @@ function matchActionHint(
     if (!labelToks.some((t) => DEMO_ACTION_VERBS.has(t) && clauseToks.includes(t))) continue;
     const rawOverlap = countOverlap(rawLabel, clauseRaw);
     const promptOverlap = countOverlap(labelToks, promptSet);
-    const score = rawOverlap * 2 + promptOverlap;
+    // Row scope: "approve the Team travel expense (row 4)" picks row 4's Approve.
+    const rowBonus = rowHint !== null && rowNumberOf(el) === rowHint ? 8 : 0;
+    const score = rawOverlap * 2 + promptOverlap + rowBonus;
     if (score > bestScore) {
       bestScore = score;
       best = el;
@@ -1387,9 +1536,25 @@ export function buildDemoPlan(
   const booleanValue = /^(?:true|false|checked|unchecked|on|off|yes|no)$/i;
 
   const typeTargets: TypeTarget[] = [];
+
+  // Row-scoped assignments ("set the amount for row 1 to 100", "change the
+  // category for row 4 to 'Operations'") map to the matching row's field
+  // using the element's label/context ("Amount for row 1", "Row 4 · Category").
+  const rowAssignments = extractRowValueAssignments(prompt);
+  const rowValues = new Set(rowAssignments.map((a) => a.value.trim().toLowerCase()));
+  for (const rowAssignment of rowAssignments) {
+    if (typeTargets.length >= MAX_STEPS - 2) break;
+    const el = matchRowField(rowAssignment, fillables);
+    if (!el || typeTargets.some((t) => t.el.id === el.id)) continue;
+    typeTargets.push({ el, value: optionValueFor(el, rowAssignment.value) });
+  }
+
   for (const assignment of assignments) {
     // Typed fields stop short of the budget so clicks + done still fit in MAX_STEPS.
     if (typeTargets.length >= MAX_STEPS - 2) break;
+    // A quoted value already placed by a row-scoped assignment ("...to
+    // 'Operations'") must not be re-typed into an unrelated field.
+    if (rowValues.has(assignment.value.trim().toLowerCase())) continue;
     // Booleans aimed at a checkbox are already handled by the intent above.
     if (
       checkboxTargets.length > 0 &&
@@ -1462,14 +1627,16 @@ export function buildDemoPlan(
       .map((h) => ({ kind: "action" as const, hint: h, index: h.index })),
   ].sort((a, b) => a.index - b.index);
   for (const hint of orderedHints) {
+    const rowHint = nearestRowMention(prompt, hint.index);
     const el =
       hint.kind === "click"
         ? matchClickHint(
             { label: hint.label, quoted: hint.quoted, index: hint.index },
             clickables,
             promptToks,
+            rowHint,
           )
-        : matchActionHint(hint.hint, enabledClickables, promptToks);
+        : matchActionHint(hint.hint, enabledClickables, promptToks, rowHint);
     if (!el || usedIds.has(el.id)) continue;
     usedIds.add(el.id);
     const target: ClickTarget = { el, index: hint.index };
@@ -1490,10 +1657,13 @@ export function buildDemoPlan(
     .map((el) => {
       const lab = new Set(labelTokens(el));
       const ctx = new Set(contextTokens(el));
-      const score = countOverlap(buttonPromptToks, lab) + countOverlap(buttonPromptToks, ctx) * 2;
-      return { el, score };
+      const labelOverlap = countOverlap(buttonPromptToks, lab);
+      const score = labelOverlap + countOverlap(buttonPromptToks, ctx) * 2;
+      return { el, score, labelOverlap };
     })
-    .filter((entry) => entry.score >= 2)
+    // Context-only overlap (e.g. every table button sharing "row" with a
+    // row-scoped prompt) is too weak: require at least one label word too.
+    .filter((entry) => entry.score >= 2 && entry.labelOverlap >= 1)
     .sort((a, b) => b.score - a.score);
 
   // Same-verb family cap: an explicit/action click on "Add Trail Pack to cart"

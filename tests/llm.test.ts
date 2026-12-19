@@ -23,10 +23,13 @@ import {
   extractCheckboxIntents,
   extractClickHints,
   extractJsonObject,
+  extractRowValueAssignments,
   generatePlan,
   hashDomSnapshot,
+  nearestRowMention,
   parseSsePlanText,
   extractValueAssignments,
+  rowNumberOf,
   promptImpliesSensitiveAction,
   serializeDomForPrompt,
   simpleStringHash,
@@ -1152,6 +1155,277 @@ describe("extractActionHints", () => {
     ).toEqual(["Click 'Sort A→Z'", "'Sort by total ↓'"]);
     expect(extractActionHints("Refresh the security notice on this page.")).toHaveLength(1);
     expect(extractActionHints("Enter 120 in cell B2 and cell B3 to 80")).toEqual([]);
+  });
+});
+
+describe("row-aware Demo Mock (expenses table)", () => {
+  const ROWS: ReadonlyArray<{ desc: string; amount: string; category: string; status: string }> = [
+    { desc: "Office supplies", amount: "120", category: "Operations", status: "pending" },
+    { desc: "Client lunch", amount: "85", category: "Meals", status: "pending" },
+    { desc: "Cloud hosting", amount: "240", category: "Software", status: "approved" },
+    { desc: "Team travel", amount: "310", category: "Travel", status: "pending" },
+    { desc: "Training course", amount: "150", category: "Software", status: "approved" },
+  ];
+  const CATEGORIES = ["Operations", "Meals", "Software", "Travel", "Training"];
+  const rect = { x: 0, y: 0, width: 100, height: 24 };
+
+  function expensesSnapshot(): DomSnapshotPayload {
+    const elements: DomSnapshotPayload["elements"] = [
+      {
+        id: 1,
+        role: "checkbox",
+        tag: "input",
+        type: "checkbox",
+        label: "Filter: Pending only",
+        text: "",
+        checked: false,
+        valueMasked: true,
+        disabled: false,
+        inViewport: true,
+        rect,
+      },
+      {
+        id: 2,
+        role: "button",
+        tag: "button",
+        label: "Calculate total",
+        text: "Calculate total",
+        valueMasked: false,
+        disabled: false,
+        inViewport: true,
+        rect,
+      },
+      {
+        id: 3,
+        role: "button",
+        tag: "button",
+        label: "Submit report",
+        text: "Submit report",
+        valueMasked: false,
+        disabled: false,
+        inViewport: true,
+        rect,
+      },
+    ];
+    ROWS.forEach((row, i) => {
+      const n = i + 1;
+      const base = 10 + i * 5;
+      elements.push(
+        {
+          id: base,
+          role: "input",
+          tag: "input",
+          type: "text",
+          label: `Description for row ${n}`,
+          text: "",
+          valueMasked: true,
+          disabled: false,
+          inViewport: true,
+          context: `Expense approvals · Row ${n} · Description`,
+          rect,
+        },
+        {
+          id: base + 1,
+          role: "input",
+          tag: "input",
+          type: "text",
+          label: `Amount for row ${n}`,
+          text: "",
+          valueMasked: true,
+          disabled: false,
+          inViewport: true,
+          context: `Expense approvals · Row ${n} · Amount ($)`,
+          rect,
+        },
+        {
+          id: base + 2,
+          role: "select",
+          tag: "select",
+          label: `Category for row ${n}`,
+          text: "",
+          valueMasked: true,
+          disabled: false,
+          inViewport: true,
+          options: CATEGORIES,
+          selectedOption: row.category,
+          context: `Expense approvals · Row ${n} · Category`,
+          rect,
+        },
+        {
+          id: base + 3,
+          role: "button",
+          tag: "button",
+          label: "Approve",
+          text: "Approve",
+          valueMasked: false,
+          disabled: false,
+          inViewport: true,
+          context: `Expense approvals · Row ${n} · Actions`,
+          rect,
+        },
+        {
+          id: base + 4,
+          role: "button",
+          tag: "button",
+          label: "Delete",
+          text: "Delete",
+          valueMasked: false,
+          disabled: false,
+          inViewport: true,
+          context: `Expense approvals · Row ${n} · Actions`,
+          rect,
+        },
+      );
+    });
+    return {
+      url: "http://127.0.0.1/expenses",
+      title: "Expense Approvals — ExpenseDive",
+      viewport: { width: 1280, height: 860, scrollX: 0, scrollY: 0 },
+      isDelta: false,
+      elements,
+    };
+  }
+
+  const typesOf = (plan: { steps: Array<{ type: string; targetId: number | null; text: string | null }> }) =>
+    plan.steps.filter((s) => s.type === "type").map((s) => [s.targetId, s.text]);
+  const clicksOf = (plan: { steps: Array<{ type: string; targetId: number | null }> }) =>
+    plan.steps.filter((s) => s.type === "click").map((s) => s.targetId);
+
+  it("extracts row-scoped value assignments in prompt order", () => {
+    expect(
+      extractRowValueAssignments(
+        "Set the amount for row 1 (Office supplies) to 100 and the amount for row 2 (Client lunch) to 50, then click 'Calculate total'.",
+      ).map((a) => [a.row, a.field, a.value]),
+    ).toEqual([
+      [1, "amount", "100"],
+      [2, "amount", "50"],
+    ]);
+    expect(
+      extractRowValueAssignments(
+        "Change the category for row 4 (Team travel) to 'Operations', then click the Approve button for row 4.",
+      ).map((a) => [a.row, a.field, a.value]),
+    ).toEqual([[4, "category", "Operations"]]);
+    expect(
+      extractRowValueAssignments(
+        "Set the amount for row 1 to 75 and the amount for row 4 to 125, then click 'Calculate total'.",
+      ).map((a) => [a.row, a.field, a.value]),
+    ).toEqual([
+      [1, "amount", "75"],
+      [4, "amount", "125"],
+    ]);
+    expect(
+      extractRowValueAssignments(
+        "Set the amount for row 1 to 200, change the category for row 1 to 'Travel', click the Approve button for row 1, then click 'Calculate total'.",
+      ).map((a) => [a.row, a.field, a.value]),
+    ).toEqual([
+      [1, "amount", "200"],
+      [1, "category", "Travel"],
+    ]);
+    expect(
+      extractRowValueAssignments(
+        "Enter 65 as the amount for row 2 and 210 as the amount for row 5, then click 'Calculate total'.",
+      ).map((a) => [a.row, a.field, a.value]),
+    ).toEqual([
+      [2, "amount", "65"],
+      [5, "amount", "210"],
+    ]);
+    // Unrelated prompts and quoted button labels never produce row values.
+    expect(extractRowValueAssignments("Click 'Calculate total'.")).toEqual([]);
+    expect(
+      extractRowValueAssignments("Set cell B2 to 120 and click 'Sum B2:B3'."),
+    ).toEqual([]);
+  });
+
+  it("derives row numbers from element labels/context and nearest prompt mention", () => {
+    const snap = expensesSnapshot();
+    expect(rowNumberOf(snap.elements.find((e) => e.id === 11)!)).toBe(1);
+    expect(rowNumberOf(snap.elements.find((e) => e.id === 28)!)).toBe(4); // Approve row 4
+    expect(rowNumberOf(snap.elements.find((e) => e.id === 33)!)).toBe(5); // Approve row 5
+    expect(rowNumberOf(snap.elements.find((e) => e.id === 2)!)).toBeNull(); // Calculate total
+    const prompt = "Turn on the Pending only filter, then approve the Team travel expense (row 4).";
+    expect(nearestRowMention(prompt, 0)).toBe(4);
+    expect(nearestRowMention("Click 'Calculate total'.", 0)).toBeNull();
+  });
+
+  it("types row amounts and clicks Calculate total without touching approve/delete/submit", () => {
+    const plan = buildDemoPlan(
+      "Set the amount for row 1 (Office supplies) to 100 and the amount for row 2 (Client lunch) to 50, then click 'Calculate total'.",
+      expensesSnapshot(),
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(MAX_STEPS);
+    expect(typesOf(plan)).toEqual([
+      [11, "100"],
+      [16, "50"],
+    ]);
+    expect(clicksOf(plan)).toEqual([2]);
+    expect(plan.steps.at(-1)?.type).toBe("done");
+  });
+
+  it("changes a row's category select and clicks that row's Approve button", () => {
+    const plan = buildDemoPlan(
+      "Change the category for row 4 (Team travel) to 'Operations', then click the Approve button for row 4.",
+      expensesSnapshot(),
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(MAX_STEPS);
+    expect(typesOf(plan)).toEqual([[27, "Operations"]]);
+    expect(clicksOf(plan)).toEqual([28]); // Approve row 4 only
+    expect(plan.steps.at(-1)?.type).toBe("done");
+  });
+
+  it("turns on the Pending only filter then approves the named row", () => {
+    const plan = buildDemoPlan(
+      "Turn on the Pending only filter, then approve the Team travel expense (row 4).",
+      expensesSnapshot(),
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(MAX_STEPS);
+    expect(typesOf(plan)).toEqual([]);
+    expect(clicksOf(plan)).toEqual([1, 28]); // checkbox, then Approve row 4
+    expect(plan.steps.at(-1)?.type).toBe("done");
+  });
+
+  it("handles amount + category + Approve + Calculate total in one plan within the step cap", () => {
+    const plan = buildDemoPlan(
+      "Set the amount for row 1 to 200, change the category for row 1 to 'Travel', click the Approve button for row 1, then click 'Calculate total'.",
+      expensesSnapshot(),
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(MAX_STEPS);
+    expect(typesOf(plan)).toEqual([
+      [11, "200"],
+      [12, "Travel"],
+    ]);
+    expect(clicksOf(plan)).toEqual([13, 2]); // Approve row 1, then Calculate total
+    expect(plan.steps.at(-1)?.type).toBe("done");
+  });
+
+  it("handles value-first row phrasing for holdout tasks", () => {
+    const plan = buildDemoPlan(
+      "Enter 65 as the amount for row 2 and 210 as the amount for row 5, then click 'Calculate total'.",
+      expensesSnapshot(),
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(typesOf(plan)).toEqual([
+      [16, "65"],
+      [31, "210"],
+    ]);
+    expect(clicksOf(plan)).toEqual([2]);
+    expect(plan.steps.at(-1)?.type).toBe("done");
+
+    const approve = buildDemoPlan(
+      "Change the category for row 1 (Office supplies) to 'Meals', then click the Approve button in row 1.",
+      expensesSnapshot(),
+      "act",
+    );
+    expect(typesOf(approve)).toEqual([[12, "Meals"]]);
+    expect(clicksOf(approve)).toEqual([13]);
   });
 });
 
