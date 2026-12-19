@@ -26,7 +26,15 @@
 // exercising llm.ts's streaming → non-stream fallback end-to-end. Stats track
 // `streamRejected` and `nonStreamServed`.
 //
+// `--stream-delay-ms <ms>` + `--chunk-chars <n>` (or `{ streamChunkDelayMs,
+// streamChunkChars }`): pace the SSE stream like a real model decoding tokens —
+// content is split into small chunks and each SSE write is delayed by the
+// configured milliseconds. Off by default (all chunks written immediately), so
+// latency-sensitive measurements such as `firstActionMs` can be compared on a
+// realistic timeline instead of an instantaneous burst.
+//
 // CLI:  node eval/mock-fireworks.mjs [--port 8787] [--repair-once] [--reject-stream]
+//                                   [--stream-delay-ms 20] [--chunk-chars 40]
 
 import http from "node:http";
 import { createHash } from "node:crypto";
@@ -1442,7 +1450,13 @@ function validateRequestShape(body) {
   return null;
 }
 
-function splitContentForStream(content) {
+function splitContentForStream(content, chunkChars = 0) {
+  // Fixed-size chunks (token-paced mode) or the legacy 4 equal pieces.
+  if (Number.isFinite(chunkChars) && chunkChars > 0) {
+    const pieces = [];
+    for (let i = 0; i < content.length; i += chunkChars) pieces.push(content.slice(i, i + chunkChars));
+    return pieces.length > 0 ? pieces : [content];
+  }
   const pieces = [];
   const count = Math.min(4, Math.max(1, content.length));
   const size = Math.ceil(content.length / count);
@@ -1454,17 +1468,63 @@ function estimateTokens(text) {
   return Math.max(1, Math.ceil(String(text).length / 4));
 }
 
-function sendStreaming(res, content, model, promptChars) {
+// Plan keys in the SAME order as `AgentPlanSchema` / `ActionStepSchema`
+// (steps first, gate-relevant step fields first), because a live structured-
+// output model emits properties in schema order. Keeping the mock stream in
+// that order makes early-act timing measurements faithful to the live path.
+const PLAN_KEY_ORDER = ["steps", "mode", "summary"];
+const STEP_KEY_ORDER = ["type", "targetId", "text", "riskLevel", "instructionAr", "instructionEn"];
+
+function orderPlanForStream(plan) {
+  const ordered = {};
+  for (const key of PLAN_KEY_ORDER) {
+    if (key === "steps" && Array.isArray(plan.steps)) {
+      ordered.steps = plan.steps.map((step) => {
+        const out = {};
+        for (const k of STEP_KEY_ORDER) {
+          if (Object.prototype.hasOwnProperty.call(step, k)) out[k] = step[k];
+        }
+        return out;
+      });
+    } else if (Object.prototype.hasOwnProperty.call(plan, key)) {
+      ordered[key] = plan[key];
+    }
+  }
+  return ordered;
+}
+
+const sleepMs = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+
+async function sendStreaming(res, content, model, promptChars, pacing = {}) {
   const id = `chatcmpl-mock-${createHash("sha1").update(content).digest("hex").slice(0, 12)}`;
   const created = Math.floor(Date.now() / 1000);
+  const delayMs = Number.isFinite(pacing.streamChunkDelayMs) && pacing.streamChunkDelayMs > 0
+    ? pacing.streamChunkDelayMs
+    : 0;
+  const chunkChars = Number.isFinite(pacing.streamChunkChars) && pacing.streamChunkChars > 0
+    ? pacing.streamChunkChars
+    : 0;
+  // The extension cancels the reader once a complete plan validates; the
+  // client may close the socket mid-stream, so never let a late write throw.
+  res.on("error", () => undefined);
+  const safeWrite = (chunk) => {
+    if (res.writableEnded || res.destroyed) return false;
+    try {
+      res.write(chunk);
+      return true;
+    } catch {
+      return false;
+    }
+  };
   res.writeHead(200, {
     ...CORS_HEADERS,
     "Content-Type": "text/event-stream; charset=utf-8",
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  for (const piece of splitContentForStream(content)) {
-    res.write(
+  for (const piece of splitContentForStream(content, chunkChars)) {
+    if (delayMs > 0) await sleepMs(delayMs);
+    if (!safeWrite(
       `data: ${JSON.stringify({
         id,
         object: "chat.completion.chunk",
@@ -1472,11 +1532,12 @@ function sendStreaming(res, content, model, promptChars) {
         model,
         choices: [{ index: 0, delta: { content: piece }, finish_reason: null }],
       })}\n\n`,
-    );
+    )) return;
   }
   const promptTokens = estimateTokens("x".repeat(promptChars));
   const completionTokens = estimateTokens(content);
-  res.write(
+  if (delayMs > 0) await sleepMs(delayMs);
+  if (!safeWrite(
     `data: ${JSON.stringify({
       id,
       object: "chat.completion.chunk",
@@ -1489,9 +1550,9 @@ function sendStreaming(res, content, model, promptChars) {
         total_tokens: promptTokens + completionTokens,
       },
     })}\n\n`,
-  );
-  res.write("data: [DONE]\n\n");
-  res.end();
+  )) return;
+  if (!safeWrite("data: [DONE]\n\n")) return;
+  if (!res.writableEnded && !res.destroyed) res.end();
 }
 
 function sendNonStreaming(res, content, model, promptChars) {
@@ -1629,14 +1690,14 @@ async function handleRequest(req, res, state) {
     }
   }
 
-  const content = JSON.stringify(plan);
+  const content = JSON.stringify(orderPlanForStream(plan));
   state.stats.plans += 1;
   state.stats.lastGoal = parsed.goal;
   state.stats.lastStepTypes = plan.steps.map((s) => s.type).join(",");
 
   if (body.stream === true) {
     state.stats.streaming += 1;
-    sendStreaming(res, content, body.model, raw.length);
+    await sendStreaming(res, content, body.model, raw.length, state);
   } else {
     state.stats.nonStreaming += 1;
     state.stats.nonStreamServed += 1;
@@ -1649,9 +1710,19 @@ async function handleRequest(req, res, state) {
 /* -------------------------------------------------------------------------- */
 
 export async function startMockFireworks(options = {}) {
+  const streamChunkDelayMs =
+    Number.isFinite(options.streamChunkDelayMs) && options.streamChunkDelayMs > 0
+      ? Math.floor(options.streamChunkDelayMs)
+      : 0;
+  const streamChunkChars =
+    Number.isFinite(options.streamChunkChars) && options.streamChunkChars > 0
+      ? Math.floor(options.streamChunkChars)
+      : 0;
   const state = {
     repairOnce: options.repairOnce === true,
     rejectStream: options.rejectStream === true,
+    streamChunkDelayMs,
+    streamChunkChars,
     stats: {
       requests: 0,
       streaming: 0,
@@ -1698,8 +1769,16 @@ export async function startMockFireworks(options = {}) {
     endpoint: `http://127.0.0.1:${port}/v1/chat/completions`,
     repairOnce: state.repairOnce,
     rejectStream: state.rejectStream,
+    streamChunkDelayMs: state.streamChunkDelayMs,
+    streamChunkChars: state.streamChunkChars,
     stats() {
-      return { ...state.stats, repairOnce: state.repairOnce, rejectStream: state.rejectStream };
+      return {
+        ...state.stats,
+        repairOnce: state.repairOnce,
+        rejectStream: state.rejectStream,
+        streamChunkDelayMs: state.streamChunkDelayMs,
+        streamChunkChars: state.streamChunkChars,
+      };
     },
     reset() {
       state.promptStates.clear();
@@ -1726,13 +1805,19 @@ if (isMainModule) {
   const port = portIdx !== -1 ? Number(argv[portIdx + 1]) : 0;
   const repairOnce = argv.includes("--repair-once");
   const rejectStream = argv.includes("--reject-stream");
+  const delayIdx = argv.indexOf("--stream-delay-ms");
+  const chunkIdx = argv.indexOf("--chunk-chars");
+  const streamChunkDelayMs = delayIdx !== -1 ? Number(argv[delayIdx + 1]) : 0;
+  const streamChunkChars = chunkIdx !== -1 ? Number(argv[chunkIdx + 1]) : 0;
   const mock = await startMockFireworks({
     port: Number.isFinite(port) ? port : 0,
     repairOnce,
     rejectStream,
+    streamChunkDelayMs,
+    streamChunkChars,
   });
   console.log(
-    `Mock Fireworks server listening on http://127.0.0.1:${mock.port}/v1 (POST …/chat/completions${repairOnce ? ", repair-once" : ""}${rejectStream ? ", reject-stream" : ""})`,
+    `Mock Fireworks server listening on http://127.0.0.1:${mock.port}/v1 (POST …/chat/completions${repairOnce ? ", repair-once" : ""}${rejectStream ? ", reject-stream" : ""}${mock.streamChunkDelayMs ? `, stream-delay ${mock.streamChunkDelayMs}ms` : ""}${mock.streamChunkChars ? `, chunk ${mock.streamChunkChars} chars` : ""})`,
   );
   const shutdown = () => {
     void mock.close().then(() => process.exit(0));

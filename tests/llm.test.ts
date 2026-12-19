@@ -33,6 +33,11 @@ import {
   extractEventDeleteHints,
   extractJsonObject,
   extractPartialPlanSteps,
+  extractEarlyStepCandidates,
+  parseCompleteJsonFields,
+  mergePartialStepList,
+  carryStepStatuses,
+  PARTIAL_STEP_INSTRUCTION,
   extractRowSelectionIntents,
   extractRowValueAssignments,
   findRowCheckbox,
@@ -49,7 +54,7 @@ import {
   type CachedPlan,
 } from "@lib/llm";
 import { evaluateSafetyGate } from "@lib/safetyGate";
-import { AgentPlanSchema, type DomSnapshotPayload } from "@lib/schema";
+import { ActionStepSchema, AgentPlanSchema, type ActionStep, type DomSnapshotPayload, type StepRuntime } from "@lib/schema";
 
 /** Pre-v2 key=value serializer, kept here only to measure the positional cut. */
 function legacySerializeDomForPrompt(snap: DomSnapshotPayload): string {
@@ -2588,32 +2593,27 @@ describe("generatePlan plan repair", () => {
     vi.unstubAllGlobals();
   });
 
-  it("makes one repair request after schema-invalid content and marks repaired=true", async () => {
+  it("repairs directly from a cleanly finished schema-invalid stream and marks repaired=true", async () => {
     const bodies: RepairBodyShape[] = [];
-    let calls = 0;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
-      calls += 1;
       bodies.push(JSON.parse(String(init?.body)) as RepairBodyShape);
-      if (calls === 1) {
-        // Streaming final content is schema-invalid -> fall back to non-stream.
+      if (bodies.length === 1) {
+        // Cleanly finished stream whose JSON fails the plan schema -> repair
+        // directly (no redundant non-stream round trip).
         return streamResponse([sseData(INVALID_PLAN_JSON), "data: [DONE]\n\n"]);
-      }
-      if (calls === 2) {
-        return jsonResponse(INVALID_PLAN_JSON);
       }
       return jsonResponse(PLAN_JSON);
     });
     vi.stubGlobal("fetch", fetchMock);
 
     const result = await generatePlan(liveRequest, { demoMode: false });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(bodies[0]?.stream).toBe(true);
-    expect(bodies[1]?.stream).toBe(false);
     // Repair request: non-stream, strict json_schema, 4-message transcript.
-    expect(bodies[2]?.stream).toBe(false);
-    expect(bodies[2]?.response_format?.type).toBe("json_schema");
-    expect(bodies[2]?.response_format?.json_schema?.strict).toBe(true);
-    const messages = bodies[2]?.messages ?? [];
+    expect(bodies[1]?.stream).toBe(false);
+    expect(bodies[1]?.response_format?.type).toBe("json_schema");
+    expect(bodies[1]?.response_format?.json_schema?.strict).toBe(true);
+    const messages = bodies[1]?.messages ?? [];
     expect(messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
     expect(String(messages[1]?.content)).toContain("Find the search box");
     expect(messages[2]?.content).toBe(INVALID_PLAN_JSON);
@@ -2634,7 +2634,6 @@ describe("generatePlan plan repair", () => {
       if (calls === 1) {
         return streamResponse([sseData(INVALID_PLAN_JSON), "data: [DONE]\n\n"]);
       }
-      if (calls === 2) return jsonResponse(INVALID_PLAN_JSON);
       return jsonResponse('{"summary":"still invalid","mode":"act","steps":[]}');
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -2645,11 +2644,48 @@ describe("generatePlan plan repair", () => {
     } catch (err) {
       caught = err;
     }
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(caught).toBeInstanceOf(PlanError);
     expect((caught as PlanError).code).toBe("SCHEMA_INVALID");
-    // Original error (from the first non-stream reply), not the repair error.
+    // Original error (from the streamed schema-invalid content), not the repair error.
     expect((caught as PlanError).message).toContain('at "steps"');
+  });
+
+  it("falls back to non-stream when a schema-invalid stream did not finish cleanly", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        // No [DONE] and no finish_reason -> could be a stream glitch: retry non-stream.
+        return streamResponse([sseData(INVALID_PLAN_JSON)]);
+      }
+      return jsonResponse(PLAN_JSON);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await generatePlan(liveRequest, { demoMode: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.repaired).toBe(false);
+    expect(result.plan.summary).toBe("Search products");
+  });
+
+  it("accepts a finish_reason=stop stream without [DONE] as a clean finish for direct repair", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return streamResponse([
+          sseData(INVALID_PLAN_JSON),
+          `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`,
+        ]);
+      }
+      return jsonResponse(PLAN_JSON);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await generatePlan(liveRequest, { demoMode: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.repaired).toBe(true);
   });
 
   it("repairs malformed (non-JSON) final content", async () => {
@@ -3344,5 +3380,341 @@ describe("buildDemoPlan section-context disambiguation (duplicate labels)", () =
     );
     const highlight = plan.steps.find((step) => step.type === "highlight");
     expect(highlight?.targetId).toBe(1);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Streaming early-act: partial tail-step synthesis (gate fields first)      */
+/* -------------------------------------------------------------------------- */
+
+describe("parseCompleteJsonFields", () => {
+  it("parses complete key/value pairs of a truncated object and stops at the first incomplete pair", () => {
+    expect(
+      parseCompleteJsonFields('{"type":"click","targetId":2,"text":null,"riskLevel":"low","instructionAr":"نص'),
+    ).toEqual({ type: "click", targetId: 2, text: null, riskLevel: "low" });
+    // Escaped quotes and braces inside strings.
+    expect(
+      parseCompleteJsonFields('{"type":"type","targetId":1,"text":"a \\" } { b","riskLevel":"low"'),
+    ).toEqual({ type: "type", targetId: 1, text: 'a " } { b', riskLevel: "low" });
+    // Unicode escapes.
+    expect(
+      parseCompleteJsonFields('{"type":"type","targetId":1,"text":"\\u0645\\u0631\\u062d\\u0628\\u0627","riskLevel":"low"'),
+    ).toEqual({ type: "type", targetId: 1, text: "مرحبا", riskLevel: "low" });
+    // Nested objects/arrays are skipped over intact.
+    expect(
+      parseCompleteJsonFields('{"type":"click","meta":{"a":{"b":1}},"targetId":3,"arr":[1,2,{"x":"}"}],"riskLevel":"low"'),
+    ).toEqual({ type: "click", meta: { a: { b: 1 } }, targetId: 3, arr: [1, 2, { x: "}" }], riskLevel: "low" });
+    expect(parseCompleteJsonFields("not an object")).toEqual({});
+  });
+
+  it("never returns an unterminated string, escape, or trailing number literal", () => {
+    expect(parseCompleteJsonFields('{"type":"type","targetId":1,"text":"abc')).toEqual({
+      type: "type",
+      targetId: 1,
+    });
+    // A number at the very end of the buffer may still grow (12 -> 120).
+    expect(parseCompleteJsonFields('{"type":"type","targetId":12')).toEqual({ type: "type" });
+    expect(parseCompleteJsonFields('{"type":"type","targetId":12,')).toEqual({ type: "type", targetId: 12 });
+    expect(parseCompleteJsonFields('{"type":"type","targetId":1,"text":"a\\')).toEqual({
+      type: "type",
+      targetId: 1,
+    });
+    // Incomplete \u escape inside an otherwise closed string.
+    expect(parseCompleteJsonFields('{"type":"type","targetId":1,"text":"\\u06')).toEqual({
+      type: "type",
+      targetId: 1,
+    });
+  });
+});
+
+describe("extractEarlyStepCandidates (partial tail synthesis)", () => {
+  const gatePrefix = (type: string, targetId: number | null, text: string | null, risk: string) =>
+    `{"type":"${type}","targetId":${targetId},"text":${text === null ? "null" : JSON.stringify(text)},"riskLevel":"${risk}"`;
+
+  it("synthesizes a trailing step once gate-relevant fields stream, before instructions close", () => {
+    const raw = `{"steps":[${gatePrefix("type", 2, "running shoes", "low")},"instructionAr":"اكتب running`;
+    const { steps, tail } = extractEarlyStepCandidates(raw);
+    expect(steps).toEqual([]);
+    expect(tail).not.toBeNull();
+    expect(tail).toMatchObject({
+      type: "type",
+      targetId: 2,
+      text: "running shoes",
+      riskLevel: "low",
+      instructionEn: PARTIAL_STEP_INSTRUCTION.instructionEn,
+      instructionAr: PARTIAL_STEP_INSTRUCTION.instructionAr,
+    });
+    expect(ActionStepSchema.safeParse(tail).success).toBe(true);
+  });
+
+  it("requires riskLevel: old field order (instructions before riskLevel) does not unlock synthesis", () => {
+    const oldOrder = `{"type":"click","targetId":1,"text":null,"instructionAr":"انقر","instructionEn":"Click it"`;
+    expect(extractEarlyStepCandidates(`{"steps":[${oldOrder}`).tail).toBeNull();
+    // Once riskLevel closes the object, normal complete-step extraction applies.
+    const { steps, tail } = extractEarlyStepCandidates(`{"steps":[${oldOrder},"riskLevel":"low"},{"type":"done"`);
+    expect(steps).toHaveLength(1);
+    expect(tail).toBeNull();
+  });
+
+  it("does not synthesize high-risk, done or ask_confirm steps", () => {
+    expect(extractEarlyStepCandidates(`{"steps":[${gatePrefix("click", 1, null, "high")},"instructionAr":"ح`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[${gatePrefix("done", null, null, "low")},"instructionAr":"ت`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[${gatePrefix("ask_confirm", null, null, "medium")},"instructionAr":"ه`).tail).toBeNull();
+  });
+
+  it("does not synthesize from incomplete or malformed gate fields", () => {
+    expect(extractEarlyStepCandidates(`{"steps":[{"type":"click","targetId":12`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[{"type":"click","targetId":1,"text":"a\\`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[{"type":"cl`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[{"type":"click","targetId":1,"text":null,"riskLevel":"lo`).tail).toBeNull();
+    expect(
+      extractEarlyStepCandidates(`{"steps":[{"type":"click","targetId":1,"text":null,"riskLevel":"low","instructionAr":"x`).tail,
+    ).toMatchObject({ type: "click", targetId: 1, text: null, riskLevel: "low" });
+  });
+
+  it("preserves complete steps (escapes, unicode) and drops the tail after an invalid complete step", () => {
+    const first = `{"type":"type","targetId":1,"text":"a } b \\" { c","riskLevel":"low","instructionAr":"اكتب \\u0645","instructionEn":"Type it"}`;
+    const raw = `{"steps":[${first},${gatePrefix("scroll", 3, null, "low")},"instructionAr":"مر`;
+    const { steps, tail } = extractEarlyStepCandidates(raw);
+    expect(steps).toHaveLength(1);
+    expect((steps[0] as { text: string }).text).toBe('a } b " { c');
+    expect(tail).toMatchObject({ type: "scroll", targetId: 3 });
+    const invalid = `{"steps":[{"type":"bogus","targetId":1,"text":null,"riskLevel":"low"},${gatePrefix("scroll", 3, null, "low")},"instructionAr":"مر`;
+    expect(extractEarlyStepCandidates(invalid)).toEqual({ steps: [], tail: null });
+  });
+
+  it("handles truncation at every prefix (mid-escape / mid-string) without throwing", () => {
+    const raw = `{"steps":[${gatePrefix("click", 4, null, "low")},"instructionAr":"انقر على \\"الزر\\"","instructionEn":"Click the button"}`;
+    for (let cut = 0; cut <= raw.length; cut++) {
+      expect(() => extractEarlyStepCandidates(raw.slice(0, cut))).not.toThrow();
+      // A prefix ending inside the tail must never synthesize a partial targetId.
+      const { tail } = extractEarlyStepCandidates(raw.slice(0, cut));
+      if (tail) expect(tail).toMatchObject({ type: "click", targetId: 4, text: null, riskLevel: "low" });
+    }
+  });
+});
+
+describe("generatePlan streaming early-act: tail synthesis + replacement", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("emits a placeholder step as soon as gate fields stream, then the complete step replaces it", async () => {
+    const full = JSON.stringify({
+      steps: [
+        {
+          type: "type",
+          targetId: 1,
+          text: "hello",
+          riskLevel: "low",
+          instructionAr: "اكتب hello في الحقل",
+          instructionEn: "Type hello into the field",
+        },
+        {
+          type: "done",
+          targetId: null,
+          text: null,
+          riskLevel: "low",
+          instructionAr: "تم",
+          instructionEn: "Done",
+        },
+      ],
+      mode: "act",
+      summary: "Type hello",
+    });
+    const instrStart = full.indexOf('"instructionAr"');
+    const fetchMock = vi.fn(async () =>
+      streamResponse([
+        sseData(full.slice(0, instrStart + 6)),
+        sseData(full.slice(instrStart + 6, instrStart + 30)),
+        sseData(full.slice(instrStart + 30)),
+        "data: [DONE]\n\n",
+      ]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const emissions: ActionStep[][] = [];
+    const result = await generatePlan(liveRequest, {
+      demoMode: false,
+      onPartialSteps: (steps) => emissions.push(steps),
+    });
+    expect(result.plan.steps).toHaveLength(2);
+    // First emission: synthesized step 0 with placeholder instructions.
+    expect(emissions[0]).toHaveLength(1);
+    expect(emissions[0]![0]).toMatchObject({
+      type: "type",
+      targetId: 1,
+      text: "hello",
+      riskLevel: "low",
+      instructionEn: PARTIAL_STEP_INSTRUCTION.instructionEn,
+    });
+    // Later emission: the complete step 0 replaces the placeholder.
+    const last = emissions[emissions.length - 1]!;
+    expect(last[0]!.instructionEn).toBe("Type hello into the field");
+    expect(last[0]!.instructionAr).toBe("اكتب hello في الحقل");
+    // No duplicate emission of an unchanged candidate list.
+    const keys = emissions.map((e) => JSON.stringify(e));
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("overlaps execution with decode: a partial step arrives well before the stream completes", async () => {
+    const full = JSON.stringify({
+      steps: [
+        {
+          type: "click",
+          targetId: 2,
+          text: null,
+          riskLevel: "low",
+          instructionAr: "انقر على زر البحث",
+          instructionEn: "Click the Search button",
+        },
+        {
+          type: "done",
+          targetId: null,
+          text: null,
+          riskLevel: "low",
+          instructionAr: "تم",
+          instructionEn: "Done",
+        },
+      ],
+      mode: "act",
+      summary: "Search",
+    });
+    const instrStart = full.indexOf('"instructionAr"');
+    const parts = [
+      sseData(full.slice(0, instrStart + 2)),
+      sseData(full.slice(instrStart + 2, instrStart + 20)),
+      sseData(full.slice(instrStart + 20)),
+      "data: [DONE]\n\n",
+    ];
+    const encoder = new TextEncoder();
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            for (const p of parts) {
+              await new Promise((resolve) => setTimeout(resolve, 30));
+              try {
+                controller.enqueue(encoder.encode(p));
+              } catch {
+                return;
+              }
+            }
+            try {
+              controller.close();
+            } catch {
+              /* already cancelled */
+            }
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    let firstPartialAt = -1;
+    const t0 = performance.now();
+    const result = await generatePlan(liveRequest, {
+      demoMode: false,
+      onPartialSteps: (steps) => {
+        if (firstPartialAt === -1 && steps[0]?.type === "click") {
+          firstPartialAt = performance.now() - t0;
+        }
+      },
+    });
+    const doneAt = performance.now() - t0;
+    expect(result.plan.steps).toHaveLength(2);
+    expect(firstPartialAt).toBeGreaterThan(0);
+    // The partial step fired at least one chunk (~30 ms) before the plan resolved.
+    expect(doneAt - firstPartialAt).toBeGreaterThanOrEqual(20);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Streaming early-act: pure merge helpers + edge-case semantics             */
+/* -------------------------------------------------------------------------- */
+
+describe("early-act merge helpers", () => {
+  const step = (type: ActionStep["type"], targetId: number | null, en: string): ActionStep => ({
+    type,
+    targetId,
+    text: null,
+    riskLevel: "low",
+    instructionAr: "تعليمة",
+    instructionEn: en,
+  });
+
+  it("mergePartialStepList replaces a placeholder step in place and appends new steps", () => {
+    const placeholder = step("click", 1, PARTIAL_STEP_INSTRUCTION.instructionEn);
+    const complete = step("click", 1, "Click A");
+    const existing = [placeholder];
+    const merged = mergePartialStepList(existing, [complete, step("done", null, "Done")]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toEqual(complete);
+    expect(merged[0]).not.toBe(placeholder);
+    expect(merged[1]?.type).toBe("done");
+    // The original array is never mutated.
+    expect(existing).toEqual([placeholder]);
+  });
+
+  it("returns the same array reference when nothing changed (or incoming is empty)", () => {
+    const a = step("click", 1, "Click A");
+    const existing = [a];
+    expect(mergePartialStepList(existing, [a])).toBe(existing);
+    expect(mergePartialStepList(existing, [])).toBe(existing);
+  });
+
+  it("only refreshes shared indices when incoming is shorter than existing", () => {
+    const a = step("click", 1, "Click A");
+    const b = step("type", 2, "Type B");
+    const bNew = step("type", 2, "Type B (complete)");
+    const merged = mergePartialStepList([a, b], [step("click", 1, "Click A (complete)")]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]?.instructionEn).toBe("Click A (complete)");
+    expect(merged[1]).toBe(b);
+    // Refreshing a non-first shared index also works.
+    expect(mergePartialStepList([a, b], [a, bNew])[1]).toEqual(bNew);
+  });
+
+  it("carryStepStatuses preserves executed statuses, fills pending, and drops extras for a shorter final plan", () => {
+    const previous: StepRuntime[] = [
+      { index: 0, status: "done", reasonCode: "OK" },
+      { index: 1, status: "running", reasonCode: null },
+      { index: 2, status: "pending", reasonCode: null },
+    ];
+    expect(carryStepStatuses(5, previous)).toEqual([
+      { index: 0, status: "done", reasonCode: "OK" },
+      { index: 1, status: "running", reasonCode: null },
+      { index: 2, status: "pending", reasonCode: null },
+      { index: 3, status: "pending", reasonCode: null },
+      { index: 4, status: "pending", reasonCode: null },
+    ]);
+    // Final plan SHORTER than the early list: extra statuses are dropped.
+    expect(carryStepStatuses(1, previous)).toEqual([
+      { index: 0, status: "done", reasonCode: "OK" },
+    ]);
+  });
+
+  it("simulates the early-act sequence end to end (done-first skipped, placeholder replaced, shorter final plan)", () => {
+    // A done-first plan must never start early (background rule).
+    const doneFirst = extractEarlyStepCandidates(
+      `{"steps":[{"type":"done","targetId":null,"text":null,"riskLevel":"low","instructionAr":"x","instructionEn":"y"}],"mode":"act","summary":"s"}`,
+    );
+    expect(doneFirst.steps[0]?.type).toBe("done");
+
+    // placeholder -> complete -> next step appended
+    let steps = mergePartialStepList([], [step("click", 1, PARTIAL_STEP_INSTRUCTION.instructionEn)]);
+    steps = mergePartialStepList(steps, [step("click", 1, "Click A")]);
+    steps = mergePartialStepList(steps, [step("click", 1, "Click A"), step("type", 2, "Type B")]);
+    expect(steps.map((s) => s.instructionEn)).toEqual(["Click A", "Type B"]);
+
+    // Step 0 ran early; the final validated plan has only 1 step (e.g. after
+    // a repair) -> its status is preserved, the extra early status is dropped.
+    const earlyStatuses: StepRuntime[] = [
+      { index: 0, status: "done", reasonCode: "OK" },
+      { index: 1, status: "running", reasonCode: null },
+    ];
+    const finalStatuses = carryStepStatuses(1, earlyStatuses);
+    expect(finalStatuses).toEqual([{ index: 0, status: "done", reasonCode: "OK" }]);
   });
 });

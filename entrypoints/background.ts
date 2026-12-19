@@ -1,15 +1,18 @@
 import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import {
+  PARTIAL_STEP_INSTRUCTION,
   PLAN_CACHE_STORAGE_KEY,
   PROMPT_VERSION,
   PlanCache,
   PlanError,
   buildPlanCacheKey,
+  carryStepStatuses,
   deserializePlanCache,
   generatePlan,
   hashDomSnapshot,
   isLocalMockBaseUrl,
+  mergePartialStepList,
   serializePlanCache,
   type PlanResult,
 } from "@lib/llm";
@@ -807,9 +810,9 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       };
       session.currentStepIndex = 0;
       broadcast();
-      void sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true }).then(() => {
-        if (token === runToken) void processCurrentStep(token);
-      });
+      // Delta tracking was pre-armed before the model request (see below), so
+      // step 0 does not wait for a content-script round trip here.
+      void processCurrentStep(token);
     };
 
     const onPartialSteps = (partialSteps: ActionStep[]): void => {
@@ -821,21 +824,50 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       }
       const plan = session.plan;
       if (!plan) return;
-      if (partialSteps.length > plan.steps.length) {
-        session.plan = { ...plan, steps: partialSteps };
+      const previousLength = plan.steps.length;
+      // Append newly streamed steps and refresh steps whose JSON changed in
+      // place (e.g. placeholder instructions replaced by the complete object).
+      // Statuses live in `session.steps` (keyed by index) and are preserved.
+      const steps = mergePartialStepList(plan.steps, partialSteps);
+      if (steps === plan.steps) return;
+      if (partialSteps.length > previousLength) {
         session.steps = [
           ...session.steps,
-          ...partialSteps.slice(plan.steps.length).map((_, offset) => ({
-            index: plan.steps.length + offset,
+          ...partialSteps.slice(previousLength).map((_, offset) => ({
+            index: previousLength + offset,
             status: "pending" as const,
             reasonCode: null,
           })),
         ];
-        broadcast();
       }
+      // A pending confirmation may hold the placeholder version of a step that
+      // has since completed — refresh it so the card shows the real instructions.
+      const shared = Math.min(partialSteps.length, steps.length);
+      for (let i = 0; i < shared; i++) {
+        const next = partialSteps[i] as ActionStep;
+        if (session.pendingConfirm?.stepIndex === i && next !== steps[i]) {
+          const pending = session.pendingConfirm;
+          const wasPlaceholder = pending.targetLabel === PARTIAL_STEP_INSTRUCTION.instructionEn;
+          session.pendingConfirm = {
+            ...pending,
+            step: next,
+            targetLabel: wasPlaceholder ? next.instructionEn.slice(0, 90) : pending.targetLabel,
+          };
+        }
+      }
+      session.plan = { ...plan, steps };
+      broadcast();
     };
 
     const planRequestStartedAt = Date.now();
+    // Speculative prep: arm DOM-delta tracking BEFORE the model streams, so the
+    // first streamed step can start executing without waiting for this
+    // content-script round trip. Tracking only matters while a confirmation is
+    // pending (TARGET_CHANGED guard); during PLANNING/EXECUTING the DOM_DELTA
+    // handler is a no-op, so early arming is safe.
+    if (earlyEligible) {
+      void sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+    }
     try {
       planResult = await generatePlan(
         {
@@ -855,6 +887,12 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       planFinished = true;
       resolvePlanReady(null);
       if (token !== runToken) return;
+      // Tracking was pre-armed for eligible runs (and the early overlay may be
+      // showing a streamed step) — tear both down before entering ERROR.
+      if (earlyEligible) {
+        await stopTracking(tab.id);
+        if (token !== runToken) return;
+      }
       if (err instanceof PlanError) {
         fail(err.code, err.message);
       } else {
@@ -884,9 +922,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       // that already executed from the streamed partial plan.
       const previousSteps = session.steps;
       session.plan = planResult.plan;
-      session.steps = planResult.plan.steps.map(
-        (_, index) => previousSteps[index] ?? { index, status: "pending" as const, reasonCode: null },
-      );
+      session.steps = carryStepStatuses(planResult.plan.steps.length, previousSteps);
       session.trace = {
         rawPlanJson: planResult.rawJson,
         elementCount: domSnapshot.elements.length,

@@ -11,6 +11,7 @@ import {
   type DomElementSnapshot,
   type DomSnapshotPayload,
   type Language,
+  type StepRuntime,
 } from "./schema";
 import { isSensitiveField, matchesSensitiveKeyword } from "./safetyGate";
 
@@ -606,7 +607,7 @@ export function serializeDomForPrompt(snapshot: DomSnapshotPayload): string {
 
 /** Static few-shot example — kept in the cacheable prefix and schema-valid. */
 const EXAMPLE_PLAN_JSON =
-  '{"steps":[{"type":"type","targetId":1,"text":"running shoes","instructionAr":"اكتب running shoes في حقل البحث","instructionEn":"Type running shoes in the search field","riskLevel":"low"},{"type":"click","targetId":2,"text":null,"instructionAr":"انقر على زر البحث","instructionEn":"Click Search","riskLevel":"low"},{"type":"done","targetId":null,"text":null,"instructionAr":"تم البحث","instructionEn":"Search done","riskLevel":"low"}],"mode":"act","summary":"Search for running shoes"}';
+  '{"steps":[{"type":"type","targetId":1,"text":"running shoes","riskLevel":"low","instructionAr":"اكتب running shoes في حقل البحث","instructionEn":"Type running shoes in the search field"},{"type":"click","targetId":2,"text":null,"riskLevel":"low","instructionAr":"انقر على زر البحث","instructionEn":"Click Search"},{"type":"done","targetId":null,"text":null,"riskLevel":"low","instructionAr":"تم البحث","instructionEn":"Search done"}],"mode":"act","summary":"Search for running shoes"}';
 
 export const EXAMPLE_PLAN_PREFIX = "Example plan (format only; obey the active mode below): ";
 
@@ -617,7 +618,7 @@ export const EXAMPLE_PLAN_PREFIX = "Example plan (format only; obey the active m
  * static prefix and schema-valid.
  */
 const EXAMPLE_PLAN_JSON_2 =
-  '{"steps":[{"type":"type","targetId":4,"text":"layla@example.com","instructionAr":"اكتب layla@example.com في حقل البريد","instructionEn":"Type layla@example.com in the Email field","riskLevel":"low"},{"type":"click","targetId":5,"text":null,"instructionAr":"انقر على زر الاشتراك","instructionEn":"Click Subscribe","riskLevel":"low"},{"type":"done","targetId":null,"text":null,"instructionAr":"تم الاشتراك","instructionEn":"Subscribed","riskLevel":"low"}],"mode":"act","summary":"Subscribe an email to the newsletter"}';
+  '{"steps":[{"type":"type","targetId":4,"text":"layla@example.com","riskLevel":"low","instructionAr":"اكتب layla@example.com في حقل البريد","instructionEn":"Type layla@example.com in the Email field"},{"type":"click","targetId":5,"text":null,"riskLevel":"low","instructionAr":"انقر على زر الاشتراك","instructionEn":"Click Subscribe"},{"type":"done","targetId":null,"text":null,"riskLevel":"low","instructionAr":"تم الاشتراك","instructionEn":"Subscribed"}],"mode":"act","summary":"Subscribe an email to the newsletter"}';
 
 export const EXAMPLE_PLAN_PREFIX_2 =
   "Second example plan (bilingual type+click flow, format only; obey the active mode below): ";
@@ -631,7 +632,7 @@ export const EXAMPLE_PLAN_PREFIX_2 =
  * visible to the model while saving the duplicate.
  */
 export const OUTPUT_SHAPE_LINE =
-  'The strict response_format JSON Schema (additionalProperties: false; every property required) has this output shape, keys in this exact order (steps first, so actions start sooner): {"steps":[{"type","targetId","text","instructionAr","instructionEn","riskLevel"}],"mode","summary"} — "type" is one of the step types below, "riskLevel" is low|medium|high, "summary" is a short plan summary (max 200 chars).';
+  'The strict response_format JSON Schema (additionalProperties: false; every property required) has this output shape, keys in this exact order (steps first, so actions start sooner): {"steps":[{"type","targetId","text","riskLevel","instructionAr","instructionEn"}],"mode","summary"} — "type" is one of the step types below, "riskLevel" is low|medium|high, "summary" is a short plan summary (max 200 chars).';
 
 export function buildSystemPrompt(mode: AgentMode, language: Language): string {
   return [
@@ -642,6 +643,8 @@ export function buildSystemPrompt(mode: AgentMode, language: Language): string {
     "Hard rules:",
     "- Use ONLY targetId values that appear in the provided DOM snapshot. Use null when no element applies.",
     "- NEVER output JavaScript, HTML, CSS, selectors, URLs to inject, or element coordinates. Only structured steps.",
+    "- Output the JSON object with keys in this exact order: \"steps\" first, then \"mode\", then \"summary\" (actions start sooner when steps arrive first).",
+    "- Inside every step object, output keys in this exact order: \"type\", \"targetId\", \"text\", \"riskLevel\", then \"instructionAr\", \"instructionEn\" (the action fields first, the descriptions last).",
     `- Produce between 1 and ${MAX_STEPS} steps. Finish with a step of type "done".`,
     "- Step types: \"highlight\" (point at an element), \"scroll\" (bring into view), \"click\", \"type\" (enter \"text\"), \"ask_confirm\" (pause for the human), \"done\".",
     "- In \"guide\" mode you MUST NOT output \"click\" or \"type\" steps — only highlight/scroll/ask_confirm/done.",
@@ -2382,17 +2385,31 @@ export function parseSsePlanText(chunks: string[]): SsePlanParseResult {
 }
 
 /**
- * Extract every COMPLETE top-level step object from a partially streamed plan
- * JSON string (the "steps" array of AgentPlan). Balanced-brace scan that
- * respects JSON strings/escapes; incomplete trailing objects are ignored.
- * Used for streaming early-act: execute step 0 while later steps still decode.
+ * Placeholder instruction text used when a step is started from its
+ * Safety-Gate-relevant fields before the (display-only) instruction strings
+ * have finished streaming. Never persisted to the final plan/trace: the
+ * complete step replaces it as soon as its JSON object closes.
  */
-export function extractPartialPlanSteps(rawText: string): unknown[] {
+export const PARTIAL_STEP_INSTRUCTION = {
+  instructionAr: "(جارٍ استلام نص الخطوة…)",
+  instructionEn: "(Streaming the step instruction…)",
+} as const;
+
+interface StepObjectScan {
+  /** Parsed COMPLETE step objects, in order. */
+  complete: unknown[];
+  /** Index of the `{` of a trailing step object that is still streaming, or null. */
+  tailStart: number | null;
+}
+
+/** Balanced-brace scan of the plan's "steps" array: complete objects + the
+ *  start of an incomplete trailing object. Respects JSON strings/escapes. */
+function scanPlanStepObjects(rawText: string): StepObjectScan {
   const stepsKey = rawText.indexOf('"steps"');
-  if (stepsKey === -1) return [];
+  if (stepsKey === -1) return { complete: [], tailStart: null };
   const arrStart = rawText.indexOf('[', stepsKey);
-  if (arrStart === -1) return [];
-  const results: unknown[] = [];
+  if (arrStart === -1) return { complete: [], tailStart: null };
+  const complete: unknown[] = [];
   let i = arrStart + 1;
   while (i < rawText.length) {
     while (i < rawText.length && /[\s,]/.test(rawText[i] ?? '')) i++;
@@ -2413,11 +2430,214 @@ export function extractPartialPlanSteps(rawText: string): unknown[] {
       if (ch === '{') depth++;
       else if (ch === '}') { depth--; if (depth === 0) { j++; break; } }
     }
-    if (depth !== 0) break;
-    try { results.push(JSON.parse(rawText.slice(i, j))); } catch { break; }
+    if (depth !== 0) return { complete, tailStart: i };
+    try { complete.push(JSON.parse(rawText.slice(i, j))); } catch { return { complete, tailStart: null }; }
     i = j;
   }
-  return results;
+  return { complete, tailStart: null };
+}
+
+/**
+ * Extract every COMPLETE top-level step object from a partially streamed plan
+ * JSON string (the "steps" array of AgentPlan). Balanced-brace scan that
+ * respects JSON strings/escapes; incomplete trailing objects are ignored.
+ * Used for streaming early-act: execute step 0 while later steps still decode.
+ */
+export function extractPartialPlanSteps(rawText: string): unknown[] {
+  return scanPlanStepObjects(rawText).complete;
+}
+
+/** Index just past the closing quote of the JSON string starting at `start`
+ *  (which must be `"`), or -1 when the string is incomplete/unterminated. */
+function scanJsonStringEnd(text: string, start: number): number {
+  let escaped = false;
+  for (let i = start + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === "\\") { escaped = true; continue; }
+    if (ch === '"') return i + 1;
+  }
+  return -1;
+}
+
+/** Index just past the closing bracket of a balanced `{…}` / `[…]` JSON value
+ *  starting at `start`, or -1 when incomplete. Respects strings/escapes. */
+function scanBalancedJsonEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') { depth--; if (depth === 0) return i + 1; }
+  }
+  return -1;
+}
+
+/**
+ * Parse the COMPLETE `"key": value` pairs of a (possibly truncated) JSON object
+ * text starting at its opening `{`. Stops at the first incomplete pair; never
+ * throws. Used to read a step's already-streamed fields while its JSON object
+ * is still open.
+ */
+export function parseCompleteJsonFields(objectText: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (objectText[0] !== "{") return out;
+  const n = objectText.length;
+  let i = 1;
+  for (;;) {
+    while (i < n && /[\s,]/.test(objectText[i] ?? "")) i++;
+    if (i >= n || objectText[i] !== '"') return out;
+    const keyEnd = scanJsonStringEnd(objectText, i);
+    if (keyEnd === -1) return out;
+    let key: string;
+    try {
+      key = JSON.parse(objectText.slice(i, keyEnd)) as string;
+    } catch {
+      return out;
+    }
+    i = keyEnd;
+    while (i < n && /\s/.test(objectText[i] ?? "")) i++;
+    if (i >= n || objectText[i] !== ":") return out;
+    i++;
+    while (i < n && /\s/.test(objectText[i] ?? "")) i++;
+    if (i >= n) return out;
+    const ch = objectText[i];
+    let valueEnd = -1;
+    if (ch === '"') {
+      valueEnd = scanJsonStringEnd(objectText, i);
+    } else if (ch === "{" || ch === "[") {
+      valueEnd = scanBalancedJsonEnd(objectText, i);
+    } else {
+      const m = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(objectText.slice(i));
+      if (m) {
+        valueEnd = i + m[0].length;
+        // A literal at the very end of the buffer is not trusted yet: a number
+        // like `12` could still grow into `120` in the next chunk. Wait for a
+        // delimiter (`,` / `}` / whitespace) before accepting it.
+        if (valueEnd >= n) return out;
+      }
+    }
+    if (valueEnd === -1) return out;
+    try {
+      out[key] = JSON.parse(objectText.slice(i, valueEnd));
+    } catch {
+      return out;
+    }
+    i = valueEnd;
+  }
+}
+
+export interface EarlyStepCandidates {
+  /** Complete, schema-valid steps (prefix of the streamed steps array). */
+  steps: ActionStep[];
+  /**
+   * Synthesized trailing step when every Safety-Gate-relevant field (`type`,
+   * `targetId`, `text`, `riskLevel`) has already streamed but the display-only
+   * instruction strings are still in flight. Null otherwise.
+   */
+  tail: ActionStep | null;
+}
+
+/** Step types eligible for partial-tail synthesis. `done` ends the run and
+ *  `ask_confirm` is a question the user must read — neither benefits. */
+const TAIL_SYNTHESIS_TYPES = new Set(["highlight", "scroll", "click", "type"]);
+
+/**
+ * Streaming early-act candidate extraction. Complete step objects are parsed
+ * exactly as before. In addition, the trailing INCOMPLETE step object yields a
+ * synthesized ActionStep once all four Safety-Gate-relevant fields have
+ * streamed — `instructionAr`/`instructionEn` are display-only (the gate,
+ * executor, origin re-gate and target-presence guard never read them) and get
+ * a placeholder until the complete object arrives.
+ *
+ * Safety conservatism: synthesis is skipped for `high` riskLevel steps (the
+ * confirmation card shows instructions/target label to the user, so those wait
+ * for the complete object) and for `ask_confirm`/`done`. If any complete step
+ * is schema-invalid, no tail is synthesized (the plan is already broken).
+ */
+export function extractEarlyStepCandidates(rawText: string): EarlyStepCandidates {
+  const { complete, tailStart } = scanPlanStepObjects(rawText);
+  const steps: ActionStep[] = [];
+  for (const raw of complete) {
+    const parsed = ActionStepSchema.safeParse(raw);
+    if (!parsed.success) return { steps, tail: null };
+    steps.push(parsed.data);
+  }
+  let tail: ActionStep | null = null;
+  if (tailStart !== null) {
+    const fields = parseCompleteJsonFields(rawText.slice(tailStart));
+    const has = (key: string) => Object.prototype.hasOwnProperty.call(fields, key);
+    if (
+      has("type") &&
+      has("targetId") &&
+      has("text") &&
+      has("riskLevel") &&
+      typeof fields.type === "string" &&
+      TAIL_SYNTHESIS_TYPES.has(fields.type) &&
+      fields.riskLevel !== "high"
+    ) {
+      const parsed = ActionStepSchema.safeParse({
+        type: fields.type,
+        targetId: fields.targetId,
+        text: fields.text,
+        riskLevel: fields.riskLevel,
+        instructionAr: PARTIAL_STEP_INSTRUCTION.instructionAr,
+        instructionEn: PARTIAL_STEP_INSTRUCTION.instructionEn,
+      });
+      if (parsed.success) tail = parsed.data;
+    }
+  }
+  return { steps, tail };
+}
+
+/**
+ * Merge a newly emitted partial-step list into the current plan steps: append
+ * steps beyond the current length and refresh existing steps whose JSON
+ * changed in place (e.g. a placeholder-instruction step replaced by its
+ * complete object). Step statuses live separately (keyed by index) and are
+ * never touched here; the gate-relevant fields of a replaced step are
+ * identical by construction because the stream is append-only.
+ */
+export function mergePartialStepList(
+  existing: ActionStep[],
+  incoming: ActionStep[],
+): ActionStep[] {
+  if (incoming.length === 0) return existing;
+  let merged = existing;
+  if (incoming.length > existing.length) {
+    merged = [...existing, ...incoming.slice(existing.length)];
+  }
+  const shared = Math.min(incoming.length, existing.length);
+  for (let i = 0; i < shared; i++) {
+    const next = incoming[i] as ActionStep;
+    const current = existing[i] as ActionStep;
+    if (JSON.stringify(next) !== JSON.stringify(current)) {
+      if (merged === existing) merged = [...existing];
+      merged[i] = next;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Runtime step statuses to carry over when the final validated plan replaces
+ * the streamed partial plan: statuses already recorded for steps that ran
+ * early are preserved by index; steps beyond the early list start pending.
+ * If the final plan is SHORTER than the early list, the extra statuses are
+ * dropped — the final validated plan is authoritative for which steps exist.
+ */
+export function carryStepStatuses(stepCount: number, previous: StepRuntime[]): StepRuntime[] {
+  return Array.from({ length: stepCount }, (_, index) =>
+    previous[index] ?? { index, status: "pending" as const, reasonCode: null },
+  );
 }
 
 const TIMEOUT_MESSAGE = `Fireworks did not respond within ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s.`;
@@ -2615,11 +2835,26 @@ async function assertOkResponse(response: Response): Promise<void> {
 }
 
 /**
+ * Outcome of the streaming attempt:
+ *  - `plan`: a complete, schema-valid plan was decoded.
+ *  - `schema_invalid`: the stream finished cleanly (`[DONE]` or
+ *    `finish_reason: "stop"`) and its content parsed as JSON but failed the
+ *    plan schema — a genuine model schema error worth repairing directly.
+ *  - `fallback`: anything else (non-SSE body, HTTP 400, transport failure,
+ *    unclean/malformed stream) → the caller should retry non-streaming.
+ */
+type StreamingPlanOutcome =
+  | { kind: "plan"; result: PlanResult }
+  | { kind: "schema_invalid"; content: string; error: PlanError }
+  | { kind: "fallback" };
+
+/**
  * Streaming attempt. Returns the validated plan as soon as a complete JSON
- * plan is decoded (often before `[DONE]`), or `null` when the caller should
- * fall back to the non-streaming request (non-SSE body, malformed stream,
- * schema-invalid final content). Provider-level failures (auth, rate limit,
- * timeout, truncation, other HTTP errors) throw PlanError directly.
+ * plan is decoded (often before `[DONE]`), a `schema_invalid` outcome when the
+ * stream finished cleanly with JSON that fails the plan schema, or `fallback`
+ * when the caller should fall back to the non-streaming request. Provider-level
+ * failures (auth, rate limit, timeout, truncation, other HTTP errors) throw
+ * PlanError directly.
  */
 async function requestStreamingPlan(
   req: PlanRequest,
@@ -2632,7 +2867,7 @@ async function requestStreamingPlan(
     signal: AbortSignal;
     onPartialSteps?: (steps: ActionStep[]) => void;
   },
-): Promise<PlanResult | null> {
+): Promise<StreamingPlanOutcome> {
   const body = buildRequestBody(req, ctx.model, ctx.useVision, true);
   const response = await postToFireworks(
     ctx.endpoint,
@@ -2643,14 +2878,14 @@ async function requestStreamingPlan(
   );
   // A 400 on the streaming variant (e.g. proxy/provider rejecting `stream`)
   // falls back to the plain non-stream request.
-  if (response.status === 400) return null;
+  if (response.status === 400) return { kind: "fallback" };
   await assertOkResponse(response);
 
   const reader = response.body?.getReader();
-  if (!reader) return null;
+  if (!reader) return { kind: "fallback" };
   const decoder = new TextDecoder();
   const chunks: string[] = [];
-  let lastPartialCount = 0;
+  let lastPartialKey = "";
 
   const toResult = (
     plan: AgentPlan,
@@ -2679,18 +2914,17 @@ async function requestStreamingPlan(
         throw new PlanError("TRUNCATED", TRUNCATED_MESSAGE);
       }
       if (parsed.content.length > 0 && ctx.onPartialSteps) {
-        // Streaming early-act: emit newly completed, schema-valid steps.
-        const partialRaw = extractPartialPlanSteps(parsed.content);
-        if (partialRaw.length > lastPartialCount) {
-          const valid: ActionStep[] = [];
-          for (const raw of partialRaw) {
-            const stepParsed = ActionStepSchema.safeParse(raw);
-            if (!stepParsed.success) break;
-            valid.push(stepParsed.data);
-          }
-          if (valid.length > lastPartialCount) {
-            lastPartialCount = valid.length;
-            ctx.onPartialSteps(valid);
+        // Streaming early-act: emit complete, schema-valid steps as soon as
+        // each step object closes — plus a synthesized trailing step once its
+        // gate-relevant fields have streamed (instructions may still be in
+        // flight; the complete object replaces it on the next emission).
+        const { steps: valid, tail } = extractEarlyStepCandidates(parsed.content);
+        const candidates = tail ? [...valid, tail] : valid;
+        if (candidates.length > 0) {
+          const key = JSON.stringify(candidates);
+          if (key !== lastPartialKey) {
+            lastPartialKey = key;
+            ctx.onPartialSteps(candidates);
           }
         }
       }
@@ -2699,7 +2933,7 @@ async function requestStreamingPlan(
         if (plan) {
           // Complete valid plan received — stop decoding the rest of the stream.
           await reader.cancel().catch(() => undefined);
-          return toResult(plan, parsed.content, parsed);
+          return { kind: "plan", result: toResult(plan, parsed.content, parsed) };
         }
       }
       if (parsed.done) break;
@@ -2708,18 +2942,48 @@ async function requestStreamingPlan(
     if (err instanceof PlanError) throw err;
     if (ctx.signal.aborted) throw new PlanError("TIMEOUT", TIMEOUT_MESSAGE);
     // Mid-stream transport/decoding failure → fall back to non-streaming.
-    return null;
+    return { kind: "fallback" };
   }
 
   chunks.push(decoder.decode());
   const parsed = parseSsePlanText(chunks);
   if (parsed.finishReason === "length") throw new PlanError("TRUNCATED", TRUNCATED_MESSAGE);
   // Not SSE at all (e.g. a plain JSON body) or nothing usable decoded.
-  if (parsed.chunkCount === 0) return null;
-  if (parsed.content.trim().length === 0) return null;
+  if (parsed.chunkCount === 0) return { kind: "fallback" };
+  if (parsed.content.trim().length === 0) return { kind: "fallback" };
   const plan = tryValidatePlan(parsed.content, req.mode);
-  if (!plan) return null;
-  return toResult(plan, parsed.content, parsed);
+  if (plan) return { kind: "plan", result: toResult(plan, parsed.content, parsed) };
+  // The stream finished cleanly and its content is a complete JSON object that
+  // fails the plan schema: that is a genuine model schema error. A fresh
+  // non-stream request would almost certainly repeat it, so hand the streamed
+  // content straight to the one-shot repair instead of wasting a round trip.
+  // Unclean finishes (no [DONE]/stop) or unparseable/malformed JSON still fall
+  // back to the non-stream request as a stream-glitch safety net.
+  if (parsed.done || parsed.finishReason === "stop") {
+    let parsedJson: unknown;
+    let parses = true;
+    try {
+      parsedJson = JSON.parse(extractJsonObject(parsed.content));
+    } catch {
+      parses = false;
+    }
+    if (parses) {
+      const result = AgentPlanSchema.safeParse(parsedJson);
+      if (!result.success) {
+        const issue = result.error.issues[0];
+        const where = issue?.path?.join(".") ?? "plan";
+        return {
+          kind: "schema_invalid",
+          content: parsed.content,
+          error: new PlanError(
+            "SCHEMA_INVALID",
+            `The model plan failed schema validation at "${where}": ${issue?.message ?? "invalid"}`,
+          ),
+        };
+      }
+    }
+  }
+  return { kind: "fallback" };
 }
 
 async function requestJsonPlan(
@@ -2907,9 +3171,9 @@ export async function generatePlan(
 
   try {
     // Streaming is live-only (demo returns above); demoMode is false here.
+    let streamed: StreamingPlanOutcome = { kind: "fallback" };
     try {
-      const streamed = await requestStreamingPlan(req, ctx);
-      if (streamed) return streamed;
+      streamed = await requestStreamingPlan(req, ctx);
     } catch (err) {
       if (err instanceof PlanError) {
         const code = err.code;
@@ -2929,6 +3193,14 @@ export async function generatePlan(
         throw new PlanError("TIMEOUT", TIMEOUT_MESSAGE);
       }
       // Any other streaming/parse failure → fall back to non-streaming.
+    }
+    if (streamed.kind === "plan") return streamed.result;
+    if (streamed.kind === "schema_invalid") {
+      // The stream finished cleanly with JSON that fails the plan schema —
+      // repair directly from the streamed content (saves one model round trip).
+      // A failed repair rethrows its own SCHEMA_INVALID error here, outside the
+      // streaming-fallback catch above, so it is never retried non-streaming.
+      return await requestRepairPlan(req, ctx, streamed.content, streamed.error);
     }
     return await requestJsonPlan(req, ctx);
   } finally {
