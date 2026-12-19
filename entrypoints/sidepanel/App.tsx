@@ -206,6 +206,14 @@ export default function App() {
   const t = useMemo(() => getStrings(language), [language]);
   const dir = language === "ar" ? "rtl" : "ltr";
 
+  // Keep the document root's lang/dir in sync with the UI language so the
+  // page-level direction (scrollbars, selection, AT) matches the panel.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.lang = language;
+    root.dir = dir;
+  }, [language, dir]);
+
   useEffect(() => {
     voiceLangRef.current = voiceLangTag;
     // On-device availability is probed per language; re-probe after a change.
@@ -810,7 +818,11 @@ export default function App() {
   const canGrant = Boolean(snapshot?.targetOrigin);
 
   return (
-    <div dir={dir} className="min-h-screen bg-[#070b14] text-slate-100 selection:bg-cyan-400/30">
+    <div
+      lang={language}
+      dir={dir}
+      className="min-h-screen bg-[#070b14] text-slate-100 selection:bg-cyan-400/30"
+    >
       <div
         role="status"
         aria-live="polite"
@@ -834,7 +846,10 @@ export default function App() {
 
         {settings.demoMode ? (
           <div className="flex items-center gap-2 rounded-xl border border-fuchsia-400/35 bg-fuchsia-500/[0.08] px-3 py-2">
-            <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-fuchsia-400" />
+            <span
+              aria-hidden="true"
+              className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-fuchsia-400"
+            />
             <p className="text-[11px] font-medium leading-snug text-fuchsia-100/90">{t.demoBanner}</p>
           </div>
         ) : null}
@@ -861,7 +876,7 @@ export default function App() {
 
         {siteAccess === "needs_permission" && !visibleError && agentState !== "AWAITING_CONFIRM" ? (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/[0.06] px-3 py-2">
-            <Globe size={13} className="shrink-0 text-amber-300" />
+            <Globe size={13} aria-hidden="true" className="shrink-0 text-amber-300" />
             <p className="min-w-0 flex-1 text-[11px] leading-snug text-amber-100/85">
               {canGrant ? t.accessNeeds : t.grantHint}
             </p>
@@ -871,7 +886,7 @@ export default function App() {
                 onClick={() => void grantAccess()}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/50 bg-amber-400/15 px-2.5 py-1.5 text-[11px] font-bold text-amber-50 transition hover:bg-amber-400/25"
               >
-                <Globe size={12} />
+                <Globe size={12} aria-hidden="true" />
                 {t.grantAccess}
               </button>
             ) : null}
@@ -948,7 +963,7 @@ export default function App() {
           >
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <h2 className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
-                <Keyboard size={12} className="text-cyan-300" />
+                <Keyboard size={12} aria-hidden="true" className="text-cyan-300" />
                 {t.shortcutsTitle}
               </h2>
               <button
@@ -960,7 +975,7 @@ export default function App() {
                 aria-label={t.shortcutsClose}
                 className="rounded-md p-0.5 text-slate-400 transition hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
               >
-                <X size={12} />
+                <X size={12} aria-hidden="true" />
               </button>
             </div>
             <ul className="space-y-1 text-[11px] text-slate-300">
@@ -996,7 +1011,7 @@ export default function App() {
 
         <footer className="mt-auto flex items-center justify-center gap-2 pt-1 text-[10px] text-slate-500">
           <span className="inline-flex items-center gap-1.5">
-            <Lock size={10} />
+            <Lock size={10} aria-hidden="true" />
             {t.privacyNote}
           </span>
           <button
@@ -1007,7 +1022,7 @@ export default function App() {
             aria-controls="cd-shortcuts-panel"
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 transition hover:bg-white/10 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
           >
-            <Keyboard size={10} />
+            <Keyboard size={10} aria-hidden="true" />
             {t.shortcuts}
           </button>
         </footer>

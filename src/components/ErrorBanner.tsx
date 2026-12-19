@@ -25,11 +25,14 @@ export function ErrorBanner({ error, siteAccess, language, t, canGrant, onGrant,
       role="alert"
     >
       <div className="flex items-start gap-2.5">
-        <AlertTriangle size={16} className="mt-0.5 shrink-0 text-red-300" />
+        <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-red-300" />
         <div className="min-w-0 flex-1">
           <p className="text-[12px] font-bold text-red-100">
             {t.errorTitle}
-            <span className="ms-2 rounded-full border border-red-400/50 bg-red-500/15 px-1.5 py-px font-mono text-[9px] font-semibold text-red-200">
+            <span
+              dir="ltr"
+              className="ms-2 inline-block rounded-full border border-red-400/50 bg-red-500/15 px-1.5 py-px font-mono text-[9px] font-semibold text-red-200"
+            >
               {error.code}
             </span>
           </p>
@@ -52,7 +55,7 @@ export function ErrorBanner({ error, siteAccess, language, t, canGrant, onGrant,
           aria-label={t.dismiss}
           className="rounded-md p-1 text-red-200/70 transition hover:bg-red-500/20 hover:text-red-100"
         >
-          <X size={13} />
+          <X size={13} aria-hidden="true" />
         </button>
       </div>
       {needsGrant && siteAccess !== "restricted" ? (
@@ -62,7 +65,7 @@ export function ErrorBanner({ error, siteAccess, language, t, canGrant, onGrant,
             onClick={onGrant}
             className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-300/50 bg-cyan-400/15 px-3 py-2 text-[12px] font-bold text-cyan-100 transition hover:bg-cyan-400/25"
           >
-            <Globe size={14} />
+            <Globe size={14} aria-hidden="true" />
             {t.grantAccess}
           </button>
         ) : (
@@ -93,10 +96,10 @@ export function NoticeBanner({ notice, language, t, onDismiss }: NoticeBannerPro
       className="cd-fade-up flex items-start gap-2.5 rounded-xl border border-sky-400/40 bg-sky-500/10 px-3 py-2.5"
       role="status"
     >
-      <Info size={15} className="mt-0.5 shrink-0 text-sky-300" />
+      <Info size={15} aria-hidden="true" className="mt-0.5 shrink-0 text-sky-300" />
       <div className="min-w-0 flex-1">
         <p className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
-          {t.notice} · {notice.code}
+          {t.notice} · <span dir="ltr">{notice.code}</span>
         </p>
         <p
           className="mt-0.5 text-[12px] leading-snug text-sky-50"
@@ -111,7 +114,7 @@ export function NoticeBanner({ notice, language, t, onDismiss }: NoticeBannerPro
         aria-label={t.dismiss}
         className="rounded-md p-1 text-sky-200/70 transition hover:bg-sky-500/20 hover:text-sky-100"
       >
-        <X size={13} />
+        <X size={13} aria-hidden="true" />
       </button>
     </section>
   );
@@ -137,7 +140,11 @@ export function SiteAccessPill({ siteAccess, t }: SiteAccessPillProps) {
     <span
       className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${styles[siteAccess]}`}
     >
-      {siteAccess === "granted" ? <ShieldCheck size={11} /> : <Globe size={11} />}
+      {siteAccess === "granted" ? (
+        <ShieldCheck size={11} aria-hidden="true" />
+      ) : (
+        <Globe size={11} aria-hidden="true" />
+      )}
       {labels[siteAccess]}
     </span>
   );

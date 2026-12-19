@@ -1,6 +1,6 @@
 import { Check, ChevronDown, ChevronRight, Copy, Download, Terminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { Strings } from "@lib/i18n";
+import type { Strings, UiKey } from "@lib/i18n";
 import type { Trace } from "@lib/schema";
 
 interface JsonTraceProps {
@@ -81,11 +81,11 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
   if (!trace) return null;
   const latencyLabel = trace.latencyMs === null ? "—" : `${trace.latencyMs} ms`;
   // Plan phase = the existing latencyMs; the other phases come from the trace.
-  const phaseEntries: ReadonlyArray<{ key: string; value: number | null }> = [
-    { key: "perceive", value: trace.perceiveMs },
-    { key: "plan", value: trace.latencyMs },
-    { key: "execute", value: trace.executeMs },
-    { key: "verify", value: trace.verifyMs },
+  const phaseEntries: ReadonlyArray<{ key: UiKey; value: number | null }> = [
+    { key: "tracePhasePerceive", value: trace.perceiveMs },
+    { key: "tracePhasePlan", value: trace.latencyMs },
+    { key: "tracePhaseExecute", value: trace.executeMs },
+    { key: "tracePhaseVerify", value: trace.verifyMs },
   ];
   const hasPhaseTiming = phaseEntries.some((entry) => entry.value !== null);
 
@@ -134,32 +134,35 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
         className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
       >
         {open ? (
-          <ChevronDown size={14} className="shrink-0 text-slate-400" />
+          <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-slate-400" />
         ) : (
-          <ChevronRight size={14} className="shrink-0 text-slate-400" />
+          <ChevronRight
+            size={14}
+            aria-hidden="true"
+            className="shrink-0 text-slate-400 rtl:rotate-180"
+          />
         )}
-        <Terminal size={13} className="shrink-0 text-cyan-300" />
+        <Terminal size={13} aria-hidden="true" className="shrink-0 text-cyan-300" />
         <span className="min-w-0 truncate text-[12px] font-semibold text-slate-200">{t.traceTitle}</span>
         {trace.demo ? (
           <span className="shrink-0 rounded-full border border-fuchsia-400/50 bg-fuchsia-500/15 px-1.5 py-px text-[9px] font-bold tracking-wider text-fuchsia-200">
-            DEMO MOCK
+            {t.traceDemoBadge}
           </span>
         ) : null}
         {trace.cacheHit ? (
           <span
             className="shrink-0 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-1.5 py-px text-[9px] font-bold tracking-wider text-emerald-200"
-            title="Plan served from the in-memory / session plan cache (no model call)"
+            title={t.traceCacheHint}
           >
-            cache hit
+            {t.traceCacheHit}
           </span>
         ) : null}
         {trace.repaired ? (
           <span
-            dir="ltr"
             className="shrink-0 rounded-full border border-amber-400/50 bg-amber-500/15 px-1.5 py-px text-[9px] font-bold tracking-wider text-amber-200"
-            title="First model reply was schema-invalid; repaired by a one-shot retry"
+            title={t.traceRepairedHint}
           >
-            repaired
+            {t.traceRepaired}
           </span>
         ) : null}
         <span
@@ -180,10 +183,7 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
       {open ? (
         <div id="cd-trace-panel" className="space-y-2.5 border-t border-white/10 px-3 py-2.5">
           {hasPhaseTiming ? (
-            <div
-              dir="ltr"
-              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1.5 font-mono text-[10px] leading-none"
-            >
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1.5 text-[10px] leading-none">
               {phaseEntries.map((entry, index) => (
                 <span key={entry.key} className="inline-flex items-center gap-1 whitespace-nowrap">
                   {index > 0 ? (
@@ -191,8 +191,8 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
                       ·
                     </span>
                   ) : null}
-                  <span className="text-slate-500">{entry.key}</span>
-                  <span className="text-slate-200">
+                  <span className="text-slate-500">{t[entry.key]}</span>
+                  <span className="font-mono text-slate-200" dir="ltr">
                     {entry.value === null ? "—" : `${entry.value} ms`}
                   </span>
                 </span>
@@ -202,11 +202,13 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
           <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
             <div className="flex justify-between gap-2">
               <dt className="text-slate-500">{t.traceElements}</dt>
-              <dd className="font-mono text-slate-200">{trace.elementCount}</dd>
+              <dd className="font-mono text-slate-200" dir="ltr">
+                {trace.elementCount}
+              </dd>
             </div>
             <div className="flex justify-between gap-2">
               <dt className="text-slate-500">{t.traceLatency}</dt>
-              <dd className="font-mono text-slate-200">
+              <dd className="font-mono text-slate-200" dir="ltr">
                 {trace.latencyMs === null ? "—" : `${trace.latencyMs} ms`}
               </dd>
             </div>
@@ -234,18 +236,21 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
                 <button
                   type="button"
                   onClick={() => void onCopy()}
-                  aria-live="polite"
                   className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-slate-200 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
                 >
-                  {copyState === "copied" ? <Check size={11} className="text-emerald-300" /> : <Copy size={11} />}
-                  {copyLabel}
+                  {copyState === "copied" ? (
+                    <Check size={11} aria-hidden="true" className="text-emerald-300" />
+                  ) : (
+                    <Copy size={11} aria-hidden="true" />
+                  )}
+                  <span aria-live="polite">{copyLabel}</span>
                 </button>
                 <button
                   type="button"
                   onClick={onDownload}
                   className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-slate-200 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
                 >
-                  <Download size={11} />
+                  <Download size={11} aria-hidden="true" />
                   {t.traceDownload}
                 </button>
               </div>

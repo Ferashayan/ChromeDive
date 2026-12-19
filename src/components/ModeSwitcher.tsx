@@ -26,7 +26,11 @@ export function ModeSwitcher({ mode, onChange, disabled, t }: ModeSwitcherProps)
               : "border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.06]"
           }`}
         >
-          <Hand size={16} className={mode === "guide" ? "mt-0.5 text-cyan-300" : "mt-0.5 text-slate-400"} />
+          <Hand
+            size={16}
+            aria-hidden="true"
+            className={mode === "guide" ? "mt-0.5 text-cyan-300" : "mt-0.5 text-slate-400"}
+          />
           <span className="min-w-0">
             <span className="block text-[13px] font-semibold leading-tight">{t.modeGuide}</span>
             <span className="mt-0.5 block text-[10px] leading-snug text-slate-400">{t.modeGuideSub}</span>
@@ -45,6 +49,7 @@ export function ModeSwitcher({ mode, onChange, disabled, t }: ModeSwitcherProps)
         >
           <MousePointerClick
             size={16}
+            aria-hidden="true"
             className={mode === "act" ? "mt-0.5 text-emerald-300" : "mt-0.5 text-slate-400"}
           />
           <span className="min-w-0">

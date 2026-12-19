@@ -91,11 +91,11 @@ const BUSY_STATES: ReadonlySet<AgentState> = new Set([
 ]);
 
 function StatusIcon({ status }: { status: StepStatus }) {
-  if (status === "done") return <Check size={12} />;
-  if (status === "skipped") return <SkipForward size={12} />;
-  if (status === "blocked" || status === "error") return <X size={12} />;
-  if (status === "awaiting_confirm") return <ShieldAlert size={12} />;
-  return <CircleDot size={12} />;
+  if (status === "done") return <Check size={12} aria-hidden="true" />;
+  if (status === "skipped") return <SkipForward size={12} aria-hidden="true" />;
+  if (status === "blocked" || status === "error") return <X size={12} aria-hidden="true" />;
+  if (status === "awaiting_confirm") return <ShieldAlert size={12} aria-hidden="true" />;
+  return <CircleDot size={12} aria-hidden="true" />;
 }
 
 export function StepsTimeline({
@@ -110,7 +110,7 @@ export function StepsTimeline({
   if (!plan) {
     return (
       <section className="rounded-xl border border-dashed border-white/10 bg-white/[0.02] px-4 py-5 text-center">
-        <Sparkles size={18} className="mx-auto mb-1.5 text-slate-500" />
+        <Sparkles size={18} aria-hidden="true" className="mx-auto mb-1.5 text-slate-500" />
         <p className="text-[12px] text-slate-400">{t.noPlan}</p>
       </section>
     );
@@ -128,7 +128,7 @@ export function StepsTimeline({
         <h2 id="cd-steps-title" className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
           {t.stepsTitle}
         </h2>
-        <span className="text-[10px] text-slate-500">
+        <span className="font-mono text-[10px] text-slate-500" dir="ltr">
           {steps.filter((s) => s.status === "done").length}/{plan.steps.length}
         </span>
       </div>
@@ -167,6 +167,7 @@ export function StepsTimeline({
                 }`}
               >
                 <span
+                  dir="ltr"
                   className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border text-[11px] font-bold ${
                     active
                       ? "border-cyan-400/60 bg-cyan-500/20 text-cyan-100"
@@ -178,7 +179,7 @@ export function StepsTimeline({
                 <span className="min-w-0 flex-1">
                   <span className="flex flex-wrap items-center gap-1.5">
                     <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                      <Icon size={11} />
+                      <Icon size={11} aria-hidden="true" />
                       {t[TYPE_LABEL[step.type]]}
                     </span>
                     <span
@@ -206,7 +207,10 @@ export function StepsTimeline({
                     {secondary}
                   </span>
                   {step.type === "type" && step.text ? (
-                    <span className="mt-1 inline-block max-w-full truncate rounded-md border border-white/10 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200">
+                    <span
+                      className="mt-1 inline-block max-w-full truncate rounded-md border border-white/10 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200"
+                      dir="auto"
+                    >
                       “{step.text}”
                     </span>
                   ) : null}

@@ -115,11 +115,15 @@ export function RunHistory({ entries, language, t, busy, onPick, onClear }: RunH
           className="flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-start"
         >
           {open ? (
-            <ChevronDown size={14} className="shrink-0 text-slate-400" />
+            <ChevronDown size={14} aria-hidden="true" className="shrink-0 text-slate-400" />
           ) : (
-            <ChevronRight size={14} className="shrink-0 text-slate-400" />
+            <ChevronRight
+              size={14}
+              aria-hidden="true"
+              className="shrink-0 text-slate-400 rtl:rotate-180"
+            />
           )}
-          <HistoryIcon size={13} className="shrink-0 text-sky-300" />
+          <HistoryIcon size={13} aria-hidden="true" className="shrink-0 text-sky-300" />
           <span className="min-w-0 truncate text-[12px] font-semibold text-slate-200">
             {t.historyTitle}
           </span>
@@ -135,9 +139,9 @@ export function RunHistory({ entries, language, t, busy, onPick, onClear }: RunH
             type="button"
             onClick={onClear}
             title={t.historyClear}
-            className="me-2 inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:bg-white/10 hover:text-white"
+            className="me-2 inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-slate-300 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
           >
-            <Trash2 size={11} />
+            <Trash2 size={11} aria-hidden="true" />
             {t.historyClear}
           </button>
         ) : null}
@@ -167,7 +171,7 @@ export function RunHistory({ entries, language, t, busy, onPick, onClear }: RunH
                       className="w-full rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-2 text-start transition hover:border-white/20 hover:bg-white/[0.06] disabled:cursor-default disabled:opacity-70 disabled:hover:border-white/10 disabled:hover:bg-white/[0.03]"
                     >
                       <span className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-mono text-[10px] text-slate-500" dir="ltr">
+                        <span className="font-mono text-[10px] text-slate-500" dir="auto">
                           {formatTime(entry.timestamp, language)}
                         </span>
                         <span
@@ -224,12 +228,16 @@ export function RunHistory({ entries, language, t, busy, onPick, onClear }: RunH
                             title={safetyOpen ? t.historySafetyHide : t.historySafetyShow}
                             className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[10px] font-medium text-slate-400 transition hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
                           >
-                            <ShieldCheck size={11} className="shrink-0 text-sky-300" />
+                            <ShieldCheck size={11} aria-hidden="true" className="shrink-0 text-sky-300" />
                             <span dir="auto">{summary}</span>
                             {safetyOpen ? (
-                              <ChevronDown size={11} className="shrink-0" />
+                              <ChevronDown size={11} aria-hidden="true" className="shrink-0" />
                             ) : (
-                              <ChevronRight size={11} className="shrink-0" />
+                              <ChevronRight
+                                size={11}
+                                aria-hidden="true"
+                                className="shrink-0 rtl:rotate-180"
+                              />
                             )}
                           </button>
                           {safetyOpen ? (
@@ -271,7 +279,7 @@ export function RunHistory({ entries, language, t, busy, onPick, onClear }: RunH
                                   ) : null}
                                   <span
                                     className="mt-0.5 block break-all font-mono text-[9px] text-sky-200/80"
-                                    dir="ltr"
+                                    dir={event.origin ? "ltr" : "auto"}
                                   >
                                     {event.origin || t.historySafetyOriginUnknown}
                                   </span>
@@ -282,7 +290,7 @@ export function RunHistory({ entries, language, t, busy, onPick, onClear }: RunH
                         </>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-1 py-0.5 text-[10px] text-slate-500">
-                          <ShieldCheck size={11} className="shrink-0 text-slate-600" />
+                          <ShieldCheck size={11} aria-hidden="true" className="shrink-0 text-slate-600" />
                           {t.historySafetyNone}
                         </span>
                       )}

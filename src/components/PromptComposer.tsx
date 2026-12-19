@@ -162,11 +162,11 @@ export function PromptComposer({
                 : "border-white/10 bg-white/5 text-slate-300 hover:bg-white/10"
             }`}
           >
-            {listening ? <MicOff size={14} /> : <Mic size={14} />}
+            {listening ? <MicOff size={14} aria-hidden="true" /> : <Mic size={14} aria-hidden="true" />}
             {listening ? t.listening : t.voice}
           </button>
           <span className="ms-auto text-[10px] text-slate-500" dir="ltr" aria-hidden="true">
-            Ctrl/⌘ + Enter
+            {t.shortcutPlanKey}
           </span>
           {canCancel ? (
             <button
@@ -174,7 +174,7 @@ export function PromptComposer({
               onClick={onCancel}
               className="inline-flex items-center gap-1.5 rounded-lg border border-red-400/40 bg-red-500/10 px-3 py-1.5 text-[12px] font-semibold text-red-200 transition hover:bg-red-500/20"
             >
-              <Square size={12} />
+              <Square size={12} aria-hidden="true" />
               {t.stop}
             </button>
           ) : null}
@@ -196,7 +196,11 @@ export function PromptComposer({
             disabled={busy || prompt.trim().length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-400 to-sky-500 px-3 py-1.5 text-[12px] font-bold text-slate-950 shadow-md shadow-cyan-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
           >
-            {busy ? <Loader2 size={14} className="cd-spin" /> : <Send size={14} />}
+            {busy ? (
+              <Loader2 size={14} aria-hidden="true" className="cd-spin" />
+            ) : (
+              <Send size={14} aria-hidden="true" />
+            )}
             {busy ? t.working : t.planIt}
           </button>
         </div>
@@ -214,6 +218,7 @@ export function PromptComposer({
             {interimText ? (
               <span
                 className="italic text-slate-400"
+                dir="auto"
                 title={t.micListeningHint}
               >
                 {interimText}
@@ -257,7 +262,7 @@ export function PromptComposer({
             onClick={onOpenMicPage}
             className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/50 bg-amber-400/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-50 transition hover:bg-amber-400/25"
           >
-            <ExternalLink size={12} />
+            <ExternalLink size={12} aria-hidden="true" />
             {t.openMicPage}
           </button>
         </div>

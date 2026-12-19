@@ -52,14 +52,14 @@ export function Header({ state, t, demoMode, onOpenSettings }: HeaderProps) {
   return (
     <header className="flex items-center gap-2.5">
       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 via-sky-500 to-indigo-600 shadow-lg shadow-cyan-500/25">
-        <Waves size={19} strokeWidth={2.4} className="text-slate-950" />
+        <Waves size={19} strokeWidth={2.4} aria-hidden="true" className="text-slate-950" />
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
           <h1 className="text-[15px] font-bold tracking-tight text-slate-50">ChromeDive</h1>
           {demoMode ? (
             <span className="rounded-full border border-fuchsia-400/50 bg-fuchsia-500/15 px-1.5 py-0.5 text-[9px] font-bold tracking-wider text-fuchsia-200">
-              DEMO MOCK
+              {t.demoBadge}
             </span>
           ) : null}
         </div>
@@ -69,6 +69,7 @@ export function Header({ state, t, demoMode, onOpenSettings }: HeaderProps) {
         className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-semibold tracking-wide ${style.pill}`}
       >
         <span
+          aria-hidden="true"
           className={`h-1.5 w-1.5 rounded-full ${style.dot} ${style.pulse ? "animate-pulse" : ""}`}
         />
         {t[STATE_LABEL_KEY[state]]}
@@ -78,9 +79,9 @@ export function Header({ state, t, demoMode, onOpenSettings }: HeaderProps) {
         onClick={onOpenSettings}
         aria-label={t.settings}
         title={t.settings}
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 transition hover:bg-white/10 hover:text-white"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
       >
-        <Settings size={16} />
+        <Settings size={16} aria-hidden="true" />
       </button>
     </header>
   );

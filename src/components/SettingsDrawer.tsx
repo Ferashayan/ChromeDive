@@ -259,6 +259,12 @@ export function SettingsDrawer({
   };
 
   const cacheLabel = cacheEntries === null ? t.diagUnavailable : String(cacheEntries);
+  const siteAccessLabel =
+    siteAccess === "granted"
+      ? t.diagSiteGranted
+      : siteAccess === "restricted"
+        ? t.diagSiteRestricted
+        : t.diagSiteNeedsPermission;
   // Non-empty override that `resolveFireworksEndpoint` would ignore (falls back
   // to the real Fireworks endpoint): surface a small inline hint.
   const apiBaseUrlInvalid =
@@ -267,9 +273,10 @@ export function SettingsDrawer({
   const languageButton = (lang: Language, label: string) => (
     <button
       type="button"
+      lang={lang}
       onClick={() => onChange({ language: lang })}
       aria-pressed={settings.language === lang}
-      className={`flex-1 rounded-lg border px-3 py-1.5 text-[12px] font-bold transition ${
+      className={`flex-1 rounded-lg border px-3 py-1.5 text-[12px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 ${
         settings.language === lang
           ? "border-cyan-400/70 bg-cyan-500/15 text-cyan-100"
           : "border-white/10 bg-white/5 text-slate-300 hover:bg-white/10"
@@ -292,7 +299,7 @@ export function SettingsDrawer({
         className="cd-fade-up relative ms-auto flex h-full w-[330px] max-w-[92%] flex-col border-s border-white/10 bg-[#0b1220] shadow-2xl"
       >
         <div className="flex items-center gap-2 border-b border-white/10 px-4 py-3">
-          <KeyRound size={15} className="text-cyan-300" />
+          <KeyRound size={15} aria-hidden="true" className="text-cyan-300" />
           <h2 id="cd-settings-title" className="flex-1 text-[13px] font-bold text-slate-100">
             {t.settings}
           </h2>
@@ -301,9 +308,9 @@ export function SettingsDrawer({
             ref={closeButtonRef}
             onClick={onClose}
             aria-label={t.close}
-            className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-300 transition hover:bg-white/10"
+            className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-300 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
           >
-            <X size={14} />
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
 
@@ -330,13 +337,13 @@ export function SettingsDrawer({
                 onClick={() => setShowKey((value) => !value)}
                 aria-label={showKey ? t.hideKey : t.showKey}
                 title={showKey ? t.hideKey : t.showKey}
-                className="rounded-md p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-slate-100"
+                className="rounded-md p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
               >
-                {showKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                {showKey ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
               </button>
             </div>
             <p className="flex items-start gap-1.5 text-[10px] leading-snug text-slate-500">
-              <Lock size={11} className="mt-0.5 shrink-0" />
+              <Lock size={11} aria-hidden="true" className="mt-0.5 shrink-0" />
               {t.apiKeyNote}
             </p>
           </div>
@@ -359,7 +366,7 @@ export function SettingsDrawer({
               className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-2.5 py-2 font-mono text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/50 focus:outline-none focus:ring-1 focus:ring-cyan-400/25"
             />
             <p className="flex items-start gap-1.5 text-[10px] leading-snug text-slate-500">
-              <Globe size={11} className="mt-0.5 shrink-0" />
+              <Globe size={11} aria-hidden="true" className="mt-0.5 shrink-0" />
               {t.apiBaseUrlNote}
             </p>
             {apiBaseUrlInvalid ? (
@@ -446,10 +453,10 @@ export function SettingsDrawer({
               className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-2.5 py-2 text-[12px] text-slate-100 focus:border-cyan-400/50 focus:outline-none focus:ring-1 focus:ring-cyan-400/25"
             >
               <option value="auto">{t.voiceLanguageAuto}</option>
-              <option value="en-US" dir="ltr">
+              <option value="en-US" lang="en" dir="ltr">
                 English (US)
               </option>
-              <option value="ar-SA" dir="ltr">
+              <option value="ar-SA" lang="ar" dir="ltr">
                 العربية (SA)
               </option>
             </select>
@@ -469,9 +476,9 @@ export function SettingsDrawer({
                 <button
                   type="button"
                   onClick={onGrant}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-300/50 bg-cyan-400/15 px-3 py-2 text-[12px] font-bold text-cyan-100 transition hover:bg-cyan-400/25"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-300/50 bg-cyan-400/15 px-3 py-2 text-[12px] font-bold text-cyan-100 transition hover:bg-cyan-400/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
                 >
-                  <Globe size={14} />
+                  <Globe size={14} aria-hidden="true" />
                   {t.grantAccess}
                 </button>
               ) : (
@@ -512,12 +519,15 @@ export function SettingsDrawer({
                   <dt className="text-slate-500">{t.diagDemoMode}</dt>
                   <dd className="text-end text-slate-200">{settings.demoMode ? t.diagOn : t.diagOff}</dd>
                   <dt className="text-slate-500">{t.diagCacheEntries}</dt>
-                  <dd className="text-end font-mono text-slate-200" dir="ltr">
+                  <dd
+                    className="text-end font-mono text-slate-200"
+                    dir={cacheEntries === null ? "auto" : "ltr"}
+                  >
                     {cacheLabel}
                   </dd>
                   <dt className="text-slate-500">{t.siteAccess}</dt>
-                  <dd className="truncate text-end font-mono text-slate-200" dir="ltr">
-                    {siteAccess}
+                  <dd className="truncate text-end text-slate-200" dir="auto">
+                    {siteAccessLabel}
                   </dd>
                 </dl>
                 <button

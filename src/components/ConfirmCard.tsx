@@ -42,7 +42,7 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
     >
       <div className="flex items-start gap-2.5">
         <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-400/60 bg-amber-500/20 text-amber-200">
-          <ShieldAlert size={17} />
+          <ShieldAlert size={17} aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <h2 id="cd-confirm-title" className="text-[13px] font-bold text-amber-100">
@@ -50,7 +50,10 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
           </h2>
           <p className="mt-0.5 text-[11px] leading-snug text-amber-200/80">{t.confirmSubtitle}</p>
         </div>
-        <span className="rounded-full border border-red-400/60 bg-red-500/15 px-2 py-0.5 text-[10px] font-bold tracking-wide text-red-200">
+        <span
+          dir="ltr"
+          className="rounded-full border border-red-400/60 bg-red-500/15 px-2 py-0.5 font-mono text-[10px] font-bold tracking-wide text-red-200"
+        >
           {decision.reasonCode}
         </span>
       </div>
@@ -143,7 +146,7 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
           aria-describedby="cd-confirm-target"
           className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-2 py-2 text-[12px] font-bold text-emerald-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400"
         >
-          <Check size={14} strokeWidth={3} />
+          <Check size={14} strokeWidth={3} aria-hidden="true" />
           {t.approve}
         </button>
         <button
@@ -151,7 +154,7 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
           onClick={onSkip}
           className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2 py-2 text-[12px] font-semibold text-slate-200 transition hover:bg-white/10"
         >
-          <SkipForward size={14} />
+          <SkipForward size={14} aria-hidden="true" />
           {t.skip}
         </button>
         <button
@@ -159,7 +162,7 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
           onClick={onCancel}
           className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-red-400/40 bg-red-500/10 px-2 py-2 text-[12px] font-semibold text-red-200 transition hover:bg-red-500/20"
         >
-          <X size={14} />
+          <X size={14} aria-hidden="true" />
           {t.cancelPlan}
         </button>
       </div>
