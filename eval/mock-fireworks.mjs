@@ -115,13 +115,17 @@ export function parseElements(domText) {
     const id = Number(fields[0]);
     if (!Number.isInteger(id) || id <= 0) continue;
     const flags = fields[6] ?? "";
+    // Elision markers from serializeDomForPrompt: a bare `=` in the tag slot
+    // repeats the role, and in the text slot repeats the label.
+    const tagField = fields[2] ?? "";
+    const textField = fields[5] ?? "";
     const el = {
       id,
       role: fields[1] ?? "other",
-      tag: decodeToken(fields[2] ?? ""),
+      tag: tagField === "=" ? (fields[1] ?? "other") : decodeToken(tagField),
       type: fields[3] === "-" ? undefined : decodeToken(fields[3] ?? ""),
       label: decodeToken(fields[4] ?? ""),
-      text: decodeToken(fields[5] ?? ""),
+      text: textField === "=" ? decodeToken(fields[4] ?? "") : decodeToken(textField),
       valueMasked: flags.includes("M"),
       disabled: flags.includes("D"),
       inViewport: flags.includes("V"),
@@ -876,14 +880,17 @@ function matchEventDeleteHint(hint, clickables) {
   return best;
 }
 
-function bestSensitiveElement(promptToks, elements) {
+function bestSensitiveElement(promptToks, elements, rowHint = null) {
   let best = null;
   let bestScore = -1;
   for (const el of elements) {
     if (!isSensitiveElement(el)) continue;
     const lab = new Set(labelTokens(el));
     const ctx = new Set(contextTokens(el));
-    const score = countOverlap(promptToks, lab) + countOverlap(promptToks, ctx) * 3;
+    // A row named in the goal ("… (row 4)") beats incidental context overlap
+    // (e.g. another row's subject text that happens to contain "archive").
+    const rowBonus = rowHint !== null && rowNumberOf(el) === rowHint ? 8 : 0;
+    const score = countOverlap(promptToks, lab) + countOverlap(promptToks, ctx) * 3 + rowBonus;
     if (score > bestScore) {
       bestScore = score;
       best = el;
@@ -1038,7 +1045,11 @@ export function buildMockPlan(prompt, elements, mode) {
   const clickables = elements.filter(isClickable);
   const enabledClickables = clickables.filter((el) => !el.disabled);
   const fillables = elements.filter(isFillable);
-  const sensitiveEl = bestSensitiveElement(promptToks, elements);
+  const sensitiveEl = bestSensitiveElement(
+    promptToks,
+    elements,
+    nearestRowMention(prompt, prompt.length),
+  );
 
   if (mode === "guide") {
     const sortedFillables = [...fillables].sort(

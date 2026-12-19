@@ -3,7 +3,6 @@ import type {
   DomSnapshotPayload,
   ElementMeta,
   ElementRole,
-  Rect,
 } from "./schema";
 import { isHiddenInput, isSensitiveField } from "./safetyGate";
 
@@ -489,18 +488,37 @@ function isHiddenByAncestors(el: Element, cache?: AncestorDescriptorCache): bool
   return shouldSkipHiddenAncestor(descriptors);
 }
 
-export function isElementVisible(el: HTMLElement, ancestorCache?: AncestorDescriptorCache): boolean {
-  if (!el.isConnected) return false;
-  if (isInsideOverlay(el)) return false;
-  if (el.hidden) return false;
+/** Minimal geometry read from `getBoundingClientRect()` (pure scoring input). */
+export interface RectLike {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Visibility check that also returns the element's measured rect, so callers
+ * (scoring, snapshot geometry) can reuse one layout read per element instead
+ * of calling `getBoundingClientRect()` again for every sort comparison.
+ */
+function visibilityRect(el: HTMLElement, ancestorCache?: AncestorDescriptorCache): RectLike | null {
+  if (!el.isConnected) return null;
+  if (isInsideOverlay(el)) return null;
+  if (el.hidden) return null;
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
+  if (rect.width <= 0 || rect.height <= 0) return null;
   const style = window.getComputedStyle(el);
-  if (style.display === "none") return false;
-  if (style.visibility === "hidden" || style.visibility === "collapse") return false;
-  if (Number.parseFloat(style.opacity) === 0) return false;
-  if (isHiddenByAncestors(el, ancestorCache)) return false;
-  return true;
+  if (style.display === "none") return null;
+  if (style.visibility === "hidden" || style.visibility === "collapse") return null;
+  if (Number.parseFloat(style.opacity) === 0) return null;
+  if (isHiddenByAncestors(el, ancestorCache)) return null;
+  return rect;
+}
+
+export function isElementVisible(el: HTMLElement, ancestorCache?: AncestorDescriptorCache): boolean {
+  return visibilityRect(el, ancestorCache) !== null;
 }
 
 /**
@@ -554,13 +572,38 @@ export function detectRole(el: HTMLElement): ElementRole {
   return "other";
 }
 
-function toRect(el: HTMLElement): Rect {
-  const r = el.getBoundingClientRect();
+/**
+ * Per-extraction caches shared across all elements of one snapshot build.
+ * The DOM is not mutated during a build, so computed strings can be reused
+ * safely; a fresh context is created for every `buildSnapshots()` call.
+ */
+interface ContainerInfo {
+  headingTexts: string[];
+  containerAria: string;
+  ariaLabelNodes: Array<{ node: Element; label: string }>;
+}
+
+interface TableInfo {
+  tableName: string;
+  theadHeaderCells: Element[] | null;
+  firstHeaderOnlyRow: Element | null;
+  firstHeaderOnlyRowCells: Element[] | null;
+  rowIndexByRow: Map<Element, number>;
+}
+
+interface SnapshotBuildContext {
+  containerInfo: Map<Element, ContainerInfo>;
+  tableInfo: Map<Element, TableInfo>;
+  rowCells: Map<Element, Element[]>;
+  cellText: Map<Element, string>;
+}
+
+function createSnapshotBuildContext(): SnapshotBuildContext {
   return {
-    x: Math.round(r.left),
-    y: Math.round(r.top),
-    width: Math.round(r.width),
-    height: Math.round(r.height),
+    containerInfo: new Map(),
+    tableInfo: new Map(),
+    rowCells: new Map(),
+    cellText: new Map(),
   };
 }
 
@@ -758,7 +801,12 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
   return meta;
 }
 
-function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
+function toSnapshot(
+  el: HTMLElement,
+  id: number,
+  measuredRect?: RectLike,
+  ctx?: SnapshotBuildContext,
+): DomElementSnapshot {
   const tag = el.tagName.toLowerCase();
   const role = detectRole(el);
   const descriptor = fieldDescriptorFromElement(el);
@@ -803,7 +851,6 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     // flagged so the UI / prompt can show them as redacted.
     valueMasked: sensitive || isFormField,
     disabled,
-    rect: toRect(el),
   };
   if (descriptor.type) snapshot.type = descriptor.type.slice(0, 32);
   if (placeholder) snapshot.placeholder = truncate(placeholder, 120);
@@ -825,8 +872,8 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   }
   const dialog = composedClosest(el, DIALOG_SELECTOR);
   const dialogName = dialog ? dialogNameFor(dialog) : "";
-  let context = nearbyContext(el);
-  if (!context) context = tableContextForElement(el);
+  let context = nearbyContext(el, ctx);
+  if (!context) context = tableContextForElement(el, ctx);
   // aria-describedby hint text disambiguates icon-only / unlabeled controls —
   // on its own when there is no section/table context, or appended to it when
   // the hint differs from the label (twin icon buttons inside one section).
@@ -836,8 +883,15 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   if (dialog) context = dialogContextFor(dialogName, context);
   if (context) snapshot.context = context;
   if (dialog) snapshot.inDialog = true;
-  const r = snapshot.rect;
-  snapshot.inViewport = r.y + r.height > 0 && r.x + r.width > 0 && r.y < window.innerHeight && r.x < window.innerWidth;
+  // Viewport flag is derived from the (rounded) measured rect; the rect itself
+  // is not part of the payload — the background never reads geometry, so
+  // omitting it shrinks every EXTRACT_DOM message.
+  const r = measuredRect ?? el.getBoundingClientRect();
+  const rx = Math.round(r.left);
+  const ry = Math.round(r.top);
+  const rw = Math.round(r.width);
+  const rh = Math.round(r.height);
+  snapshot.inViewport = ry + rh > 0 && rx + rw > 0 && ry < window.innerHeight && rx < window.innerWidth;
   return snapshot;
 }
 
@@ -889,54 +943,118 @@ function cellText(el: Element): string {
   return htmlEl.innerText || el.textContent || "";
 }
 
+/** Cached `cellText` for one snapshot build (innerText forces layout; read once). */
+function cachedCellText(el: Element, ctx?: SnapshotBuildContext): string {
+  if (!ctx) return cellText(el);
+  const hit = ctx.cellText.get(el);
+  if (hit !== undefined) return hit;
+  const text = cellText(el);
+  ctx.cellText.set(el, text);
+  return text;
+}
+
+/**
+ * Pure: whether a table's caption / accessible name should be repeated in
+ * every cell's context. When the page (or shadow root) contains a single
+ * table, its name is page-level context the model already has from the title,
+ * and repeating it on every element only burns prompt tokens; with two or more
+ * tables the caption is what tells them apart, so it is kept.
+ */
+export function includeTableCaption(tableCount: number): boolean {
+  return tableCount > 1;
+}
+
+/** Number of <table> elements in the table's own tree scope (document / shadow root). */
+function tableCountInScope(table: Element): number {
+  const root = table.getRootNode() as ParentNode | null;
+  if (root && typeof root.querySelectorAll === "function") {
+    return root.querySelectorAll("table").length;
+  }
+  return 1;
+}
+
+/** Cell children of a <tr>, cached per row for one snapshot build. */
+function rowCellElements(row: Element, ctx?: SnapshotBuildContext): Element[] {
+  const cached = ctx?.rowCells.get(row);
+  if (cached) return cached;
+  const cells = Array.from(row.children).filter(isTableCellElement);
+  ctx?.rowCells.set(row, cells);
+  return cells;
+}
+
+/**
+ * Table-level data computed once per table per snapshot build: `querySelectorAll("tr")`
+ * + `indexOf` + header-row scans per cell were O(cells × rows) on large tables.
+ */
+function tableInfoFor(table: Element, ctx?: SnapshotBuildContext): TableInfo {
+  const cached = ctx?.tableInfo.get(table);
+  if (cached) return cached;
+  const captionEl = table.querySelector("caption");
+  const caption = captionEl ? cachedCellText(captionEl, ctx) : "";
+  const tableName = includeTableCaption(tableCountInScope(table))
+    ? caption || table.getAttribute("aria-label") || ""
+    : "";
+  const allRows = Array.from(table.querySelectorAll("tr"));
+  const rowIndexByRow = new Map<Element, number>();
+  allRows.forEach((tr, index) => rowIndexByRow.set(tr, index + 1));
+  const theadRow = table.querySelector("thead tr");
+  const theadHeaderCells = theadRow ? rowCellElements(theadRow, ctx) : null;
+  let firstHeaderOnlyRow: Element | null = null;
+  if (!theadRow) {
+    firstHeaderOnlyRow =
+      allRows.find((tr) => {
+        if (tr.children.length === 0) return false;
+        const children = Array.from(tr.children);
+        return children.every(isTableCellElement) && children.every((c) => c.tagName.toLowerCase() === "th");
+      }) ?? null;
+  }
+  const info: TableInfo = {
+    tableName,
+    theadHeaderCells,
+    firstHeaderOnlyRow,
+    firstHeaderOnlyRowCells: firstHeaderOnlyRow ? rowCellElements(firstHeaderOnlyRow, ctx) : null,
+    rowIndexByRow,
+  };
+  ctx?.tableInfo.set(table, info);
+  return info;
+}
+
 /**
  * Table/grid context for an element inside a <td>/<th>: table caption (or
- * accessible name) + row header + column header at the cell's column index
- * (fallback: the control's aria-label, then "Column <letter>").
+ * accessible name, only when the scope has multiple tables) + row header +
+ * column header at the cell's column index (fallback: the control's
+ * aria-label, then "Column <letter>").
  */
-function tableContextForElement(el: HTMLElement): string {
+function tableContextForElement(el: HTMLElement, ctx?: SnapshotBuildContext): string {
   const cell = composedClosest(el, "td, th");
   if (!cell) return "";
   const table = composedClosest(cell, "table");
   if (!table) return "";
   const row = composedParentElement(cell);
   if (!row || row.tagName.toLowerCase() !== "tr") return "";
-  const rowCells = Array.from(row.children).filter(isTableCellElement);
+  const rowCells = rowCellElements(row, ctx);
   const columnPosition = rowCells.indexOf(cell);
   if (columnPosition < 0) return "";
 
-  const captionEl = table.querySelector("caption");
-  const caption = captionEl ? cellText(captionEl) : "";
-  const tableName = caption || table.getAttribute("aria-label") || "";
-
+  const info = tableInfoFor(table, ctx);
   const rowHeader = rowCells.find(
     (candidate) => candidate !== cell && candidate.tagName.toLowerCase() === "th",
   );
-  const rowLabel = rowHeader ? cellText(rowHeader) : "";
+  const rowLabel = rowHeader ? cachedCellText(rowHeader, ctx) : "";
 
   // Column header: thead's first row, else a header-only row that isn't this row.
-  const headerRows = Array.from(table.querySelectorAll("thead tr"));
-  const headerRow =
-    headerRows[0] ??
-    Array.from(table.querySelectorAll("tr")).find(
-      (tr) =>
-        tr !== row &&
-        tr.children.length > 0 &&
-        Array.from(tr.children).every(isTableCellElement) &&
-        Array.from(tr.children).every((c) => c.tagName.toLowerCase() === "th"),
-    ) ??
-    null;
+  const headerCells =
+    info.theadHeaderCells ??
+    (info.firstHeaderOnlyRow && info.firstHeaderOnlyRow !== row ? info.firstHeaderOnlyRowCells : null);
   let columnHeader = "";
-  if (headerRow) {
-    const headerCells = Array.from(headerRow.children).filter(isTableCellElement);
+  if (headerCells) {
     const headerCell = headerCells[columnPosition];
-    if (headerCell) columnHeader = cellText(headerCell);
+    if (headerCell) columnHeader = cachedCellText(headerCell, ctx);
   }
 
-  const allRows = Array.from(table.querySelectorAll("tr"));
-  const rowIndex = allRows.indexOf(row as HTMLTableRowElement) + 1;
+  const rowIndex = info.rowIndexByRow.get(row) ?? 0;
   return tableContextForCell({
-    caption: tableName,
+    caption: info.tableName,
     rowLabel,
     columnHeader,
     cellLabel: el.getAttribute("aria-label") ?? "",
@@ -945,22 +1063,38 @@ function tableContextForElement(el: HTMLElement): string {
   });
 }
 
+/** Container heading data, cached per container for one snapshot build. */
+function containerInfoFor(container: Element, ctx?: SnapshotBuildContext): ContainerInfo {
+  const cached = ctx?.containerInfo.get(container);
+  if (cached) return cached;
+  const info: ContainerInfo = {
+    headingTexts: Array.from(container.querySelectorAll("h1, h2, h3, h4, legend")).map(
+      (heading) => (heading as HTMLElement).innerText || heading.textContent || "",
+    ),
+    containerAria: container.getAttribute("aria-label") ?? "",
+    ariaLabelNodes: Array.from(container.querySelectorAll("[aria-label]")).map((node) => ({
+      node,
+      label: node.getAttribute("aria-label") ?? "",
+    })),
+  };
+  ctx?.containerInfo.set(container, info);
+  return info;
+}
+
 /** Short disambiguating context: nearest enclosing section/form heading, legend, or aria-label. */
-function nearbyContext(el: HTMLElement): string {
+function nearbyContext(el: HTMLElement, ctx?: SnapshotBuildContext): string {
   const container = composedClosest(
     el,
     "form, section, fieldset, dialog, [role='dialog'], [role='group']",
   );
   if (!container) return "";
-  const headingTexts = Array.from(container.querySelectorAll("h1, h2, h3, h4, legend")).map(
-    (heading) => (heading as HTMLElement).innerText || heading.textContent || "",
-  );
-  const otherAriaLabels = Array.from(container.querySelectorAll("[aria-label]"))
-    .filter((node) => node !== el)
-    .map((node) => node.getAttribute("aria-label") ?? "");
+  const info = containerInfoFor(container, ctx);
+  const otherAriaLabels = info.ariaLabelNodes
+    .filter((entry) => entry.node !== el)
+    .map((entry) => entry.label);
   return pickNearbyContext({
-    headingTexts,
-    containerAriaLabel: container.getAttribute("aria-label"),
+    headingTexts: info.headingTexts,
+    containerAriaLabel: info.containerAria || null,
     otherAriaLabels,
   });
 }
@@ -1006,12 +1140,20 @@ export function hashSnapshotSignatures(snapshots: readonly DomElementSnapshot[])
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(16, "0");
 }
 
-function scoreElement(el: HTMLElement, viewportWidth: number, viewportHeight: number): number {
-  const r = el.getBoundingClientRect();
+/**
+ * Pure: score an element's rect for snapshot ranking. Elements intersecting
+ * the viewport sort first (0), then by normalised distance from the viewport
+ * centre; offscreen elements add 1000 so they only fill remaining slots.
+ */
+export function scoreRect(
+  rect: RectLike,
+  viewportWidth: number,
+  viewportHeight: number,
+): number {
   const intersects =
-    r.bottom > 0 && r.right > 0 && r.top < viewportHeight && r.left < viewportWidth;
-  const cx = r.left + r.width / 2;
-  const cy = r.top + r.height / 2;
+    rect.bottom > 0 && rect.right > 0 && rect.top < viewportHeight && rect.left < viewportWidth;
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
   const distance =
     Math.hypot(cx - viewportWidth / 2, cy - viewportHeight / 2) /
     Math.max(viewportWidth, viewportHeight, 1);
@@ -1030,23 +1172,54 @@ export function shouldSkipNestedInteractive(tag: string, hasInteractiveAncestor:
   return t !== "input" && t !== "textarea" && t !== "select";
 }
 
-function hasInteractiveAncestor(el: HTMLElement): boolean {
-  let parent = composedParentElement(el);
-  while (parent) {
-    if (parent.matches(INTERACTIVE_SELECTOR)) return true;
-    parent = composedParentElement(parent);
+/**
+ * Pure-ish memoized ancestor walk: true when any composed-tree ancestor of
+ * `el` satisfies `isInteractive`. Results are cached per ancestor node in
+ * `cache` (an interactive node itself is never cached as having an interactive
+ * ancestor), so a page with many controls under the same wrappers walks each
+ * ancestor chain once instead of running a selector match per ancestor per
+ * candidate.
+ */
+export function memoizedHasInteractiveAncestor<N>(
+  el: N,
+  isInteractive: (node: N) => boolean,
+  parentOf: (node: N) => N | null,
+  cache: Map<N, boolean>,
+): boolean {
+  let parent = parentOf(el);
+  const path: N[] = [];
+  let result = false;
+  while (parent !== null) {
+    const cached = cache.get(parent);
+    if (cached !== undefined) {
+      result = cached;
+      break;
+    }
+    if (isInteractive(parent)) {
+      result = true;
+      break;
+    }
+    path.push(parent);
+    parent = parentOf(parent);
   }
-  return false;
+  for (const node of path) cache.set(node, result);
+  return result;
 }
 
 /**
  * Collect interactive elements from the document AND every open shadow root.
  * The overlay host is skipped entirely (its internal UI is never page content).
+ *
+ * Candidates come from one native `querySelectorAll(INTERACTIVE_SELECTOR)`
+ * (C++ side) instead of `*` + a JS `matches()` call per node; a separate cheap
+ * pass only looks for open shadow hosts to recurse into.
  */
 function collectInteractives(root: Document | ShadowRoot, out: HTMLElement[]): void {
+  for (const el of root.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)) {
+    out.push(el);
+  }
   for (const el of root.querySelectorAll<HTMLElement>("*")) {
-    if (el.tagName.toLowerCase() === OVERLAY_HOST_TAG) continue;
-    if (el.matches(INTERACTIVE_SELECTOR)) out.push(el);
+    if (el.localName === OVERLAY_HOST_TAG) continue;
     const shadow = el.shadowRoot;
     if (shadow) collectInteractives(shadow, out);
   }
@@ -1061,20 +1234,35 @@ function buildSnapshots(): {
   const all: HTMLElement[] = [];
   collectInteractives(document, all);
   const ancestorCache: AncestorDescriptorCache = new WeakMap();
-  const candidates: HTMLElement[] = [];
+  const interactiveSet = new WeakSet<Element>();
+  for (const el of all) interactiveSet.add(el);
+  const isInteractive = (node: Element): boolean => interactiveSet.has(node);
+  const interactiveAncestorCache = new Map<Element, boolean>();
+  const ctx = createSnapshotBuildContext();
+  const candidates: Array<{ el: HTMLElement; rect: RectLike }> = [];
   for (const el of all) {
-    if (!isElementVisible(el, ancestorCache)) continue;
-    if (shouldSkipNestedInteractive(el.tagName, hasInteractiveAncestor(el))) continue;
-    candidates.push(el);
+    // One layout read per candidate, reused for scoring and snapshot geometry.
+    const rect = visibilityRect(el, ancestorCache);
+    if (!rect) continue;
+    const tag = el.localName || el.tagName.toLowerCase();
+    if (
+      shouldSkipNestedInteractive(
+        tag,
+        memoizedHasInteractiveAncestor(el, isInteractive, composedParentElement, interactiveAncestorCache),
+      )
+    ) {
+      continue;
+    }
+    candidates.push({ el, rect });
   }
-  candidates.sort((a, b) => scoreElement(a, vw, vh) - scoreElement(b, vw, vh));
+  candidates.sort((a, b) => scoreRect(a.rect, vw, vh) - scoreRect(b.rect, vw, vh));
   const chosen = candidates.slice(0, MAX_ELEMENTS);
 
   const snapshots: DomElementSnapshot[] = [];
   const signatureById = new Map<number, string>();
-  for (const el of chosen) {
+  for (const { el, rect } of chosen) {
     const id = getOrAssignId(el);
-    const snapshot = toSnapshot(el, id);
+    const snapshot = toSnapshot(el, id, rect, ctx);
     snapshots.push(snapshot);
     signatureById.set(id, signatureOf(snapshot));
   }

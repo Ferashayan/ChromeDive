@@ -10,12 +10,15 @@ import {
   extractElementMeta,
   hashSnapshotSignatures,
   iconTextFromAlts,
+  includeTableCaption,
   inputButtonText,
+  memoizedHasInteractiveAncestor,
   mergeContextWithHint,
   pickImplicitFieldLabel,
   pickLabelSource,
   pickNearbyContext,
   pseudoContentText,
+  scoreRect,
   shouldSkipHiddenAncestor,
   tableContextForCell,
   type AncestorVisibilityDescriptor,
@@ -120,6 +123,13 @@ describe("table context helpers", () => {
       columnHeader: "Total expenses after adjustments and taxes",
     });
     expect(ctx.length).toBeLessThanOrEqual(60);
+  });
+
+  it("only repeats the table caption when the scope has multiple tables", () => {
+    expect(includeTableCaption(0)).toBe(false);
+    expect(includeTableCaption(1)).toBe(false);
+    expect(includeTableCaption(2)).toBe(true);
+    expect(includeTableCaption(5)).toBe(true);
   });
 });
 
@@ -645,7 +655,7 @@ describe("hashSnapshotSignatures (no-visible-change detection)", () => {
     const moved = snaps().map((s, i) => ({
       ...s,
       id: s.id + 100 + i,
-      rect: { ...s.rect, x: s.rect.x + 40, y: s.rect.y + 40 },
+      ...(s.rect ? { rect: { ...s.rect, x: s.rect.x + 40, y: s.rect.y + 40 } } : {}),
     }));
     expect(hashSnapshotSignatures(moved)).toBe(a);
   });
@@ -696,6 +706,82 @@ describe("hashSnapshotSignatures (no-visible-change detection)", () => {
   });
 });
 
+describe("scoreRect (snapshot ranking from a measured rect)", () => {
+  it("ranks in-viewport elements before offscreen ones", () => {
+    const inView = { left: 100, top: 100, right: 200, bottom: 130, width: 100, height: 30 };
+    const offscreen = { left: 100, top: 5000, right: 200, bottom: 5030, width: 100, height: 30 };
+    expect(scoreRect(inView, 1280, 720)).toBeLessThan(1000);
+    expect(scoreRect(offscreen, 1280, 720)).toBeGreaterThanOrEqual(1000);
+    expect(scoreRect(inView, 1280, 720)).toBeLessThan(scoreRect(offscreen, 1280, 720));
+  });
+
+  it("prefers elements closer to the viewport centre among in-viewport elements", () => {
+    const centre = { left: 600, top: 320, right: 680, bottom: 400, width: 80, height: 80 };
+    const corner = { left: 0, top: 0, right: 80, bottom: 30, width: 80, height: 30 };
+    expect(scoreRect(centre, 1280, 720)).toBeLessThan(scoreRect(corner, 1280, 720));
+  });
+
+  it("treats edge-touching rects as intersecting and normalises distance by viewport size", () => {
+    const edge = { left: -50, top: 10, right: 10, bottom: 40, width: 60, height: 30 };
+    expect(scoreRect(edge, 1280, 720)).toBeLessThan(1000);
+    const far = { left: 1280, top: 720, right: 1380, bottom: 750, width: 100, height: 30 };
+    expect(scoreRect(far, 1280, 720)).toBeGreaterThanOrEqual(1000);
+    // Distance component is in [0, ~1]; offscreen adds exactly 1000.
+    expect(scoreRect(far, 1280, 720)).toBeLessThan(1001.5);
+  });
+});
+
+describe("memoizedHasInteractiveAncestor", () => {
+  type Node = { id: string; parent: Node | null };
+  const node = (id: string, parent: Node | null): Node => ({ id, parent });
+
+  it("walks composed ancestors and detects an interactive one", () => {
+    const root = node("root", null);
+    const form = node("form", root);
+    const button = node("button", form);
+    const span = node("span", button);
+    const interactive = new Set([button]);
+    const cache = new Map<Node, boolean>();
+    const isInteractive = (n: Node) => interactive.has(n);
+    const parentOf = (n: Node) => n.parent;
+    expect(memoizedHasInteractiveAncestor(span, isInteractive, parentOf, cache)).toBe(true);
+    expect(memoizedHasInteractiveAncestor(button, isInteractive, parentOf, cache)).toBe(false);
+    expect(memoizedHasInteractiveAncestor(form, isInteractive, parentOf, cache)).toBe(false);
+  });
+
+  it("reuses cached ancestor results across siblings without caching the interactive node itself", () => {
+    const root = node("root", null);
+    const wrapper = node("wrapper", root);
+    const button = node("button", wrapper);
+    const interactive = new Set([button]);
+    const cache = new Map<Node, boolean>();
+    let parentCalls = 0;
+    const isInteractive = (n: Node) => interactive.has(n);
+    const parentOf = (n: Node) => {
+      parentCalls += 1;
+      return n.parent;
+    };
+    const a = node("a", button);
+    const b = node("b", button);
+    const c = node("c", button);
+    expect(memoizedHasInteractiveAncestor(a, isInteractive, parentOf, cache)).toBe(true);
+    const callsAfterFirst = parentCalls;
+    expect(memoizedHasInteractiveAncestor(b, isInteractive, parentOf, cache)).toBe(true);
+    expect(memoizedHasInteractiveAncestor(c, isInteractive, parentOf, cache)).toBe(true);
+    // Each sibling walks exactly one parent step; the chain above is not re-walked.
+    expect(parentCalls - callsAfterFirst).toBe(2);
+    // The interactive button itself is never reported as having an interactive ancestor.
+    expect(memoizedHasInteractiveAncestor(button, isInteractive, parentOf, cache)).toBe(false);
+  });
+
+  it("returns false for roots with no ancestors", () => {
+    const root = node("root", null);
+    expect(
+      memoizedHasInteractiveAncestor(root, () => true, (n) => n.parent, new Map()),
+    ).toBe(false);
+  });
+});
+
 describe("DomSnapshotPayloadSchema snapshotGen", () => {
   const payload = {
     url: "https://example.com",
@@ -715,5 +801,26 @@ describe("DomSnapshotPayloadSchema snapshotGen", () => {
     expect(DomSnapshotPayloadSchema.safeParse({ ...payload, snapshotGen: -1 }).success).toBe(false);
     expect(DomSnapshotPayloadSchema.safeParse({ ...payload, snapshotGen: 1.5 }).success).toBe(false);
     expect(DomSnapshotPayloadSchema.safeParse({ ...payload, snapshotGen: "2" }).success).toBe(false);
+  });
+
+  it("accepts elements with or without rect (rect is optional / no longer emitted)", () => {
+    const element = {
+      id: 1,
+      role: "button",
+      tag: "button",
+      label: "Save",
+      text: "Save",
+      valueMasked: false,
+      disabled: false,
+    };
+    expect(
+      DomSnapshotPayloadSchema.safeParse({ ...payload, elements: [element] }).success,
+    ).toBe(true);
+    expect(
+      DomSnapshotPayloadSchema.safeParse({
+        ...payload,
+        elements: [{ ...element, rect: { x: 0, y: 0, width: 10, height: 10 } }],
+      }).success,
+    ).toBe(true);
   });
 });
