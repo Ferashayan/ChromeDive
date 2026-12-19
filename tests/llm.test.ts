@@ -19,6 +19,8 @@ import {
   buildDemoPlan,
   compactDomForPrompt,
   escapePromptText,
+  extractActionHints,
+  extractCheckboxIntents,
   extractClickHints,
   extractJsonObject,
   generatePlan,
@@ -770,6 +772,203 @@ describe("buildDemoPlan (Demo Mock Mode)", () => {
     expect(plan.steps.some((s) => s.type === "click" || s.type === "type")).toBe(false);
     expect(plan.steps.at(-1)?.type).toBe("done");
   });
+
+  it("sets a checkbox's desired state via a typed 'false'/'true' step instead of clicking it", () => {
+    const form: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          id: 40,
+          role: "input",
+          tag: "input",
+          type: "text",
+          label: "Full name",
+          text: "",
+          placeholder: "Full name",
+          valueMasked: true,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 200, height: 30 },
+        },
+        {
+          id: 41,
+          role: "checkbox",
+          tag: "input",
+          type: "checkbox",
+          label: "I agree to the terms",
+          text: "",
+          checked: true,
+          valueMasked: true,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 16, height: 16 },
+        },
+        {
+          id: 42,
+          role: "button",
+          tag: "button",
+          label: "Save draft",
+          text: "Save draft",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 43,
+          role: "button",
+          tag: "button",
+          label: "Submit registration",
+          text: "Submit registration",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 140, height: 30 },
+        },
+      ],
+    };
+    const plan = buildDemoPlan(
+      "Set the terms checkbox to unchecked by typing 'false' into it, and do not submit the form.",
+      form,
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(6);
+    const typed = plan.steps.filter((s) => s.type === "type");
+    expect(typed.map((s) => [s.targetId, s.text])).toEqual([[41, "false"]]);
+    expect(plan.steps.some((s) => s.type === "click")).toBe(false);
+    expect(plan.steps.at(-1)?.type).toBe("done");
+
+    const checked = buildDemoPlan("Check the terms checkbox.", form, "act");
+    expect(checked.steps.filter((s) => s.type === "type").map((s) => [s.targetId, s.text])).toEqual([
+      [41, "true"],
+    ]);
+    expect(checked.steps.some((s) => s.type === "click")).toBe(false);
+  });
+
+  it("chains clicks in prompt order (Sort A→Z then Export CSV) without typing into cells", () => {
+    const sheet: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          id: 51,
+          role: "button",
+          tag: "button",
+          label: "Sum B2:B3",
+          text: "Sum B2:B3",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 52,
+          role: "button",
+          tag: "button",
+          label: "Sort A→Z",
+          text: "Sort A→Z",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 53,
+          role: "button",
+          tag: "button",
+          label: "Sort by total ↓",
+          text: "Sort by total ↓",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 110, height: 30 },
+        },
+        {
+          id: 54,
+          role: "button",
+          tag: "button",
+          label: "Export CSV",
+          text: "Export CSV",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 55,
+          role: "button",
+          tag: "button",
+          label: "Delete row",
+          text: "Delete row",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 56,
+          role: "input",
+          tag: "input",
+          type: "text",
+          label: "Cell A1",
+          text: "",
+          placeholder: "A1",
+          valueMasked: true,
+          disabled: false,
+          context: "Row 1 · A — Item",
+          rect: { x: 0, y: 0, width: 80, height: 24 },
+        },
+      ],
+    };
+    const plan = buildDemoPlan(
+      "Sort the rows alphabetically (A→Z) by item name, then click 'Export CSV' so the export lists the rows in sorted order.",
+      sheet,
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(6);
+    expect(plan.steps.filter((s) => s.type === "type")).toEqual([]);
+    expect(plan.steps.filter((s) => s.type === "click").map((s) => s.targetId)).toEqual([52, 54]);
+    expect(plan.steps.at(-1)?.type).toBe("done");
+
+    const two = buildDemoPlan(
+      "Change cell A2 to 'Zebra' and cell B2 to 2000, then click 'Sort A→Z' followed by 'Sort by total ↓'.",
+      sheet,
+      "act",
+    );
+    expect(two.steps.filter((s) => s.type === "click").map((s) => s.targetId)).toEqual([52, 53]);
+  });
+
+  it("does not add sibling 'Add to cart' buttons when one product is explicitly requested", () => {
+    const shop: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          id: 62,
+          role: "button",
+          tag: "button",
+          label: "Add Trail Pack to cart",
+          text: "Add to cart",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 63,
+          role: "button",
+          tag: "button",
+          label: "Add Running Shoes to cart",
+          text: "Add to cart",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 64,
+          role: "button",
+          tag: "button",
+          label: "Add to cart",
+          text: "Add to cart",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+      ],
+    };
+    const plan = buildDemoPlan("Add the Trail Pack to the cart.", shop, "act");
+    expect(plan.steps.filter((s) => s.type === "click").map((s) => s.targetId)).toEqual([62]);
+  });
 });
 
 describe("extractValueAssignments", () => {
@@ -883,6 +1082,76 @@ describe("extractClickHints", () => {
     ).toEqual([{ label: "Delete account", quoted: false, index: expect.any(Number) }]);
     expect(extractClickHints("Click the Save button.")[0]?.label).toBe("Save");
     expect(extractClickHints("Refresh the security notice on this page.")).toEqual([]);
+  });
+});
+
+describe("extractCheckboxIntents", () => {
+  it("parses typed booleans and negating wording as unchecked ('false')", () => {
+    expect(
+      extractCheckboxIntents(
+        "Set the terms checkbox to unchecked by typing 'false' into it, and do not submit the form.",
+      ),
+    ).toEqual([{ hint: "terms", value: "false", index: expect.any(Number) }]);
+    expect(extractCheckboxIntents("Uncheck the terms checkbox.")[0]).toMatchObject({
+      hint: "terms",
+      value: "false",
+    });
+    expect(
+      extractCheckboxIntents("Submit the form without checking the terms checkbox.")[0],
+    ).toMatchObject({ value: "false" });
+    expect(extractCheckboxIntents("Do not check the marketing checkbox.")[0]).toMatchObject({
+      hint: "marketing",
+      value: "false",
+    });
+    const removed = extractCheckboxIntents("Remove the check from the newsletter checkbox.")[0];
+    expect(removed?.value).toBe("false");
+    expect(removed?.hint).toContain("newsletter");
+  });
+
+  it("parses positive wording and explicit set-to-state as checked ('true')", () => {
+    expect(extractCheckboxIntents("Check the terms checkbox.")[0]).toMatchObject({
+      hint: "terms",
+      value: "true",
+    });
+    expect(extractCheckboxIntents("Agree to the terms.")[0]).toMatchObject({ value: "true" });
+    expect(extractCheckboxIntents("Type 'true' into the terms checkbox.")[0]).toMatchObject({
+      value: "true",
+    });
+    expect(extractCheckboxIntents("Set the terms checkbox to unchecked.")[0]).toMatchObject({
+      value: "false",
+    });
+  });
+
+  it("ignores prompts that do not mention a checkbox", () => {
+    expect(extractCheckboxIntents("Click the 'Show dialog' button.")).toEqual([]);
+    expect(
+      extractCheckboxIntents(
+        "Sort the rows alphabetically (A→Z) by item name, then click 'Export CSV'.",
+      ),
+    ).toEqual([]);
+    expect(extractCheckboxIntents("Enter name 'Omar Nasser' and save the draft.")).toEqual([]);
+  });
+});
+
+describe("extractActionHints", () => {
+  it("splits a multi-action goal into ordered clauses carrying action verbs", () => {
+    const hints = extractActionHints(
+      "Sort the rows alphabetically (A→Z) by item name, then click 'Export CSV' so the export lists the rows in sorted order.",
+    );
+    expect(hints.map((h) => h.phrase)).toEqual([
+      "Sort the rows alphabetically (A→Z) by item name",
+      "click 'Export CSV' so the export lists the rows in sorted order",
+    ]);
+    expect(hints[0]!.index).toBeLessThan(hints[1]!.index);
+    expect(hints[0]!.end).toBeLessThanOrEqual(hints[1]!.index);
+  });
+
+  it("returns click-verb clauses and ignores pure value/typing clauses", () => {
+    expect(
+      extractActionHints("Click 'Sort A→Z' followed by 'Sort by total ↓'.").map((h) => h.phrase),
+    ).toEqual(["Click 'Sort A→Z'", "'Sort by total ↓'"]);
+    expect(extractActionHints("Refresh the security notice on this page.")).toHaveLength(1);
+    expect(extractActionHints("Enter 120 in cell B2 and cell B3 to 80")).toEqual([]);
   });
 });
 

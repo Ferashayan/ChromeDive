@@ -900,6 +900,134 @@ export function promptImpliesSensitiveAction(prompt: string): boolean {
   return /\b(?:clean(?:\s+up)?|clear|wipe|reset|erase|purge|trash|discard)\b/i.test(stripped);
 }
 
+/**
+ * Action verbs that commonly appear on buttons/links. Used by the Demo Mock to
+ * spot click-like clauses that never say "click" or quote a label, e.g.
+ * "Sort the rows alphabetically (A→Z) by item name, then ...".
+ */
+const DEMO_ACTION_VERBS = new Set([
+  "add", "apply", "back", "buy", "calculate", "cancel", "checkout", "clear",
+  "close", "compute", "confirm", "continue", "copy", "create", "delete",
+  "dismiss", "download", "edit", "export", "filter", "generate", "hide",
+  "open", "pay", "preview", "print", "publish", "refresh", "register",
+  "reload", "remove", "rename", "reset", "save", "search", "send", "share",
+  "show", "sort", "start", "stop", "submit", "sum", "update", "upload",
+  "view",
+]);
+
+export interface ActionHint {
+  /** Clause that implies a click (e.g. "Sort the rows alphabetically (A→Z)"). */
+  phrase: string;
+  /** Character index of the clause start in the prompt (preserves order). */
+  index: number;
+  /** Character index just past the clause end in the prompt. */
+  end: number;
+}
+
+/** Split a prompt into clauses on commas, "then", "followed by" and sentence ends. */
+function splitPromptClauses(prompt: string): Array<{ text: string; index: number; end: number }> {
+  const clauses: Array<{ text: string; index: number; end: number }> = [];
+  const boundaryRe = /(?:,|\bthen\b|\bfollowed\s+by\b|[.;!?])/gi;
+  let cursor = 0;
+  for (const m of prompt.matchAll(boundaryRe)) {
+    const start = m.index ?? 0;
+    if (start > cursor) clauses.push({ text: prompt.slice(cursor, start), index: cursor, end: start });
+    cursor = start + m[0].length;
+  }
+  if (cursor < prompt.length) {
+    clauses.push({ text: prompt.slice(cursor), index: cursor, end: prompt.length });
+  }
+  return clauses;
+}
+
+/**
+ * Extract click-implying clauses that never say "click" or quote a label
+ * (e.g. "Sort the rows alphabetically (A→Z) by item name"). A clause is kept
+ * only when it contains a known UI action verb; matching to a concrete control
+ * happens later against the live DOM. Pure and deterministic.
+ */
+export function extractActionHints(prompt: string): ActionHint[] {
+  const hints: ActionHint[] = [];
+  for (const clause of splitPromptClauses(prompt)) {
+    const trimmed = clause.text.trim();
+    if (!trimmed) continue;
+    const offset = clause.text.indexOf(trimmed);
+    const tokens = meaningfulTokens(trimmed);
+    if (!tokens.some((t) => DEMO_ACTION_VERBS.has(t))) continue;
+    hints.push({ phrase: trimmed, index: clause.index + offset, end: clause.end });
+  }
+  return hints;
+}
+
+export interface CheckboxIntent {
+  /** Label hint for the matching checkbox (e.g. "terms"). */
+  hint: string;
+  /** Desired state as the text the executor parses: "true" checked / "false" unchecked. */
+  value: "true" | "false";
+  /** Character index in the prompt (preserves prompt order). */
+  index: number;
+}
+
+const CHECKBOX_CLAUSE_RE =
+  /\b(?:checkbox|check\s*box|tick\s*box|toggle|terms|agree(?:\s+to)?|opt[\s-]?in|consent|uncheck\w*|untick\w*|(?:check|tick)\s+(?:the\s+)?[a-z][a-z ]{0,24}?\bbox)\b/i;
+const CHECKBOX_MENTION_RE =
+  /\b(?:checkbox|check\s*box|tick\s*box|box|toggle|terms|agree(?:\s+to)?|opt[\s-]?in|consent)\b/gi;
+const CHECKBOX_HINT_NOISE = new Set([
+  "checkbox", "check", "checking", "uncheck", "unchecking", "unchecked",
+  "tick", "ticking", "untick", "toggle", "box", "the", "a", "an",
+  "not", "no", "never", "don", "dont", "want", "stop",
+]);
+const TYPED_BOOL_RE =
+  /\b(?:typ(?:e|ing)|enter(?:ing)?|put(?:ting)?)\s+(?:the\s+)?(?:value\s+)?['"“”‘’]?(true|false)['"“”‘’]?\b/i;
+const SET_STATE_RE =
+  /\b(?:set|leave|make|mark|keep)\b[^.;]{0,60}?\b(?:to|as)\s+['"“”‘’]?(unchecked|checked|false|true|on|off)['"“”‘’]?\b/i;
+const NEGATED_CHECK_RE =
+  /\b(?:uncheck\w*|untick\w*|deselect\w*|remove\s+the\s+(?:check|tick)|clear\s+the\s+(?:check|tick)|(?:don'?t|do\s+not|never|not|without|stop)\s+(?:check\w*|tick\w*|select\w*|agree\w*)|toggle\s+off|turn\s+off|switch\s+off)\b/i;
+const POSITIVE_CHECK_RE =
+  /\b(?:check|checked|tick|ticked|select|selected|agree|agreed|toggle\s+on|turn\s+on|switch\s+on)\b/i;
+
+/**
+ * Extract desired checkbox states from a goal. Recognizes negating wording
+ * ("uncheck", "without checking", "do not check", "remove the check"),
+ * positive wording ("check the terms", "agree to the terms"), set-to-state
+ * phrasing ("set the terms checkbox to unchecked") and typed booleans
+ * ("type 'false' into the terms checkbox"). Returns the desired state as the
+ * exact "true"/"false" text a checkbox `type` step carries. Pure and
+ * deterministic.
+ */
+export function extractCheckboxIntents(prompt: string): CheckboxIntent[] {
+  const intents: CheckboxIntent[] = [];
+  for (const clause of splitPromptClauses(prompt)) {
+    if (!CHECKBOX_CLAUSE_RE.test(clause.text)) continue;
+    let value: "true" | "false" | null = null;
+    const typed = clause.text.match(TYPED_BOOL_RE);
+    if (typed?.[1]) {
+      value = typed[1].toLowerCase() === "true" ? "true" : "false";
+    }
+    if (!value) {
+      const state = clause.text.match(SET_STATE_RE)?.[1]?.toLowerCase();
+      if (state) value = ["unchecked", "false", "off"].includes(state) ? "false" : "true";
+    }
+    if (!value && NEGATED_CHECK_RE.test(clause.text)) value = "false";
+    if (!value && POSITIVE_CHECK_RE.test(clause.text)) value = "true";
+    if (!value) continue;
+
+    // Hint: up to three meaningful words right before the last checkbox noun.
+    let mentionPos = -1;
+    for (const m of clause.text.matchAll(CHECKBOX_MENTION_RE)) {
+      mentionPos = m.index ?? mentionPos;
+    }
+    const before = mentionPos > 0 ? clause.text.slice(0, mentionPos) : "";
+    const beforeToks = meaningfulTokens(before).filter((t) => !CHECKBOX_HINT_NOISE.has(t));
+    const clauseToks = meaningfulTokens(clause.text).filter((t) => !CHECKBOX_HINT_NOISE.has(t));
+    const hintToks = beforeToks.length > 0 ? beforeToks.slice(-3) : clauseToks.slice(0, 3);
+    const trimmed = clause.text.trim();
+    const offset = clause.text.indexOf(trimmed);
+    intents.push({ hint: hintToks.join(" "), value, index: clause.index + offset });
+  }
+  return intents;
+}
+
 /* ----------------------------- Target matching ---------------------------- */
 
 function inputHintScore(el: DomElementSnapshot, hint: string): number {
@@ -962,6 +1090,74 @@ function bestSensitiveElement(
   return best;
 }
 
+/**
+ * Match a checkbox intent to a live checkbox element: best label/context token
+ * overlap wins; a single remaining checkbox is used when nothing matches.
+ */
+function matchCheckboxIntent(
+  intent: CheckboxIntent,
+  checkboxes: readonly DomElementSnapshot[],
+  used: ReadonlySet<number>,
+): DomElementSnapshot | null {
+  const hintToks = meaningfulTokens(intent.hint);
+  let best: DomElementSnapshot | null = null;
+  let bestScore = 0;
+  for (const el of checkboxes) {
+    if (used.has(el.id)) continue;
+    const hay = new Set([...labelTokens(el), ...contextTokens(el)]);
+    const score = countOverlap(hintToks, hay);
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  if (best) return best;
+  const remaining = checkboxes.filter((el) => !used.has(el.id));
+  return remaining.length === 1 ? remaining[0]! : null;
+}
+
+/**
+ * Match an action clause to the best non-sensitive clickable. The clause and
+ * the control must share an action verb (so "Sort the rows alphabetically"
+ * only reaches a "Sort ..." control); ties break on label tokens shared with
+ * the whole prompt (so "add the Trail Pack to cart" beats other add buttons).
+ */
+function matchActionHint(
+  hint: ActionHint,
+  clickables: readonly DomElementSnapshot[],
+  promptToks: readonly string[],
+): DomElementSnapshot | null {
+  const clauseRaw = new Set(tokensOf(hint.phrase));
+  const clauseToks = meaningfulTokens(hint.phrase);
+  const promptSet = new Set(promptToks);
+  let best: DomElementSnapshot | null = null;
+  let bestScore = 0;
+  for (const el of clickables) {
+    if (el.disabled || isSensitiveElement(el)) continue;
+    const rawLabel = tokensOf([el.label, el.text].join(" "));
+    const labelToks = rawLabel.filter((t) => t.length >= 2 && !DEMO_STOPWORDS.has(t));
+    if (!labelToks.some((t) => DEMO_ACTION_VERBS.has(t) && clauseToks.includes(t))) continue;
+    const rawOverlap = countOverlap(rawLabel, clauseRaw);
+    const promptOverlap = countOverlap(labelToks, promptSet);
+    const score = rawOverlap * 2 + promptOverlap;
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  return best;
+}
+
+/** First meaningful label token (e.g. "add", "sort", "export") — verb family key. */
+function leadingActionVerb(el: DomElementSnapshot): string | null {
+  return meaningfulTokens([el.label, el.text].join(" "))[0] ?? null;
+}
+
+/** True when the goal asks to put text into a field (legacy demo type fallback). */
+function promptHasTypingIntent(prompt: string): boolean {
+  return /\b(?:search|type|enter|fill|write|query|input|look\s+up)\b/i.test(prompt);
+}
+
 function cap(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value;
 }
@@ -990,6 +1186,24 @@ function makeTypeStep(el: DomElementSnapshot, value: string): ActionStep {
     text: value,
     instructionAr: `اكتب النص التجريبي في الحقل: ${name}`,
     instructionEn: `Type the demo text into: ${name}`,
+    riskLevel: "low",
+  };
+}
+
+/**
+ * Checkbox/radio desired state as a `type` step carrying "true" or "false" —
+ * the executor sets the state directly (clicking only when a change is needed)
+ * instead of blindly toggling.
+ */
+function makeCheckboxTypeStep(el: DomElementSnapshot, value: "true" | "false"): ActionStep {
+  const name = cap(el.label || el.text || "checkbox", 60);
+  const checked = value === "true";
+  return {
+    type: "type",
+    targetId: el.id,
+    text: value,
+    instructionAr: checked ? `حدّد مربع الاختيار: ${name}` : `أزل تحديد مربع الاختيار: ${name}`,
+    instructionEn: checked ? `Check the checkbox: ${name}` : `Uncheck the checkbox: ${name}`,
     riskLevel: "low",
   };
 }
@@ -1144,16 +1358,45 @@ export function buildDemoPlan(
     el: DomElementSnapshot;
     value: string;
   }
+  interface CheckboxTarget {
+    el: DomElementSnapshot;
+    value: "true" | "false";
+  }
   interface ClickTarget {
     el: DomElementSnapshot;
     index: number;
   }
 
   const assignments = extractValueAssignments(prompt);
+  const usedIds = new Set<number>();
+
+  // Checkbox desired states: "uncheck the terms box" / "type 'false' into the
+  // terms checkbox" become a `type` step carrying true/false instead of a
+  // blind toggle click.
+  const checkboxIntents = extractCheckboxIntents(prompt);
+  const checkboxes = elements.filter((el) => el.role === "checkbox" && !el.disabled);
+  const checkboxTargets: CheckboxTarget[] = [];
+  for (const intent of checkboxIntents) {
+    if (checkboxTargets.length >= MAX_STEPS - 2) break;
+    const el = matchCheckboxIntent(intent, checkboxes, usedIds);
+    if (!el) continue;
+    usedIds.add(el.id);
+    checkboxTargets.push({ el, value: intent.value });
+  }
+  const checkboxWords = /\b(?:checkbox|check\s*box|terms|toggle)\b/i;
+  const booleanValue = /^(?:true|false|checked|unchecked|on|off|yes|no)$/i;
+
   const typeTargets: TypeTarget[] = [];
   for (const assignment of assignments) {
     // Typed fields stop short of the budget so clicks + done still fit in MAX_STEPS.
     if (typeTargets.length >= MAX_STEPS - 2) break;
+    // Booleans aimed at a checkbox are already handled by the intent above.
+    if (
+      checkboxTargets.length > 0 &&
+      (booleanValue.test(assignment.value) || checkboxWords.test(assignment.hint))
+    ) {
+      continue;
+    }
     const hintToks = meaningfulTokens(assignment.hint);
     let best: DomElementSnapshot | null = null;
     let bestScore = 0;
@@ -1175,9 +1418,14 @@ export function buildDemoPlan(
     }
   }
 
-  // Legacy fallback: no explicit value, but the prompt clearly points at a
-  // fillable field ("Search products") -> type a deterministic demo sample.
-  if (typeTargets.length === 0 && assignments.length === 0) {
+  // Legacy fallback: no explicit value, but the prompt clearly asks to type or
+  // search ("Search products") -> type a deterministic demo sample.
+  if (
+    typeTargets.length === 0 &&
+    checkboxTargets.length === 0 &&
+    assignments.length === 0 &&
+    promptHasTypingIntent(prompt)
+  ) {
     let best: DomElementSnapshot | null = null;
     let bestScore = 0;
     for (const el of fillables) {
@@ -1192,17 +1440,44 @@ export function buildDemoPlan(
     }
   }
 
-  const usedIds = new Set<number>();
+  // Click hints: explicit ("click 'Export CSV'", "click the Save button") plus
+  // action clauses that never say "click" ("Sort the rows alphabetically ...")
+  // merged in prompt order so multi-click goals chain in the right sequence.
   const explicitNonSensitive: ClickTarget[] = [];
   const explicitSensitive: ClickTarget[] = [];
-  for (const hint of extractClickHints(prompt)) {
-    const el = matchClickHint(hint, clickables, promptToks);
+  const orderedHints: Array<
+    | { kind: "click"; label: string; quoted: boolean; index: number }
+    | { kind: "action"; hint: ActionHint; index: number }
+  > = [
+    ...extractClickHints(prompt).map((h) => ({
+      kind: "click" as const,
+      label: h.label,
+      quoted: h.quoted,
+      index: h.index,
+    })),
+    ...extractActionHints(prompt)
+      // A clause that carries a typed value ("Search for 'running'") is a type
+      // step, not a button click.
+      .filter((h) => !assignments.some((a) => a.index >= h.index && a.index < h.end))
+      .map((h) => ({ kind: "action" as const, hint: h, index: h.index })),
+  ].sort((a, b) => a.index - b.index);
+  for (const hint of orderedHints) {
+    const el =
+      hint.kind === "click"
+        ? matchClickHint(
+            { label: hint.label, quoted: hint.quoted, index: hint.index },
+            clickables,
+            promptToks,
+          )
+        : matchActionHint(hint.hint, enabledClickables, promptToks);
     if (!el || usedIds.has(el.id)) continue;
     usedIds.add(el.id);
     const target: ClickTarget = { el, index: hint.index };
     if (isSensitiveElement(el)) explicitSensitive.push(target);
     else explicitNonSensitive.push(target);
   }
+  // At most 3 explicit non-sensitive clicks, in prompt order.
+  const limitedExplicit = explicitNonSensitive.slice(0, 3);
 
   // Non-explicit non-sensitive buttons whose label shares meaningful tokens
   // with the prompt (e.g. "Add to cart", "Save draft", "Refresh notice").
@@ -1221,13 +1496,24 @@ export function buildDemoPlan(
     .filter((entry) => entry.score >= 2)
     .sort((a, b) => b.score - a.score);
 
+  // Same-verb family cap: an explicit/action click on "Add Trail Pack to cart"
+  // must not drag in a sibling "Add to cart" unless the prompt asks for several
+  // ("both", "all", ...).
   const maxNonExplicit = plural ? 2 : 1;
+  const verbCounts = new Map<string, number>();
+  for (const target of limitedExplicit) {
+    const verb = leadingActionVerb(target.el);
+    if (verb) verbCounts.set(verb, (verbCounts.get(verb) ?? 0) + 1);
+  }
   const chosenNonExplicit: ClickTarget[] = [];
   const lowerPrompt = prompt.toLowerCase();
   for (const { el } of scoredButtons) {
     if (chosenNonExplicit.length >= maxNonExplicit) break;
     if (usedIds.has(el.id)) continue;
+    const verb = leadingActionVerb(el);
+    if (verb && (verbCounts.get(verb) ?? 0) >= maxNonExplicit) continue;
     usedIds.add(el.id);
+    if (verb) verbCounts.set(verb, (verbCounts.get(verb) ?? 0) + 1);
     const positions = labelTokens(el)
       .map((token) => lowerPrompt.indexOf(token))
       .filter((pos) => pos >= 0);
@@ -1244,23 +1530,33 @@ export function buildDemoPlan(
 
   // Assemble within the action budget (MAX_STEPS - 1, done is mandatory).
   const budget = MAX_STEPS - 1;
-  const fixedCount = typeTargets.length + explicitNonSensitive.length + sensitiveTargets.length;
+  const fixedCount =
+    typeTargets.length +
+    checkboxTargets.length +
+    limitedExplicit.length +
+    sensitiveTargets.length;
   const nonExplicitBudget = Math.max(0, budget - fixedCount);
   const limitedNonExplicit = chosenNonExplicit.slice(0, nonExplicitBudget);
-  const nonSensitiveClicks = [...explicitNonSensitive, ...limitedNonExplicit].sort(
+  const nonSensitiveClicks = [...limitedExplicit, ...limitedNonExplicit].sort(
     (a, b) => a.index - b.index,
   );
 
   const actions: ActionStep[] = [];
   for (const target of typeTargets) actions.push(makeTypeStep(target.el, target.value));
+  for (const target of checkboxTargets) actions.push(makeCheckboxTypeStep(target.el, target.value));
   for (const target of nonSensitiveClicks) actions.push(makeClickStep(target.el, false));
   for (const target of sensitiveTargets) actions.push(makeClickStep(target.el, true));
   const cappedActions = actions.slice(0, budget);
 
   const steps: ActionStep[] = [];
   const firstActionEl =
-    typeTargets[0]?.el ?? nonSensitiveClicks[0]?.el ?? sensitiveTargets[0]?.el ?? null;
-  const willHighlight = typeTargets.length > 0 && cappedActions.length < budget;
+    typeTargets[0]?.el ??
+    checkboxTargets[0]?.el ??
+    nonSensitiveClicks[0]?.el ??
+    sensitiveTargets[0]?.el ??
+    null;
+  const willHighlight =
+    (typeTargets.length > 0 || checkboxTargets.length > 0) && cappedActions.length < budget;
   // Off-screen targets get an explicit scroll step first so the page has time
   // to settle before the click/type hit-test (smooth scroll can otherwise
   // still be queued when the next step starts).
@@ -1280,7 +1576,7 @@ export function buildDemoPlan(
     });
   }
   if (willHighlight) {
-    const first = typeTargets[0]!.el;
+    const first = typeTargets[0]?.el ?? checkboxTargets[0]!.el;
     steps.push({
       type: "highlight",
       targetId: first.id,
