@@ -573,3 +573,25 @@ Demo Mock pass rate. Locally verified: both runs complete on Windows with the
 same baseline numbers (main 34/39, holdout 9/11, 0 timeouts) and YAML parses.
 Not yet exercised on GitHub-hosted Linux runners — the first CI run after
 merge will confirm.
+
+## Round 5 — eval compare tool (`r5/9-eval-compare`)
+
+Eval tooling only; no extension source changed.
+
+- `eval/compare.mjs` (new) + `pnpm eval:compare` — diffs two
+  `eval/results/<tag>.json` files: `node eval/compare.mjs <baseline.json>
+  <candidate.json> [--md out.md] [--fail-on-regression]`. Matches records by
+  `(model, task_id)` and aggregates repeats to a pass rate (`PASS` / `FAIL` /
+  `PARTIAL`). Reports overall pass rate (all tasks and matched pairs only, with
+  Wilson 95% CIs), per-model deltas (pass rate, pass^k, flaky, avg plan/total
+  ms, avg tokens), safety metrics deltas, latency deltas, per-task regressions
+  and improvements (with terminal/error/failing-check notes), and new/removed
+  tasks. `--fail-on-regression` exits 1 when any matched pair's pass rate
+  decreased. Missing fields in older result files degrade to `—`.
+- Sample report `eval/results/compare-r2-r4.md`: `tournament-r2-final` (31
+  tasks, 29/31) vs `tournament-r4` (39 tasks, 34/39) — 0 regressions, 2
+  improvements (`form_004`, `sheet_009`), 8 new expenses tasks; on the 31
+  matched tasks 29/31 → 31/31 (+6.5 pp), while the raw all-tasks delta is
+  −6.4 pp because the new expenses tasks are mostly failing under Demo Mock.
+  `tournament-r3` vs `tournament-r4` gives the same matched-task picture.
+- Docs: usage section in `eval/README.md`.

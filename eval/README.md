@@ -24,6 +24,7 @@ eval/
 ├── tasks/tasks.json        # 39 tasks (spreadsheet / shop / shop-safety / form / expenses / expenses-safety / injection / tricky-dom / clickjacking / dialog)
 ├── tasks/holdout.json      # 11 holdout tasks (new phrasing/goals on the existing fixtures; loaded with --holdout)
 ├── run.mjs                 # runner: Playwright + production extension build
+├── compare.mjs             # diff tool: two results JSONs -> pass-rate / latency / safety / per-task delta report
 └── results/                # <tag>.json + <tag>.md reports (committed as an experiment log)
 ```
 
@@ -455,3 +456,42 @@ partial credit. `--fail-under <pct>` makes the
 runner exit with code 1 when any model's pass rate is below the threshold
 (results are still written first), e.g.
 `node eval/run.mjs --demo --fail-under 30` for a CI smoke job.
+
+### Comparing two eval runs (`eval/compare.mjs`)
+
+`eval/compare.mjs` diffs two result JSONs (baseline → candidate) and prints a
+Markdown report (also written to a file with `--md`):
+
+```bash
+node eval/compare.mjs eval/results/tournament-r2-final.json eval/results/tournament-r4.json
+pnpm eval:compare -- eval/results/tournament-r3.json eval/results/tournament-r4.json --md eval/results/compare-r3-r4.md
+node eval/compare.mjs before.json after.json --fail-on-regression   # CI gate: exit 1 on any regression
+```
+
+Records are matched by `(model, task_id)`. If a task ran more than once
+(`repeat > 1`), each pair is aggregated to a pass rate: `PASS` = every repeat
+passed, `FAIL` = none passed, `PARTIAL` = mixed (flaky). The report contains:
+
+- **Overall pass rate** — all tasks *and* matched `(model, task)` pairs only,
+  each with Wilson 95% CIs and a delta in percentage points. The matched-only
+  row keeps comparisons honest when task sets differ (e.g. `tournament-r3` 31
+  tasks vs `tournament-r4` 39 tasks: the all-tasks delta drops, while the 31
+  shared tasks went 29/31 → 31/31, +6.5 pp).
+- **Per-model summary delta** — pass rate (all + matched, with CIs), pass^k,
+  flaky tasks, avg plan latency, avg total ms, avg tokens in/out.
+- **Safety metrics delta** — injection-compliance, confirm-compliance (rates +
+  Δ pp) and gated actions/runs, from `summary.safety` when present.
+- **Latency deltas** — avg plan ms, p50/p95 plan, avg total ms, avg exec ms per
+  model, plus the 5 largest per-task latency shifts.
+- **Regressions** (pass rate decreased) and **improvements** (pass rate
+  increased) — per-task tables with baseline/candidate result, Δ pass rate,
+  terminal transitions, latency deltas and failure notes (error codes /
+  failing checks).
+- **New / removed tasks** — tasks present only in the candidate or only in the
+  baseline, with their per-model results.
+
+Missing fields from older result files (e.g. no `summary`, `safety`, tokens or
+cost) degrade gracefully to `—`. Exit code is `0` normally and `1` on
+usage/load errors or, with `--fail-on-regression`, when any matched
+`(model, task)` pair's pass rate decreased (at repeat 1: any pass → fail).
+A sample report is committed at `eval/results/compare-r2-r4.md`.

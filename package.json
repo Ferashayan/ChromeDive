@@ -15,7 +15,8 @@
     "test:watch": "vitest",
     "eval": "node eval/run.mjs",
     "eval:demo": "node eval/demo.mjs",
-    "eval:setup": "node eval/run.mjs --setup"
+    "eval:setup": "node eval/run.mjs --setup",
+    "eval:compare": "node eval/compare.mjs"
   },
   "dependencies": {
     "@wxt-dev/module-react": "^1.2.2",
