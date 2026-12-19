@@ -401,6 +401,32 @@ describe("message contracts", () => {
     expect(TraceSchema.safeParse({ ...base, cacheHit: null }).success).toBe(false);
   });
 
+  it("TraceSchema accepts an optional repaired boolean (omitted by default)", () => {
+    const base = {
+      rawPlanJson: null,
+      elementCount: 3,
+      latencyMs: 0,
+      model: "demo-mock",
+      usedVisionFallback: false,
+      demo: true,
+      promptTokens: null,
+      completionTokens: null,
+      perceiveMs: null,
+      executeMs: null,
+      verifyMs: null,
+    };
+    const without = TraceSchema.safeParse(base);
+    expect(without.success).toBe(true);
+    if (without.success) expect(without.data.repaired).toBeUndefined();
+    const withTrue = TraceSchema.safeParse({ ...base, repaired: true });
+    expect(withTrue.success).toBe(true);
+    if (withTrue.success) expect(withTrue.data.repaired).toBe(true);
+    expect(TraceSchema.safeParse({ ...base, repaired: false }).success).toBe(true);
+    expect(TraceSchema.safeParse({ ...base, repaired: "yes" }).success).toBe(false);
+    expect(TraceSchema.safeParse({ ...base, repaired: 1 }).success).toBe(false);
+    expect(TraceSchema.safeParse({ ...base, repaired: null }).success).toBe(false);
+  });
+
   it("defaults voiceLanguage to auto and parses it tolerantly", () => {
     expect(DEFAULT_SETTINGS.voiceLanguage).toBe("auto");
     // Stored settings written before the field existed keep the "auto" default.

@@ -153,6 +153,15 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
             cache hit
           </span>
         ) : null}
+        {trace.repaired ? (
+          <span
+            dir="ltr"
+            className="shrink-0 rounded-full border border-amber-400/50 bg-amber-500/15 px-1.5 py-px text-[9px] font-bold tracking-wider text-amber-200"
+            title="First model reply was schema-invalid; repaired by a one-shot retry"
+          >
+            repaired
+          </span>
+        ) : null}
         <span
           className="ms-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[10px] text-slate-500"
           title={`${t.traceLatency}: ${latencyLabel} · ${t.traceElements}: ${trace.elementCount}`}

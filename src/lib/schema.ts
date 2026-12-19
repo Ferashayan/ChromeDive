@@ -276,6 +276,12 @@ export const TraceSchema = z.strictObject({
   verifyMs: z.number().int().nonnegative().nullable(),
   /** True when the plan came from the (memory/session) plan cache — latencyMs is 0. */
   cacheHit: z.boolean().optional(),
+  /**
+   * True when the first live reply was schema-invalid and the one-shot repair
+   * succeeded (`PlanResult.repaired`). Omitted for fresh non-repaired plans and
+   * cache hits (the cache entry does not carry the flag).
+   */
+  repaired: z.boolean().optional(),
 });
 export type Trace = z.infer<typeof TraceSchema>;
 

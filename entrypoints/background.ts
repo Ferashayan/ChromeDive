@@ -734,6 +734,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     executeMs: 0,
     verifyMs: 0,
     ...(cacheHit ? { cacheHit: true } : {}),
+    ...(planResult.repaired ? { repaired: true } : {}),
   };
   session.currentStepIndex = 0;
   broadcast();
