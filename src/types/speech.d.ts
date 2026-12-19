@@ -29,11 +29,24 @@ interface SpeechRecognitionErrorEventLike extends Event {
   message?: string;
 }
 
+/** Experimental on-device recognition availability (Chrome 138+). */
+export type SpeechRecognitionAvailability = "available" | "downloadable" | "downloading" | "unavailable";
+
+export interface SpeechRecognitionAvailableOptions {
+  langs: string[];
+  processLocally?: boolean;
+}
+
 export interface SpeechRecognitionLike extends EventTarget {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
   maxAlternatives: number;
+  /** Opt-in to on-device recognition when supported by the engine. */
+  processLocally?: boolean;
+  /** Instance-level availability probe exposed by some Chrome builds. */
+  available?: (options: SpeechRecognitionAvailableOptions) => Promise<SpeechRecognitionAvailability>;
+  install?: (options: { langs: string[] }) => Promise<boolean>;
   onresult: ((event: SpeechRecognitionEventLike) => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
   onend: (() => void) | null;
@@ -43,7 +56,13 @@ export interface SpeechRecognitionLike extends EventTarget {
   abort(): void;
 }
 
-export type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
+export interface SpeechRecognitionStaticLike {
+  /** Static availability probe (Chrome exposes this on the constructor). */
+  available?: (options: SpeechRecognitionAvailableOptions) => Promise<SpeechRecognitionAvailability>;
+  install?: (options: { langs: string[] }) => Promise<boolean>;
+}
+
+export type SpeechRecognitionCtor = (new () => SpeechRecognitionLike) & SpeechRecognitionStaticLike;
 
 declare global {
   interface Window {

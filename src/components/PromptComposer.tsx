@@ -2,7 +2,7 @@ import { ExternalLink, Loader2, Mic, MicOff, Send, Square } from "lucide-react";
 import type { Strings } from "@lib/i18n";
 import type { Language } from "@lib/schema";
 
-export type VoiceState = "idle" | "listening" | "unsupported" | "denied" | "error";
+export type VoiceState = "idle" | "listening" | "unsupported" | "denied" | "error" | "exhausted";
 
 interface PromptComposerProps {
   t: Strings;
@@ -14,6 +14,8 @@ interface PromptComposerProps {
   busy: boolean;
   canCancel: boolean;
   voiceState: VoiceState;
+  /** Unfinalized words from the speech engine (shown muted/italic). */
+  interimText?: string;
   onToggleVoice: () => void;
   onOpenMicPage: () => void;
 }
@@ -28,6 +30,7 @@ export function PromptComposer({
   busy,
   canCancel,
   voiceState,
+  interimText = "",
   onToggleVoice,
   onOpenMicPage,
 }: PromptComposerProps) {
@@ -62,6 +65,7 @@ export function PromptComposer({
             disabled={busy || voiceState === "unsupported"}
             aria-pressed={listening}
             title={listening ? t.listening : t.voice}
+            aria-label={listening ? t.listening : t.voice}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
               listening
                 ? "border-red-400/60 bg-red-500/15 text-red-200"
@@ -96,20 +100,49 @@ export function PromptComposer({
         </div>
       </div>
 
+      {/* Polite live region: announces listening state + interim (unfinalized)
+          words to assistive tech, and shows them muted/italic visually. */}
+      <div aria-live="polite" aria-atomic="true">
+        {listening ? (
+          <p className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 rounded-lg border border-cyan-400/25 bg-cyan-500/[0.06] px-3 py-1.5 text-[11px] leading-snug">
+            <span className="inline-flex shrink-0 items-center gap-1 font-semibold text-cyan-200">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-300" aria-hidden="true" />
+              {t.listening}
+            </span>
+            {interimText ? (
+              <span
+                className="italic text-slate-400"
+                title={t.micListeningHint}
+              >
+                {interimText}
+              </span>
+            ) : (
+              <span className="text-slate-500">{t.micListeningHint}</span>
+            )}
+          </p>
+        ) : null}
+      </div>
+
       {voiceState === "unsupported" ? (
-        <p className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+        <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
           {t.micUnsupported}
         </p>
       ) : null}
 
       {voiceState === "error" ? (
-        <p className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+        <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
           {t.micError}
         </p>
       ) : null}
 
+      {voiceState === "exhausted" ? (
+        <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+          {t.micRetriesExhausted}
+        </p>
+      ) : null}
+
       {voiceState === "denied" ? (
-        <div className="space-y-2 rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2.5 text-[11px] text-amber-100">
+        <div role="status" className="space-y-2 rounded-lg border border-amber-400/40 bg-amber-500/10 px-3 py-2.5 text-[11px] text-amber-100">
           <p>{t.micDenied}</p>
           <button
             type="button"

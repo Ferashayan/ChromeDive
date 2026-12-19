@@ -22,7 +22,7 @@ import {
   type Settings,
   type SidepanelToBgMessage,
 } from "@lib/schema";
-import type { SpeechRecognitionLike } from "../../src/types/speech";
+import type { SpeechRecognitionCtor, SpeechRecognitionLike } from "../../src/types/speech";
 
 const BUSY_STATES: ReadonlySet<AgentState> = new Set([
   "PERCEIVING",
@@ -38,6 +38,11 @@ const ANNOUNCE_KEY: Partial<Record<AgentState, UiKey>> = {
   DONE: "announceDone",
   ERROR: "announceError",
 };
+/** Consecutive unexpected engine ends (with no speech) before giving up. */
+const MAX_VOICE_RESTARTS = 3;
+/** Base backoff between auto-restarts; grows linearly with the attempt count. */
+const VOICE_RESTART_BACKOFF_MS = 250;
+const PROMPT_MAX_LENGTH = 1000;
 
 async function sendToBg(message: SidepanelToBgMessage): Promise<Record<string, unknown> | null> {
   try {
@@ -55,6 +60,7 @@ export default function App() {
   const [mode, setMode] = useState<AgentMode>("guide");
   const [prompt, setPrompt] = useState("");
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
+  const [interimText, setInterimText] = useState("");
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -62,10 +68,26 @@ export default function App() {
   const basePromptRef = useRef("");
   const prevStateRef = useRef<AgentState | null>(null);
   const settingsTriggerRef = useRef<HTMLElement | null>(null);
+  /** Text committed by previous recognition sessions (base prompt + finals). */
+  const committedRef = useRef("");
+  /** Latest unfinalized words, shown muted/italic and committed on session end. */
+  const interimRef = useRef("");
+  /** True while the user wants dictation active (drives auto-restart on end). */
+  const wantListeningRef = useRef(false);
+  /** Consecutive auto-restart attempts since the last recognized speech. */
+  const restartsRef = useRef(0);
+  const restartTimerRef = useRef<number | null>(null);
+  /** null = not probed yet; false = use default engine; true = on-device available. */
+  const preferLocalRef = useRef<boolean | null>(null);
+  const languageRef = useRef(settings.language);
 
   const language = settings.language;
   const t = useMemo(() => getStrings(language), [language]);
   const dir = language === "ar" ? "rtl" : "ltr";
+
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
 
   /* ------------------------------ settings ------------------------------ */
   useEffect(() => {
@@ -109,17 +131,235 @@ export default function App() {
   const siteAccess = snapshot?.siteAccess ?? "needs_permission";
 
   /* -------------------------------- voice -------------------------------- */
-  const stopVoice = useCallback(() => {
-    recognitionRef.current?.abort();
-    recognitionRef.current = null;
-    setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
+  const clearRestartTimer = useCallback(() => {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
   }, []);
 
-  useEffect(() => () => recognitionRef.current?.abort(), []);
+  /** Hard stop: user submitted a plan, cancelled, or the panel unmounted. */
+  const stopVoice = useCallback(() => {
+    wantListeningRef.current = false;
+    clearRestartTimer();
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    try {
+      recognition?.abort();
+    } catch {
+      /* already ended */
+    }
+    interimRef.current = "";
+    setInterimText("");
+    setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
+  }, [clearRestartTimer]);
+
+  useEffect(
+    () => () => {
+      wantListeningRef.current = false;
+      if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+      try {
+        recognitionRef.current?.abort();
+      } catch {
+        /* already ended */
+      }
+      recognitionRef.current = null;
+    },
+    [],
+  );
+
+  /**
+   * Creates and starts one recognition session. The engine ends after each
+   * utterance/silence (continuous=false is the most reliable mode across
+   * Chrome builds), so `onend` re-invokes this while the user still wants
+   * listening — giving continuous dictation with a bounded retry cap.
+   */
+  const startRecognition = useCallback(() => {
+    const Ctor: SpeechRecognitionCtor | undefined =
+      window.SpeechRecognition ?? window.webkitSpeechRecognition;
+    if (!Ctor) {
+      wantListeningRef.current = false;
+      setVoiceState("unsupported");
+      return;
+    }
+    const langTag = languageRef.current === "ar" ? "ar-SA" : "en-US";
+    const recognition = new Ctor();
+    recognition.lang = langTag;
+    recognition.continuous = false;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+
+    let sessionFinal = "";
+    let sessionInterim = "";
+
+    recognition.onresult = (event) => {
+      if (recognitionRef.current !== recognition) return;
+      let finals = "";
+      let interim = "";
+      for (let i = 0; i < event.results.length; i++) {
+        const result = event.results[i];
+        if (!result) continue;
+        const text = result[0]?.transcript ?? "";
+        if (result.isFinal) finals += text;
+        else interim += text;
+      }
+      sessionFinal = finals;
+      sessionInterim = interim;
+      if (finals || interim) restartsRef.current = 0;
+      const pending = interim.trim();
+      interimRef.current = pending;
+      setInterimText(pending);
+      // The textarea shows finalized text only; interim words render muted and
+      // italic in the live preview until the engine finalizes them.
+      setPrompt((committedRef.current + finals).slice(0, PROMPT_MAX_LENGTH));
+    };
+
+    recognition.onerror = (event) => {
+      if (recognitionRef.current !== recognition) return;
+      if (event.error === "no-speech") {
+        // Silence timeout: `onend` decides whether to auto-restart.
+        return;
+      }
+      if (event.error === "aborted") {
+        // Our own stop()/abort() keeps wantListeningRef false; an unexpected
+        // abort while listening is handled by the auto-restart in `onend`.
+        if (!wantListeningRef.current) {
+          setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
+        }
+        return;
+      }
+      // Fatal for this dictation: stop wanting to listen so `onend` won't loop.
+      wantListeningRef.current = false;
+      clearRestartTimer();
+      if (
+        event.error === "not-allowed" ||
+        event.error === "service-not-allowed" ||
+        event.error === "audio-capture"
+      ) {
+        setVoiceState("denied");
+      } else {
+        // network / language-not-supported / other engine failures
+        setVoiceState("error");
+      }
+    };
+
+    recognition.onend = () => {
+      if (recognitionRef.current !== recognition) return;
+      recognitionRef.current = null;
+      // Carry this session's text into the next one instead of overwriting it.
+      const hadSpeech = Boolean(sessionFinal || sessionInterim);
+      committedRef.current = (committedRef.current + sessionFinal + sessionInterim).slice(
+        0,
+        PROMPT_MAX_LENGTH,
+      );
+      interimRef.current = "";
+      setInterimText("");
+      if (hadSpeech) setPrompt(committedRef.current);
+      if (!wantListeningRef.current) {
+        setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
+        return;
+      }
+      if (restartsRef.current >= MAX_VOICE_RESTARTS) {
+        wantListeningRef.current = false;
+        setVoiceState("exhausted");
+        return;
+      }
+      restartsRef.current += 1;
+      const delay = VOICE_RESTART_BACKOFF_MS * restartsRef.current;
+      restartTimerRef.current = window.setTimeout(() => {
+        restartTimerRef.current = null;
+        if (wantListeningRef.current && recognitionRef.current === null) startRecognition();
+      }, delay);
+    };
+
+    recognitionRef.current = recognition;
+
+    const startEngine = (): boolean => {
+      try {
+        recognition.start();
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const begin = async (): Promise<void> => {
+      // Experimental on-device speech (Chrome 138+): opt in automatically only
+      // when the engine reports on-device recognition is already "available"
+      // for this language and the instance exposes `processLocally`. We avoid
+      // adding a settings toggle (would touch SettingsSchema); on any probe or
+      // start failure we fall back silently to the default cloud-backed engine.
+      if (preferLocalRef.current === null) {
+        preferLocalRef.current = false;
+        const staticAvailable = Ctor.available;
+        const instanceAvailable = recognition.available;
+        const availableFn =
+          typeof staticAvailable === "function"
+            ? staticAvailable.bind(Ctor)
+            : typeof instanceAvailable === "function"
+              ? instanceAvailable.bind(recognition)
+              : null;
+        if (availableFn && "processLocally" in recognition) {
+          try {
+            const availability = await availableFn({ langs: [langTag], processLocally: true });
+            preferLocalRef.current = availability === "available";
+          } catch {
+            preferLocalRef.current = false;
+          }
+        }
+      }
+      if (!wantListeningRef.current) {
+        if (recognitionRef.current === recognition) recognitionRef.current = null;
+        return;
+      }
+      if (recognitionRef.current !== recognition) return;
+      if (preferLocalRef.current) {
+        try {
+          recognition.processLocally = true;
+        } catch {
+          preferLocalRef.current = false;
+        }
+      }
+      let started = startEngine();
+      if (!started && preferLocalRef.current) {
+        // Local engine refused to start — retry once on the default engine.
+        preferLocalRef.current = false;
+        try {
+          recognition.processLocally = false;
+        } catch {
+          /* ignore */
+        }
+        if (wantListeningRef.current && recognitionRef.current === recognition) {
+          started = startEngine();
+        }
+      }
+      if (!started) {
+        if (recognitionRef.current === recognition) recognitionRef.current = null;
+        wantListeningRef.current = false;
+        setVoiceState("idle");
+      }
+    };
+    void begin();
+  }, [clearRestartTimer]);
 
   const toggleVoice = useCallback(() => {
     if (voiceState === "listening") {
-      recognitionRef.current?.stop();
+      wantListeningRef.current = false;
+      clearRestartTimer();
+      const recognition = recognitionRef.current;
+      if (recognition) {
+        try {
+          recognition.stop();
+        } catch {
+          // Not started yet (still probing availability): drop it so `begin`
+          // bails out and the next toggle starts fresh.
+          if (recognitionRef.current === recognition) recognitionRef.current = null;
+          interimRef.current = "";
+          setInterimText("");
+        }
+      }
+      setVoiceState("idle");
       return;
     }
     const Ctor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
@@ -127,49 +367,15 @@ export default function App() {
       setVoiceState("unsupported");
       return;
     }
-    const recognition = new Ctor();
-    recognition.lang = language === "ar" ? "ar-SA" : "en-US";
-    recognition.continuous = false;
-    recognition.interimResults = true;
-    recognition.maxAlternatives = 1;
     basePromptRef.current = prompt.trim() ? `${prompt.trimEnd()} ` : "";
-
-    recognition.onresult = (event) => {
-      let transcript = "";
-      for (let i = 0; i < event.results.length; i++) {
-        const result = event.results[i];
-        if (result) transcript += result[0]?.transcript ?? "";
-      }
-      setPrompt((basePromptRef.current + transcript).slice(0, 1000));
-    };
-    recognition.onerror = (event) => {
-      if (
-        event.error === "not-allowed" ||
-        event.error === "service-not-allowed" ||
-        event.error === "audio-capture"
-      ) {
-        setVoiceState("denied");
-      } else if (event.error === "no-speech" || event.error === "aborted") {
-        setVoiceState("idle");
-      } else {
-        // network / language-not-supported / other engine failures
-        setVoiceState("error");
-      }
-    };
-    recognition.onend = () => {
-      recognitionRef.current = null;
-      setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
-    };
-
-    recognitionRef.current = recognition;
-    try {
-      recognition.start();
-      setVoiceState("listening");
-    } catch {
-      recognitionRef.current = null;
-      setVoiceState("idle");
-    }
-  }, [language, prompt, voiceState]);
+    committedRef.current = basePromptRef.current;
+    restartsRef.current = 0;
+    preferLocalRef.current = null;
+    wantListeningRef.current = true;
+    setInterimText("");
+    setVoiceState("listening");
+    startRecognition();
+  }, [clearRestartTimer, prompt, startRecognition, voiceState]);
 
   const openMicPage = useCallback(() => {
     void browser.tabs.create({ url: browser.runtime.getURL("/permission.html") });
@@ -306,6 +512,7 @@ export default function App() {
           busy={busy}
           canCancel={busy}
           voiceState={voiceState}
+          interimText={interimText}
           onToggleVoice={toggleVoice}
           onOpenMicPage={openMicPage}
         />
