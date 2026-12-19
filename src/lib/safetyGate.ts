@@ -269,6 +269,44 @@ export function originMatches(
   return a !== null && b !== null && a === b;
 }
 
+/**
+ * Full web origin (`scheme://host[:port]`) of an http(s) URL, or null for any
+ * other scheme / unparseable / missing URL. `URL.origin` lowercases the host
+ * and drops default ports (`:443` for https, `:80` for http).
+ *
+ * Unlike Chrome match patterns (which reject ports and match every port on a
+ * host), the same-origin policy INCLUDES the port: `http://localhost:3000` and
+ * `http://localhost:8081` are different origins. The ORIGIN_CHANGED re-gate
+ * must compare this value, never the port-less permission pattern.
+ */
+export function webOriginForUrl(url: string | null | undefined): string | null {
+  if (typeof url !== "string" || url.length === 0) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True only when the run's expected origin is known AND the tab's current URL
+ * is a known http(s) origin that differs from it (scheme, host or port).
+ * Unknown/missing current URLs (hidden tab URL — no activeTab/host access)
+ * return false: never fail closed on no signal.
+ */
+export function hasOriginDrifted(
+  expectedOrigin: string | null | undefined,
+  currentUrl: string | null | undefined,
+): boolean {
+  const expected = webOriginForUrl(expectedOrigin);
+  if (expected === null) return false;
+  const current = webOriginForUrl(currentUrl);
+  if (current === null) return false;
+  return expected !== current;
+}
+
 /* -------------------------------------------------------------------------- */
 /*  Typed-value secret / credential heuristic                                 */
 /* -------------------------------------------------------------------------- */

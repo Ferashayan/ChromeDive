@@ -15,6 +15,8 @@ import {
 } from "@lib/llm";
 import {
   evaluateSafetyGate,
+  hasOriginDrifted,
+  webOriginForUrl,
   evaluateTargetPresence,
   originMatches,
   type TargetResolution,
@@ -599,16 +601,17 @@ async function stopTracking(tabId: number | null): Promise<void> {
  * this run started on. Never true when either origin is unknown (hidden URL —
  * no activeTab/host permission): a URL we cannot see must not fail closed.
  *
- * Compared against `runOrigin` (captured at plan start, never overwritten by
- * tab switches / GET_STATE polls) with `targetOrigin` as fallback.
+ * Compared against `runOrigin` (full web origin INCLUDING port, captured at
+ * plan start, never overwritten by tab switches / GET_STATE polls) with
+ * `targetOrigin` (port-less permission pattern) only as a fallback.
+ * Round-25: comparing the port-less pattern origin let a navigation from
+ * http://host:3000 to http://host:8081 pass the re-gate.
  */
 async function hasOriginChanged(): Promise<boolean> {
   const expected = session.runOrigin ?? session.targetOrigin;
   if (!expected) return false;
   const tab = await getActiveTab();
-  const current = originForUrl(tab?.url);
-  if (!current) return false;
-  return !originMatches(expected, current);
+  return hasOriginDrifted(expected, tab?.url);
 }
 
 /**
@@ -652,8 +655,11 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   }
 
   session = { ...createEmptySession(), tabId: tab.id, mode, state: "PERCEIVING" };
+  // targetOrigin stays the port-less Chrome match-pattern origin (used for
+  // permissions.contains/request); runOrigin is the full web origin (with
+  // port) used by the ORIGIN_CHANGED re-gate.
   session.targetOrigin = originForUrl(tab.url);
-  session.runOrigin = session.targetOrigin;
+  session.runOrigin = webOriginForUrl(tab.url);
   session.siteAccess = await computeSiteAccess(tab.url);
   broadcast();
 

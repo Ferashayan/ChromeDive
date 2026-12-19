@@ -3,10 +3,12 @@ import {
   containsSensitiveSecretLike,
   evaluateSafetyGate,
   evaluateTargetPresence,
+  hasOriginDrifted,
   isSensitiveField,
   matchesSensitiveKeyword,
   normalizeArabic,
   originMatches,
+  webOriginForUrl,
 } from "@lib/safetyGate";
 import { guardMode } from "@lib/executor";
 import type { ActionStep, AgentMode, ElementMeta, SafetyDecision } from "@lib/schema";
@@ -617,6 +619,46 @@ describe("origin re-gate after navigation", () => {
     expect(originMatches("https://example.com", undefined)).toBe(false);
     expect(originMatches("", "")).toBe(false);
     expect(originMatches("   ", "https://example.com")).toBe(false);
+  });
+
+  it("webOriginForUrl keeps the port (same-origin policy) and normalizes defaults", () => {
+    expect(webOriginForUrl("http://127.0.0.1:4321/shop")).toBe("http://127.0.0.1:4321");
+    expect(webOriginForUrl("http://localhost:3000/a/b?x=1#h")).toBe("http://localhost:3000");
+    expect(webOriginForUrl("https://Example.com:443/x")).toBe("https://example.com");
+    expect(webOriginForUrl("http://example.com:80/")).toBe("http://example.com");
+    expect(webOriginForUrl("https://example.com:8443/x")).toBe("https://example.com:8443");
+    expect(webOriginForUrl("chrome://settings")).toBeNull();
+    expect(webOriginForUrl("about:blank")).toBeNull();
+    expect(webOriginForUrl("not a url")).toBeNull();
+    expect(webOriginForUrl("")).toBeNull();
+    expect(webOriginForUrl(undefined)).toBeNull();
+    expect(webOriginForUrl(null)).toBeNull();
+  });
+
+  it("hasOriginDrifted catches a port change (same host, different service)", () => {
+    // Before round 25 the re-gate compared port-less pattern origins
+    // ("http://localhost"), so this navigation was treated as same-origin.
+    expect(hasOriginDrifted("http://localhost:3000", "http://localhost:3001/app")).toBe(true);
+    expect(hasOriginDrifted("http://127.0.0.1:4321", "http://127.0.0.1:9999/shop")).toBe(true);
+  });
+
+  it("hasOriginDrifted stays false on same-origin navigation and default-port equivalence", () => {
+    expect(hasOriginDrifted("http://127.0.0.1:4321", "http://127.0.0.1:4321/other/path?q=1")).toBe(false);
+    expect(hasOriginDrifted("https://example.com", "https://example.com:443/x")).toBe(false);
+    expect(hasOriginDrifted("https://example.com:443", "https://example.com/x")).toBe(false);
+    expect(hasOriginDrifted("http://example.com", "http://example.com:80/")).toBe(false);
+  });
+
+  it("hasOriginDrifted catches scheme/host changes and fails open on unknown URLs", () => {
+    expect(hasOriginDrifted("https://example.com", "http://example.com/")).toBe(true);
+    expect(hasOriginDrifted("https://example.com", "https://evil.example/")).toBe(true);
+    expect(hasOriginDrifted("https://example.com", "https://shop.example.com/")).toBe(true);
+    // Hidden tab URL / unknown origin: no signal, never fail closed.
+    expect(hasOriginDrifted("https://example.com", undefined)).toBe(false);
+    expect(hasOriginDrifted("https://example.com", "")).toBe(false);
+    expect(hasOriginDrifted("https://example.com", "chrome://extensions")).toBe(false);
+    expect(hasOriginDrifted(null, "https://example.com")).toBe(false);
+    expect(hasOriginDrifted("", "https://example.com")).toBe(false);
   });
 });
 
