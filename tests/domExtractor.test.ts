@@ -9,6 +9,7 @@ import {
   extractElementMeta,
   hashSnapshotSignatures,
   pickLabelSource,
+  pseudoContentText,
   shouldSkipHiddenAncestor,
   tableContextForCell,
   type AncestorVisibilityDescriptor,
@@ -273,6 +274,87 @@ describe("extractElementMeta (label parity with snapshot)", () => {
     expect(extractElementMeta(fakeElement({ "aria-describedby": "help-1" }, { root })).label).toBe(
       "Press to submit order",
     );
+  });
+});
+
+describe("pseudoContentText + aria-describedby gate metadata (round 25)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubPseudo(contentByPseudo: Record<string, string>): void {
+    vi.stubGlobal("Document", LocalDocument);
+    vi.stubGlobal("window", {
+      getComputedStyle: (_el: unknown, pseudo?: string) => ({
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+        pointerEvents: "auto",
+        content: contentByPseudo[pseudo ?? ""] ?? "none",
+      }),
+    });
+  }
+
+  class LocalDocument {
+    private readonly byId: Map<string, { innerText: string }>;
+    constructor(byId: Record<string, string>) {
+      this.byId = new Map(Object.entries(byId).map(([key, value]) => [key, { innerText: value }]));
+    }
+    getElementById(id: string): { innerText: string } | null {
+      return this.byId.get(id) ?? null;
+    }
+  }
+
+  function fakeElement(
+    attrs: Record<string, string>,
+    opts: { id?: string; text?: string; root?: LocalDocument } = {},
+  ): HTMLElement {
+    const root = opts.root ?? new LocalDocument({});
+    return {
+      tagName: "BUTTON",
+      id: opts.id ?? "",
+      innerText: opts.text ?? "",
+      textContent: opts.text ?? "",
+      hidden: false,
+      parentElement: null,
+      getAttribute: (name: string) => attrs[name] ?? null,
+      hasAttribute: (name: string) => name in attrs,
+      getBoundingClientRect: () => ({ width: 80, height: 24 }),
+      getRootNode: () => root,
+    } as unknown as HTMLElement;
+  }
+
+  it("extracts quoted ::before / ::after CSS content and ignores non-string content", () => {
+    stubPseudo({ "::before": '"Delete account"' });
+    expect(pseudoContentText({} as HTMLElement)).toBe("Delete account");
+
+    stubPseudo({ "::before": '"Delete" " account"', "::after": "' now'" });
+    expect(pseudoContentText({} as HTMLElement)).toBe("Delete account now");
+
+    stubPseudo({ "::before": '"Say \\"hi\\""' });
+    expect(pseudoContentText({} as HTMLElement)).toBe('Say "hi"');
+
+    stubPseudo({ "::before": "none", "::after": "normal" });
+    expect(pseudoContentText({} as HTMLElement)).toBe("");
+
+    stubPseudo({ "::before": "url(icon.png)", "::after": "counter(item)" });
+    expect(pseudoContentText({} as HTMLElement)).toBe("");
+  });
+
+  it("extractElementMeta surfaces pseudo content on the element meta", () => {
+    stubPseudo({ "::before": '"Delete account"' });
+    const meta = extractElementMeta(fakeElement({ id: "x" }, { id: "x" }));
+    expect(meta.pseudo).toBe("Delete account");
+  });
+
+  it("extractElementMeta surfaces aria-describedby as ariaLabel when no aria-label/labelledby exists", () => {
+    stubPseudo({});
+    const root = new LocalDocument({ "desc-1": "Delete account permanently" });
+    const meta = extractElementMeta(
+      fakeElement({ "aria-describedby": "desc-1" }, { text: "Continue", root }),
+    );
+    expect(meta.label).toBe("Continue");
+    expect(meta.ariaLabel).toBe("Delete account permanently");
   });
 });
 

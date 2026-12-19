@@ -545,6 +545,8 @@ export function evaluateSafetyGate(
       elementMeta.ariaLabel,
       elementMeta.title,
       elementMeta.placeholder,
+      // Round-25: CSS ::before / ::after content (visible text not in innerText).
+      elementMeta.pseudo,
     ].filter((v): v is string => typeof v === "string" && v.length > 0);
     const attrStrings = [elementMeta.name, elementMeta.id].filter(
       (v): v is string => typeof v === "string" && v.length > 0,
@@ -559,6 +561,20 @@ export function evaluateSafetyGate(
 
     for (const value of visibleStrings) {
       if (matchesSensitiveKeyword(value)) return sensitiveKeywordDecision();
+    }
+
+    // Round-25: a `type` step into a <select> chooses an option by its visible
+    // text (or value). A benign select label ("Action", "Choose…") can hide a
+    // destructive option ("Delete account"), so the chosen option text is
+    // checked like a visible keyword. Applies to <select> only — typing the
+    // words "delete account" into a notes/text field is ordinary text.
+    if (
+      step.type === "type" &&
+      typeof step.text === "string" &&
+      (elementMeta.role === "select" || elementMeta.tag.toLowerCase() === "select") &&
+      matchesSensitiveKeyword(step.text)
+    ) {
+      return sensitiveKeywordDecision();
     }
 
     const hasVisibleLabel = visibleStrings.some((v) => v.trim().length > 0);

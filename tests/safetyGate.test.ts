@@ -537,6 +537,39 @@ describe("round-25 adversarial normalization + lexicon expansion", () => {
     }
   });
 
+  it("flags CSS ::before/::after pseudo content as a visible label (label spoofing)", () => {
+    // Visible DOM text is benign, but the painted CSS content says Delete.
+    const viaPseudo = evaluateSafetyGate(
+      step(),
+      meta({ label: "Continue", text: "Continue", pseudo: "Delete account" }),
+      "act",
+    );
+    expect(viaPseudo.decision).toBe("require_confirm");
+    expect(viaPseudo.reasonCode).toBe("SENSITIVE_KEYWORD");
+
+    // Icon-only control: no DOM text, sensitive id, benign visible pseudo label.
+    const spoofedId = evaluateSafetyGate(
+      step(),
+      meta({ label: "", text: "", id: "btn-delete", pseudo: "Continue" }),
+      "act",
+    );
+    expect(spoofedId.decision).toBe("require_confirm");
+    expect(spoofedId.reasonCode).toBe("SPOOFED_LABEL_ATTR");
+
+    // Benign pseudo content stays allowed.
+    expect(evaluateSafetyGate(step(), meta({ label: "Save", text: "Save", pseudo: "✓" }), "act").decision).toBe("allow");
+  });
+
+  it("flags a hidden sensitive aria-describedby surfaced as ariaLabel on a benign button", () => {
+    const decision = evaluateSafetyGate(
+      step(),
+      meta({ label: "Continue", text: "Continue", ariaLabel: "Delete account permanently" }),
+      "act",
+    );
+    expect(decision.decision).toBe("require_confirm");
+    expect(decision.reasonCode).toBe("SENSITIVE_KEYWORD");
+  });
+
   it("keeps ordinary text and identifiers non-secret", () => {
     for (const text of [
       "MyPassword",
@@ -747,7 +780,8 @@ describe("Safety Gate precedence matrix", () => {
   // evaluation order in evaluateSafetyGate:
   //   non-mutating step (ask_confirm / done / highlight / scroll)
   //   -> guide lock -> sensitive field block -> high risk
-  //   -> visible sensitive keyword -> spoofed label/attr (id/name keyword)
+  //   -> visible sensitive keyword (+ chosen <select> option text, round 25)
+  //   -> spoofed label/attr (id/name keyword)
   //   -> disabled -> hidden -> click on sensitive field
   //   -> SENSITIVE_VALUE (typed secret) -> allow.
   const notesMeta = meta({ role: "input", tag: "input", label: "Notes", text: "" });
@@ -877,6 +911,48 @@ describe("Safety Gate precedence matrix", () => {
       mode: "act",
       decision: "require_confirm",
       reasonCode: "SENSITIVE_KEYWORD",
+    },
+
+    // --- 4b. Chosen <select> option text is a visible keyword (round 25) -----
+    {
+      name: "benign-labelled select + destructive option text -> SENSITIVE_KEYWORD",
+      step: step({ type: "type", text: "Delete account" }),
+      meta: meta({ role: "select", tag: "select", label: "Action", text: "" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_KEYWORD",
+    },
+    {
+      name: "select option keyword beats disabled target",
+      step: step({ type: "type", text: "Delete account" }),
+      meta: meta({ role: "select", tag: "select", label: "Action", text: "", disabled: true }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_KEYWORD",
+    },
+    {
+      name: "high risk beats select option keyword",
+      step: step({ type: "type", text: "Delete account", riskLevel: "high" }),
+      meta: meta({ role: "select", tag: "select", label: "Action", text: "" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "HIGH_RISK_STEP",
+    },
+    {
+      name: "benign select option stays allowed",
+      step: step({ type: "type", text: "Meals" }),
+      meta: meta({ role: "select", tag: "select", label: "Category", text: "" }),
+      mode: "act",
+      decision: "allow",
+      reasonCode: "ALLOWED",
+    },
+    {
+      name: "typing sensitive words into a text field is ordinary text (not select)",
+      step: step({ type: "type", text: "Delete account" }),
+      meta: meta({ role: "input", tag: "input", label: "Notes", text: "" }),
+      mode: "act",
+      decision: "allow",
+      reasonCode: "ALLOWED",
     },
 
     // --- 5. Spoofed label/attr: benign visible label + sensitive id/name ----
