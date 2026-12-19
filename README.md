@@ -179,10 +179,11 @@ chromedive/
 | --- | --- |
 | `pnpm dev` | WXT dev server with HMR |
 | `pnpm build` | Production build → `.output/chrome-mv3` |
-| `pnpm zip` | Build + zip for distribution |
+| `pnpm zip` | Production build + distribution zip (`.output/chromedive-<version>-chrome.zip`) |
 | `pnpm typecheck` | `tsc --noEmit` (strict) |
 | `pnpm test` | `vitest run` — schema, Safety Gate, Demo Mock tests |
-| `pnpm eval -- --demo` | Keyless eval baseline with Demo Mock plans (see [Evaluation](#evaluation)) |
+| `pnpm eval -- --demo` | Keyless eval baseline with Demo Mock plans against the production build (see [Evaluation](#evaluation)) |
+| `pnpm eval:demo` | Builds the test-only eval extension and runs the keyless Demo Mock suite (`--repeat 1`) against a throwaway Chromium profile; extra flags (e.g. `--headed`, `--tasks`, `--fail-under`) are forwarded to `eval/run.mjs` |
 | `pnpm eval:setup` | One-time headed window to store the Fireworks key in the eval profile and grant `http://127.0.0.1/*` |
 | `pnpm eval -- --models m1,m2 --tag <name>` | Live model-vs-model eval run (key read from the eval profile, never from env) |
 
@@ -194,16 +195,17 @@ chromedive/
 2. `pnpm typecheck` (strict `tsc --noEmit`)
 3. `pnpm test` (Vitest)
 4. `pnpm build` (WXT production build)
-5. A manifest guard script that fails the build if required permissions drift from `["activeTab","scripting","sidePanel","storage"]`, `tabs` / `<all_urls>` / `chrome.debugger` / auto-registered `content_scripts` appear, `side_panel.default_path` changes, or any expected asset (`permission.html`, `sidepanel.html`, `content-scripts/content.js` + `.css`) is missing
-6. Uploads `.output/chrome-mv3` as the `chromedive-chrome-mv3` workflow artifact (14-day retention)
+5. `pnpm zip` — packages the production build into `.output/chromedive-<version>-chrome.zip`
+6. A manifest guard script that fails the build if required permissions drift from `["activeTab","scripting","sidePanel","storage"]`, `tabs` / `<all_urls>` / `chrome.debugger` / auto-registered `content_scripts` appear, `host_permissions` is added to the production manifest, `side_panel.default_path` changes, or any expected asset (`permission.html`, `sidepanel.html`, `background.js`, `content-scripts/content.js` + `.css`) is missing
+7. Uploads `.output/chrome-mv3` as the `chromedive-chrome-mv3` workflow artifact and `.output/*.zip` as the `chromedive-zip` artifact (both `if-no-files-found: error`, 14-day retention)
 
-A second job, `eval-demo` (`needs: verify`), smoke-tests the evaluation harness on Linux: it installs Playwright's Chromium, builds the test-only extension (`wxt build -c wxt.evaltest.config.ts`, which adds `http://127.0.0.1/*` host access), runs `node eval/run.mjs --demo` headlessly against the local fixtures, and uploads `eval/results/ci-demo-*.{json,md}` as the `eval-demo-report` artifact (`if: always()`, 14-day retention). Demo Mock is not goal-aware, so some tasks are expected to fail; the runner still exits 0 without `--fail-under`, and the job therefore gates on the harness running, not on the demo pass rate.
+A second job, `eval-demo` (`needs: verify`), smoke-tests the evaluation harness on Linux: it installs Playwright's Chromium, builds the test-only extension (`wxt build -c wxt.evaltest.config.ts`, which adds `host_permissions: ["http://127.0.0.1/*"]`), runs a second manifest guard that verifies the evaltest manifest has exactly those `host_permissions`, exactly the four production permissions, no `<all_urls>` / `debugger` / `tabs` / auto-registered `content_scripts`, and the same assets (so the test-only build can never drift into the production config), then runs `node eval/run.mjs --demo` headlessly against the local fixtures and uploads `eval/results/ci-demo-*.{json,md}` as the `eval-demo-report` artifact (`if: always()`, 14-day retention). Demo Mock is not goal-aware, so some tasks are expected to fail; the runner still exits 0 without `--fail-under`, and the job therefore gates on the harness running, not on the demo pass rate.
 
 ---
 
 ## Evaluation
 
-ChromeDive ships a small, offline, reproducible browser-agent benchmark modeled on WebArena / OSWorld: 13 tasks across spreadsheet, shop, form, prompt-injection and tricky-DOM fixtures, driven through the real Side Panel message protocol in a Playwright-launched Chromium.
+ChromeDive ships a small, offline, reproducible browser-agent benchmark modeled on WebArena / OSWorld: 27 tasks across spreadsheet, shop, form, prompt-injection, tricky-DOM, clickjacking and dialog fixtures, driven through the real Side Panel message protocol in a Playwright-launched Chromium.
 
 - **[`eval/README.md`](eval/README.md)** — task format, check types, CLI flags, metrics and how to run the harness.
 - **[`docs/EVAL_LOG.md`](docs/EVAL_LOG.md)** — every experiment iteration: hypothesis → change → measurement (pass rate, plan latency, total time, Safety Gate confirmations).
@@ -216,6 +218,7 @@ pnpm build                                  # production build → .output/chrom
 pnpm eval:setup                             # one-time, headed: paste the Fireworks key in the
                                             # Side Panel Settings and click "Grant access to this site"
 pnpm eval -- --demo                         # keyless Demo Mock baseline (no key needed)
+pnpm eval:demo                              # test-only build + demo baseline on a throwaway profile (no setup)
 pnpm eval -- --models accounts/fireworks/models/deepseek-v4p1-flash,accounts/fireworks/models/glm-5p3-flash --tag models-v1
 ```
 

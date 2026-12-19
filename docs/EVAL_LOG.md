@@ -197,3 +197,29 @@ schema.test.ts 5×6, eval README/tasks/server 3×4×10, App/PromptComposer 8×9�
 - Live model comparison still blocked: the key stored in the eval profile is rejected by Fireworks with HTTP 401 "The API key you provided is invalid." → paste a valid key via `pnpm eval:setup` and run `pnpm eval -- --models deepseek-v4p1-flash,glm-5p3-flash --repeat 3`.
 
 **Next:** tournament round 2 — 10 new competing agents on top of this merged state.
+
+---
+
+## Iteration 4 — round 2 CI / release / packaging
+
+No extension code changed; packaging and CI hardening only.
+
+- **CI `verify` job:** after `pnpm build`, runs `pnpm zip` (distribution zip
+  `.output/chromedive-<version>-chrome.zip`) and uploads it as the
+  `chromedive-zip` artifact
+  (`if-no-files-found: error`, 14-day retention) alongside
+  `chromedive-chrome-mv3`. The production manifest guard still enforces
+  permissions exactly `["activeTab","scripting","sidePanel","storage"]` and no
+  `host_permissions`.
+- **CI `eval-demo` job:** new manifest guard on
+  `eval/.output-evaltest/chrome-mv3/manifest.json` — `host_permissions` must be
+  exactly `["http://127.0.0.1/*"]`, `permissions` exactly the four production
+  permissions, no `<all_urls>`/`debugger`/`tabs`/auto-registered
+  `content_scripts`, and the same asset set as production.
+- **`pnpm eval:demo`:** `eval/demo.mjs` builds the evaltest extension, creates a
+  throwaway profile directory (the runner requires `--profile` to exist), and
+  runs `eval/run.mjs --demo --repeat 1`; extra flags are forwarded.
+- **Measurement:** Demo Mock baseline unchanged at 11/27 (40.7%), 0 timeouts;
+  typecheck, 102 unit tests, build, evaltest build, both manifest guards and
+  `pnpm zip` verified locally on Windows. Linux CI run remains unverified until
+  pushed.

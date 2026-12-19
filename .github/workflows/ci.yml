@@ -45,6 +45,12 @@ jobs:
       - name: Production build (WXT)
         run: pnpm build
 
+      - name: Package extension (WXT zip)
+        # Rebuilds into .output/chrome-mv3 and writes the store-ready zip
+        # (.output/chromedive-<version>-chrome.zip). The manifest guard below
+        # then validates the exact build that gets uploaded.
+        run: pnpm zip
+
       - name: Verify MV3 manifest constraints
         run: |
           node - <<'NODE'
@@ -85,6 +91,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload packaged extension (zip)
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromedive-zip
+          path: .output/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
   eval-demo:
     name: Eval harness (demo mock, headless)
     needs: verify
@@ -116,6 +130,45 @@ jobs:
         # wxt.evaltest.config.ts adds host_permissions ["http://127.0.0.1/*"] so the
         # harness can run headlessly without a user grant. Never shipped.
         run: pnpm exec wxt build -c wxt.evaltest.config.ts
+
+      - name: Verify evaltest manifest constraints
+        # Guards the test-only build from drifting: it may add ONLY
+        # host_permissions ["http://127.0.0.1/*"] and must keep the exact
+        # production permission set and manifest invariants.
+        run: |
+          node - <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const out = "eval/.output-evaltest/chrome-mv3";
+          const manifest = JSON.parse(fs.readFileSync(path.join(out, "manifest.json"), "utf8"));
+          const fail = (msg) => { console.error("FAIL:", msg); process.exitCode = 1; };
+          const expect = (cond, msg) => { if (cond) console.log("ok  -", msg); else fail(msg); };
+          const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+          expect(manifest.manifest_version === 3, "evaltest manifest_version is 3");
+          expect(
+            eq(manifest.permissions, ["activeTab", "scripting", "sidePanel", "storage"]),
+            "evaltest permissions are exactly activeTab, scripting, sidePanel, storage"
+          );
+          expect(
+            eq(manifest.host_permissions, ["http://127.0.0.1/*"]),
+            "evaltest host_permissions are exactly http://127.0.0.1/*"
+          );
+          expect(!JSON.stringify(manifest.permissions).includes("tabs"), "evaltest has no 'tabs' permission");
+          expect(!JSON.stringify(manifest).includes("<all_urls>"), "evaltest has no <all_urls>");
+          expect(!JSON.stringify(manifest).includes("debugger"), "evaltest has no chrome.debugger");
+          expect(
+            eq(manifest.optional_host_permissions, ["http://*/*", "https://*/*"]),
+            "evaltest optional_host_permissions are http/https only"
+          );
+          expect(!manifest.content_scripts || manifest.content_scripts.length === 0, "evaltest content script is NOT auto-registered");
+          expect(manifest.side_panel?.default_path === "sidepanel.html", "evaltest side_panel.default_path is sidepanel.html");
+          expect(manifest.background?.service_worker === "background.js", "evaltest background service worker present");
+
+          for (const file of ["permission.html", "sidepanel.html", "background.js", "content-scripts/content.js", "content-scripts/content.css"]) {
+            expect(fs.existsSync(path.join(out, file)), `evaltest asset exists: ${file}`);
+          }
+          NODE
 
       - name: Run keyless demo eval
         # Demo Mock is not goal-aware: some tasks are expected to FAIL. Without

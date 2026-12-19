@@ -112,8 +112,16 @@ pnpm build            # production build → .output/chrome-mv3
 pnpm eval:setup       # one-time, headed: paste your Fireworks key in the Side Panel Settings
                       # and click "Grant access to this site" → Allow for http://127.0.0.1/*
 pnpm eval -- --demo   # keyless baseline with Demo Mock plans
+pnpm eval:demo        # test-only build + demo baseline on a throwaway temp profile (no setup needed)
 pnpm eval -- --models accounts/fireworks/models/deepseek-v4p1-flash,accounts/fireworks/models/glm-5p3-flash --tag models-v1
 ```
+
+`pnpm eval:demo` runs `eval/demo.mjs`: it builds the test-only extension
+(`wxt.evaltest.config.ts`), creates a temp profile directory (the runner
+requires `--profile` to exist before it starts), and runs `eval/run.mjs --demo
+--repeat 1` against it. Extra flags are forwarded, e.g.
+`pnpm eval:demo --headed --tasks shop_001` or
+`pnpm eval:demo --out-dir eval/results --tag demo-sanity`.
 
 Useful flags: `--tasks id1,id2`, `--repeat N` (default 3), `--fail-under <pct>`
 (CI gate: exit non-zero if any model's pass rate is below the threshold),
@@ -133,10 +141,19 @@ grant:
 
 ```bash
 pnpm exec wxt build -c wxt.evaltest.config.ts
+mkdir -p <temp-dir>
 node eval/run.mjs --demo --ext eval/.output-evaltest/chrome-mv3 --profile <temp-dir> --tag demo-sanity
+# or simply:
+pnpm eval:demo
 ```
 
-Never load that build as the product — production always uses `wxt.config.ts`.
+The profile directory must exist before the runner starts (`pnpm eval:demo`
+creates a throwaway one for you). Never load that build as the product —
+production always uses `wxt.config.ts`, and CI runs a manifest guard on
+`eval/.output-evaltest/chrome-mv3/manifest.json` that asserts
+`host_permissions` is exactly `["http://127.0.0.1/*"]`, `permissions` is
+exactly the four production permissions, and no `<all_urls>`, `debugger`,
+`tabs` or auto-registered `content_scripts` leaked in.
 
 On a fresh machine (or CI) the Chromium binary comes from `playwright-core`
 itself: `pnpm exec playwright-core install chromium --with-deps` installs into
@@ -152,9 +169,13 @@ push/PR:
 
 1. `pnpm exec playwright-core install chromium --with-deps` — Chromium + OS libs
 2. `pnpm exec wxt build -c wxt.evaltest.config.ts` — test-only build
-3. `mkdir -p "$RUNNER_TEMP/cd-eval-profile"` then
+3. Manifest guard on `eval/.output-evaltest/chrome-mv3/manifest.json`
+   (`host_permissions` exactly `["http://127.0.0.1/*"]`, `permissions` exactly
+   the four production permissions, no `<all_urls>`/`debugger`/`tabs`/auto
+   `content_scripts`)
+4. `mkdir -p "$RUNNER_TEMP/cd-eval-profile"` then
    `node eval/run.mjs --demo --ext eval/.output-evaltest/chrome-mv3 --profile "$RUNNER_TEMP/cd-eval-profile" --out-dir eval/results --tag ci-demo-${{ github.run_id }}`
-4. Uploads `eval/results/ci-demo-<run_id>.{json,md}` as the `eval-demo-report`
+5. Uploads `eval/results/ci-demo-<run_id>.{json,md}` as the `eval-demo-report`
    artifact with `if: always()` (14-day retention).
 
 The profile directory must exist before the runner starts (it is git-ignored
