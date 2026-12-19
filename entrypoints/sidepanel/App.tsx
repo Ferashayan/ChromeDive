@@ -19,7 +19,7 @@ import {
 } from "@components/runHistoryModel";
 import { StepsTimeline } from "@components/StepsTimeline";
 import { getStrings, type UiKey } from "@lib/i18n";
-import { mergeTranscript, resolveVoiceLangTag } from "@lib/voice";
+import { LIVE_LOOP_RESTART_MS, mergeTranscript, resolveVoiceLangTag } from "@lib/voice";
 import { PauseActController } from "@lib/voicePauseAct";
 import {
   BgStateSnapshotSchema,
@@ -634,7 +634,9 @@ export default function App() {
     basePromptRef.current = "";
     committedRef.current = "";
     restartsRef.current = 0;
-    preferLocalRef.current = null;
+    // Keep preferLocalRef across live-loop commands: the on-device availability
+    // probe is per language (reset on language change) and otherwise runs
+    // again before every command.
     wantListeningRef.current = true;
     autoRunOnEndRef.current = false;
     pauseAct.reset();
@@ -705,7 +707,7 @@ export default function App() {
       const timer = window.setTimeout(() => {
         if (!liveLoopRef.current || busyRef.current) return;
         startFreshListeningRef.current();
-      }, 300);
+      }, LIVE_LOOP_RESTART_MS);
       return () => window.clearTimeout(timer);
     }
   }, [busy]);

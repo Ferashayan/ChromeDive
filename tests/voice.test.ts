@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  LIVE_LOOP_RESTART_MS,
+  OnDeviceAvailabilityCache,
   VOICE_TRANSCRIPT_MAX_LENGTH,
   mergeTranscript,
   normalizeSpokenNumbers,
@@ -589,5 +591,54 @@ describe("mergeTranscript — rawCommitted across recognition sessions", () => {
     expect(merged.speech).toBe("");
     expect(merged.rawSpeech).toBe("");
     expect(merged.prompt).toBe("12345678");
+  });
+});
+
+describe("OnDeviceAvailabilityCache — probe once per language", () => {
+  it("probes once for repeated session starts in the same language", async () => {
+    let probes = 0;
+    const cache = new OnDeviceAvailabilityCache(async (lang) => {
+      probes += 1;
+      await Promise.resolve();
+      return lang === "en-US";
+    });
+    // First start + 4 continuous=false restarts / live-loop commands.
+    for (let i = 0; i < 5; i += 1) {
+      expect(await cache.isAvailable("en-US")).toBe(true);
+    }
+    expect(probes).toBe(1);
+    expect(cache.probeCount).toBe(1);
+  });
+
+  it("caches per language tag and caches negative/failed probes", async () => {
+    const seen: string[] = [];
+    const cache = new OnDeviceAvailabilityCache(async (lang) => {
+      seen.push(lang);
+      if (lang === "ar-SA") throw new Error("unavailable");
+      return lang === "en-US";
+    });
+    expect(await cache.isAvailable("en-US")).toBe(true);
+    expect(await cache.isAvailable("ar-SA")).toBe(false);
+    expect(await cache.isAvailable("ar-SA")).toBe(false);
+    expect(await cache.isAvailable("en-US")).toBe(true);
+    expect(seen).toEqual(["en-US", "ar-SA"]);
+  });
+
+  it("re-probes after clear() (language change)", async () => {
+    let probes = 0;
+    const cache = new OnDeviceAvailabilityCache(async () => {
+      probes += 1;
+      return true;
+    });
+    await cache.isAvailable("en-US");
+    cache.clear();
+    await cache.isAvailable("en-US");
+    expect(probes).toBe(2);
+  });
+});
+
+describe("LIVE_LOOP_RESTART_MS", () => {
+  it("reopens the mic 100 ms after a run instead of 300 ms", () => {
+    expect(LIVE_LOOP_RESTART_MS).toBe(100);
   });
 });

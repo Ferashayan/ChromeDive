@@ -900,6 +900,51 @@ export function resolveVoiceLangTag(voiceLanguage: string, uiLanguage: string): 
   return uiLanguage === "ar" ? "ar-SA" : "en-US";
 }
 
+/**
+ * Delay before the live loop reopens the microphone after a voice-started run
+ * finishes (DONE/ERROR). The old 300 ms wait was arbitrary; 100 ms still lets
+ * the final state broadcast settle without keeping the user waiting.
+ */
+export const LIVE_LOOP_RESTART_MS = 100;
+
+/**
+ * Caches on-device speech availability per language tag. Probing calls
+ * `SpeechRecognition.available({ langs, processLocally: true })` — an async
+ * round trip to the browser speech service — which otherwise runs before
+ * every recognition session start (each `continuous=false` `onend` restart and
+ * every live-loop command). Results are cached per language tag; call
+ * `clear()` when the language changes.
+ */
+export class OnDeviceAvailabilityCache {
+  private readonly cache = new Map<string, boolean>();
+  private probes = 0;
+
+  constructor(private readonly probe: (langTag: string) => Promise<boolean>) {}
+
+  /** Number of real probe calls made (diagnostics/tests). */
+  get probeCount(): number {
+    return this.probes;
+  }
+
+  async isAvailable(langTag: string): Promise<boolean> {
+    const cached = this.cache.get(langTag);
+    if (cached !== undefined) return cached;
+    this.probes += 1;
+    let available = false;
+    try {
+      available = (await this.probe(langTag)) === true;
+    } catch {
+      available = false;
+    }
+    this.cache.set(langTag, available);
+    return available;
+  }
+
+  clear(): void {
+    this.cache.clear();
+  }
+}
+
 /** Listening state forwarded to the on-page widget (CD_VOICE_STATE). */
 export interface VoiceReport {
   listening: boolean;

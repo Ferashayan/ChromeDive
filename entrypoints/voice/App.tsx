@@ -10,7 +10,14 @@ import {
   type BgStateSnapshot,
   type Settings,
 } from "@lib/schema";
-import { mergeTranscript, resolveVoiceLangTag, voiceReportChanged, type VoiceReport } from "@lib/voice";
+import {
+  LIVE_LOOP_RESTART_MS,
+  OnDeviceAvailabilityCache,
+  mergeTranscript,
+  resolveVoiceLangTag,
+  voiceReportChanged,
+  type VoiceReport,
+} from "@lib/voice";
 import { PauseActController } from "@lib/voicePauseAct";
 import type {
   SpeechRecognitionAvailability,
@@ -86,6 +93,8 @@ export default function VoiceApp() {
   const prevBusyRef = useRef(false);
   const langRef = useRef("en-US");
   const promptRef = useRef("");
+  /** On-device availability per language tag (probe once, not per session). */
+  const localAvailRef = useRef<OnDeviceAvailabilityCache | null>(null);
 
   const language = settings.language;
   const arabic = language === "ar";
@@ -283,22 +292,24 @@ export default function VoiceApp() {
           setVoiceState("localUnavailable");
           return;
         }
-        try {
-          const availability: SpeechRecognitionAvailability = await availFn({
-            langs: [langRef.current],
-            processLocally: true,
+        // Probe once per language tag: without the cache this async round trip
+        // to the speech service ran before every session start / restart.
+        if (localAvailRef.current === null) {
+          localAvailRef.current = new OnDeviceAvailabilityCache(async (lang) => {
+            const availability: SpeechRecognitionAvailability = await availFn({
+              langs: [lang],
+              processLocally: true,
+            });
+            return availability === "available";
           });
-          if (availability !== "available") {
-            wantListeningRef.current = false;
-            setVoiceState("localUnavailable");
-            return;
-          }
-          recognition.processLocally = true;
-        } catch {
+        }
+        const available = await localAvailRef.current.isAvailable(langRef.current);
+        if (!available) {
           wantListeningRef.current = false;
           setVoiceState("localUnavailable");
           return;
         }
+        recognition.processLocally = true;
       }
       if (!wantListeningRef.current || recognitionRef.current !== recognition) return;
       try {
@@ -410,7 +421,7 @@ export default function VoiceApp() {
           setPrompt("");
           startListening();
         }
-      }, 300);
+      }, LIVE_LOOP_RESTART_MS);
       return () => window.clearTimeout(timer);
     }
   }, [busy, pauseAct, startListening]);
