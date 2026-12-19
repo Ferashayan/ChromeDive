@@ -1068,24 +1068,19 @@ async function executeCurrentStep(token: number): Promise<void> {
   });
 
   // --- Pre-step snapshot (click/type only) --------------------------------
-  // Capture the DOM signature hash right before mutating the page so the
-  // VERIFYING snapshot can tell whether the action visibly changed anything.
+  // The pre-action DOM signature hash (used by VERIFYING to tell whether the
+  // action visibly changed anything) is computed by the content script inside
+  // EXECUTE_ACTION and returned with the reply — no separate pre-step
+  // EXTRACT_DOM round trip.
   const mutatesPage = step.type === "click" || step.type === "type";
-  let preActionHash: string | null = null;
-  if (mutatesPage) {
-    const preRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
-      type: "EXTRACT_DOM",
-      requestId: crypto.randomUUID(),
-    });
-    if (token !== runToken) return;
-    const preParsed = DomSnapshotPayloadSchema.safeParse(preRes?.payload);
-    if (preParsed.success) preActionHash = hashSnapshotSignatures(preParsed.data.elements);
-  }
 
-  const res = await Promise.race<
-    { ok?: boolean; result?: { ok: boolean; error: string | null } } | null | typeof EXECUTE_TIMED_OUT
-  >([
-    sendToContent<{ ok?: boolean; result?: { ok: boolean; error: string | null } }>(tabId, {
+  type ExecuteReply = {
+    ok?: boolean;
+    result?: { ok: boolean; error: string | null };
+    preHash?: unknown;
+  };
+  const res = await Promise.race<ExecuteReply | null | typeof EXECUTE_TIMED_OUT>([
+    sendToContent<ExecuteReply>(tabId, {
       type: "EXECUTE_ACTION",
       stepIndex: index,
       step,
@@ -1124,6 +1119,8 @@ async function executeCurrentStep(token: number): Promise<void> {
     await advance(token);
     return;
   }
+  const preActionHash =
+    mutatesPage && res !== null && typeof res.preHash === "string" ? res.preHash : null;
 
   // Fast-act: in Act mode steps run back-to-back (dwell <= 150 ms); in Guide
   // mode the callout stays readable longer.
