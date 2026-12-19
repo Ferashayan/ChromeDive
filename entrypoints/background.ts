@@ -1,6 +1,13 @@
 import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
-import { PlanError, generatePlan } from "@lib/llm";
+import {
+  PlanCache,
+  PlanError,
+  buildPlanCacheKey,
+  generatePlan,
+  hashDomSnapshot,
+  type PlanResult,
+} from "@lib/llm";
 import {
   evaluateSafetyGate,
   evaluateTargetPresence,
@@ -108,6 +115,13 @@ function createEmptySession(): Session {
 let session: Session = createEmptySession();
 /** Monotonic token; bumped on every new run / cancel to invalidate stale async flows. */
 let runToken = 0;
+/**
+ * Fast-act plan cache: in-memory only (never persisted), TTL 60 s, max 8
+ * entries. A hit skips the Fireworks call for an identical (url, prompt, mode,
+ * model, demoMode, DOM signature) request; every cached step still passes the
+ * deterministic Safety Gate against live element metadata before execution.
+ */
+const planCache = new PlanCache();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -518,29 +532,59 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     }
   }
 
-  let planResult;
-  try {
-    planResult = await generatePlan(
-      {
-        prompt,
-        snapshot: domSnapshot,
-        mode,
-        language: settings.language,
-        apiKey: settings.apiKey,
-        model: settings.model,
-        visionFallback: settings.visionFallback,
-        tabImageDataUrl,
-      },
-      { demoMode: settings.demoMode },
-    );
-  } catch (err) {
-    if (token !== runToken) return;
-    if (err instanceof PlanError) {
-      fail(err.code, err.message);
-    } else {
-      fail("PLANNING_FAILED", err instanceof Error ? err.message : undefined);
+  // Plan cache lookup: only for text-only plans (a captured screenshot changes
+  // the model input, so vision runs bypass the cache).
+  const cacheKey =
+    tabImageDataUrl === null
+      ? buildPlanCacheKey({
+          url: domSnapshot.url,
+          prompt,
+          mode,
+          model: settings.model,
+          demoMode: settings.demoMode,
+          domHash: hashDomSnapshot(domSnapshot),
+        })
+      : null;
+  const cached = cacheKey !== null ? planCache.get(cacheKey) : null;
+
+  let planResult: PlanResult;
+  if (cached) {
+    planResult = { ...cached, latencyMs: 0 };
+  } else {
+    try {
+      planResult = await generatePlan(
+        {
+          prompt,
+          snapshot: domSnapshot,
+          mode,
+          language: settings.language,
+          apiKey: settings.apiKey,
+          model: settings.model,
+          visionFallback: settings.visionFallback,
+          tabImageDataUrl,
+        },
+        { demoMode: settings.demoMode },
+      );
+    } catch (err) {
+      if (token !== runToken) return;
+      if (err instanceof PlanError) {
+        fail(err.code, err.message);
+      } else {
+        fail("PLANNING_FAILED", err instanceof Error ? err.message : undefined);
+      }
+      return;
     }
-    return;
+    if (cacheKey !== null) {
+      planCache.set(cacheKey, {
+        plan: planResult.plan,
+        rawJson: planResult.rawJson,
+        model: planResult.model,
+        demo: planResult.demo,
+        usedVisionFallback: planResult.usedVisionFallback,
+        promptTokens: planResult.promptTokens,
+        completionTokens: planResult.completionTokens,
+      });
+    }
   }
   if (token !== runToken) return;
 

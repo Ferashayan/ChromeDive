@@ -67,15 +67,128 @@ export interface PlanRequest {
   tabImageDataUrl?: string | null;
 }
 
-export interface PlanResult {
+/** Everything about a validated plan that can be safely reused from cache. */
+export interface CachedPlan {
   plan: AgentPlan;
   rawJson: string;
-  latencyMs: number;
   model: string;
   demo: boolean;
   usedVisionFallback: boolean;
   promptTokens: number | null;
   completionTokens: number | null;
+}
+
+export interface PlanResult extends CachedPlan {
+  latencyMs: number;
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Fast-act helpers: DOM signature hash + deterministic in-memory plan cache */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Deterministic 64-bit-ish string hash (cyrb53-style, pure, no crypto needed).
+ * Returns a fixed-width hex string.
+ */
+export function simpleStringHash(input: string): string {
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(16, "0");
+}
+
+/**
+ * Stable signature of the compact DOM snapshot used in prompts. Any change to
+ * an element label/state/order, the URL, title or viewport changes the hash,
+ * which invalidates cached plans for that page.
+ */
+export function hashDomSnapshot(snapshot: DomSnapshotPayload): string {
+  return simpleStringHash(JSON.stringify(compactDomForPrompt(snapshot)));
+}
+
+export interface PlanCacheKeyInput {
+  url: string;
+  prompt: string;
+  mode: AgentMode;
+  model: string;
+  demoMode: boolean;
+  domHash: string;
+}
+
+/** Deterministic cache key: identical inputs always produce the same key. */
+export function buildPlanCacheKey(input: PlanCacheKeyInput): string {
+  return [
+    input.url,
+    input.prompt,
+    input.mode,
+    input.model,
+    input.demoMode ? "demo" : "live",
+    input.domHash,
+  ].join("\u0000");
+}
+
+export const PLAN_CACHE_TTL_MS = 60_000;
+export const PLAN_CACHE_MAX_ENTRIES = 8;
+
+/**
+ * Tiny TTL + LRU in-memory cache of validated plans. Lives only in the MV3
+ * service worker (never persisted). Reused plans still go through the Safety
+ * Gate step-by-step against live element metadata.
+ */
+export class PlanCache {
+  private readonly entries = new Map<string, { value: CachedPlan; storedAt: number }>();
+  private readonly ttlMs: number;
+  private readonly maxEntries: number;
+  private readonly now: () => number;
+
+  constructor(opts?: { ttlMs?: number; maxEntries?: number; now?: () => number }) {
+    this.ttlMs = opts?.ttlMs ?? PLAN_CACHE_TTL_MS;
+    this.maxEntries = opts?.maxEntries ?? PLAN_CACHE_MAX_ENTRIES;
+    this.now = opts?.now ?? Date.now;
+  }
+
+  get size(): number {
+    this.prune();
+    return this.entries.size;
+  }
+
+  get(key: string): CachedPlan | null {
+    this.prune();
+    const entry = this.entries.get(key);
+    if (!entry) return null;
+    // Refresh recency (LRU): re-insert at the end of Map iteration order.
+    this.entries.delete(key);
+    this.entries.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: CachedPlan): void {
+    this.prune();
+    if (this.entries.has(key)) this.entries.delete(key);
+    while (this.entries.size >= this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+    this.entries.set(key, { value, storedAt: this.now() });
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  private prune(): void {
+    const cutoff = this.now() - this.ttlMs;
+    for (const [key, entry] of this.entries) {
+      if (entry.storedAt <= cutoff) this.entries.delete(key);
+    }
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -483,6 +596,25 @@ export function extractJsonObject(text: string): string {
   return candidate.slice(start, end + 1);
 }
 
+/**
+ * Pure validator: returns the schema-valid plan (with the active mode forced)
+ * or null when the text is not yet / not a complete valid plan. Used while
+ * streaming to detect the first complete JSON plan.
+ */
+export function tryValidatePlan(rawText: string, mode: AgentMode): AgentPlan | null {
+  const jsonText = extractJsonObject(rawText);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return null;
+  }
+  const result = AgentPlanSchema.safeParse(parsed);
+  if (!result.success) return null;
+  // The active mode is authoritative regardless of what the model echoed.
+  return { ...result.data, mode };
+}
+
 function validatePlan(rawText: string, mode: AgentMode): AgentPlan {
   const jsonText = extractJsonObject(rawText);
   let parsed: unknown;
@@ -504,9 +636,336 @@ function validatePlan(rawText: string, mode: AgentMode): AgentPlan {
   return { ...result.data, mode };
 }
 
+/* -------------------------------------------------------------------------- */
+/*  SSE streaming parser (pure, unit-tested)                                  */
+/* -------------------------------------------------------------------------- */
+
+export interface SsePlanParseResult {
+  /** Concatenated assistant content from all delta chunks, in order. */
+  content: string;
+  /** True once a `data: [DONE]` sentinel was seen. */
+  done: boolean;
+  /** finish_reason reported by the provider (e.g. "stop" or "length"), if any. */
+  finishReason: string | null;
+  /** Number of SSE `data:` payloads that parsed as JSON. */
+  chunkCount: number;
+  /** Number of SSE `data:` payloads that were malformed and skipped. */
+  malformedChunks: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+}
+
+interface SseStreamChunk {
+  choices?: Array<{
+    delta?: { content?: unknown };
+    message?: { content?: unknown };
+    finish_reason?: unknown;
+  }>;
+  usage?: { prompt_tokens?: unknown; completion_tokens?: unknown };
+}
+
+/**
+ * Parse accumulated OpenAI-compatible SSE text chunks into assistant content.
+ * Tolerates arbitrary chunk boundaries (lines split mid-JSON), ignores SSE
+ * comments/other fields, skips malformed `data:` payloads, and stops at
+ * `data: [DONE]`. Never throws — callers decide whether the result is usable.
+ */
+export function parseSsePlanText(chunks: string[]): SsePlanParseResult {
+  const text = chunks.join("");
+  const result: SsePlanParseResult = {
+    content: "",
+    done: false,
+    finishReason: null,
+    chunkCount: 0,
+    malformedChunks: 0,
+    promptTokens: null,
+    completionTokens: null,
+  };
+  const lines = text.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (line === "" || line.startsWith(":")) continue;
+    if (!line.startsWith("data:")) continue;
+    const payload = line.slice(5).trim();
+    if (payload === "") continue;
+    if (payload === "[DONE]") {
+      result.done = true;
+      break;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      result.malformedChunks += 1;
+      continue;
+    }
+    if (parsed === null || typeof parsed !== "object") {
+      result.malformedChunks += 1;
+      continue;
+    }
+    result.chunkCount += 1;
+    const chunk = parsed as SseStreamChunk;
+    const choice = chunk.choices?.[0];
+    const deltaContent = choice?.delta?.content;
+    if (typeof deltaContent === "string") {
+      result.content += deltaContent;
+    } else if (typeof choice?.message?.content === "string") {
+      // Some OpenAI-compatible proxies emit a single full message instead of deltas.
+      result.content += choice.message.content;
+    }
+    if (typeof choice?.finish_reason === "string" && choice.finish_reason.length > 0) {
+      result.finishReason = choice.finish_reason;
+    }
+    if (chunk.usage && typeof chunk.usage === "object") {
+      if (typeof chunk.usage.prompt_tokens === "number") {
+        result.promptTokens = chunk.usage.prompt_tokens;
+      }
+      if (typeof chunk.usage.completion_tokens === "number") {
+        result.completionTokens = chunk.usage.completion_tokens;
+      }
+    }
+  }
+  return result;
+}
+
+const TIMEOUT_MESSAGE = `Fireworks did not respond within ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s.`;
+const TRUNCATED_MESSAGE =
+  "The model hit its output token limit and the plan was truncated. Try a simpler request.";
+
+function buildRequestBody(
+  req: PlanRequest,
+  model: string,
+  useVision: boolean,
+  stream: boolean,
+): Record<string, unknown> {
+  const systemPrompt = buildSystemPrompt(req.mode, req.language);
+  const userText = buildUserPrompt(req.prompt, req.snapshot, req.mode);
+
+  const userMessage: FireworksMessage = useVision
+    ? {
+        role: "user",
+        content: [
+          { type: "text", text: userText },
+          {
+            type: "image_url",
+            image_url: { url: req.tabImageDataUrl as string },
+          },
+        ],
+      }
+    : { role: "user", content: userText };
+
+  return {
+    model,
+    messages: [
+      { role: "system", content: systemPrompt },
+      userMessage,
+    ] satisfies FireworksMessage[],
+    // Strict structured output — disables reasoning output on Fireworks
+    // reasoning models (intentional: we want low-latency action planning).
+    response_format: {
+      type: "json_schema",
+      json_schema: {
+        name: "agent_plan",
+        strict: true,
+        schema: getAgentPlanJsonSchema(),
+      },
+    },
+    temperature: 0.1,
+    max_tokens: 1200,
+    stream,
+    // Ask for a final usage-only chunk when streaming so token metrics survive.
+    ...(stream ? { stream_options: { include_usage: true } } : {}),
+  };
+}
+
+async function postToFireworks(
+  apiKey: string,
+  body: Record<string, unknown>,
+  signal: AbortSignal,
+  accept: string,
+): Promise<Response> {
+  try {
+    return await fetch(FIREWORKS_ENDPOINT, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        Accept: accept,
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (err) {
+    if (signal.aborted) throw new PlanError("TIMEOUT", TIMEOUT_MESSAGE);
+    throw new PlanError(
+      "NETWORK_ERROR",
+      `Network error contacting Fireworks: ${err instanceof Error ? err.message : "unknown"}`,
+    );
+  }
+}
+
+async function assertOkResponse(response: Response): Promise<void> {
+  if (response.status === 401 || response.status === 403) {
+    let detail = "";
+    try {
+      const errJson = (await response.json()) as FireworksResponse;
+      detail = errJson.error?.message ?? "";
+    } catch {
+      /* ignore body parse failures */
+    }
+    throw new PlanError(
+      "INVALID_API_KEY",
+      `HTTP ${response.status}${detail ? `: ${detail.slice(0, 160)}` : ""}`,
+      response.status,
+    );
+  }
+  if (response.status === 429) {
+    throw new PlanError(
+      "RATE_LIMITED",
+      "Fireworks rate limit reached (429). Wait a moment and retry.",
+      response.status,
+    );
+  }
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const errJson = (await response.json()) as FireworksResponse;
+      detail = errJson.error?.message ?? "";
+    } catch {
+      /* ignore body parse failures */
+    }
+    throw new PlanError(
+      "HTTP_ERROR",
+      `Fireworks returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 180)}` : ""}`,
+      response.status,
+    );
+  }
+}
+
+/**
+ * Streaming attempt. Returns the validated plan as soon as a complete JSON
+ * plan is decoded (often before `[DONE]`), or `null` when the caller should
+ * fall back to the non-streaming request (non-SSE body, malformed stream,
+ * schema-invalid final content). Provider-level failures (auth, rate limit,
+ * timeout, truncation, other HTTP errors) throw PlanError directly.
+ */
+async function requestStreamingPlan(
+  req: PlanRequest,
+  ctx: { apiKey: string; model: string; useVision: boolean; startedAt: number; signal: AbortSignal },
+): Promise<PlanResult | null> {
+  const body = buildRequestBody(req, ctx.model, ctx.useVision, true);
+  const response = await postToFireworks(ctx.apiKey, body, ctx.signal, "text/event-stream");
+  // A 400 on the streaming variant (e.g. proxy/provider rejecting `stream`)
+  // falls back to the plain non-stream request.
+  if (response.status === 400) return null;
+  await assertOkResponse(response);
+
+  const reader = response.body?.getReader();
+  if (!reader) return null;
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+
+  const toResult = (
+    plan: AgentPlan,
+    content: string,
+    parsed: SsePlanParseResult,
+  ): PlanResult => ({
+    plan,
+    rawJson: extractJsonObject(content),
+    latencyMs: Date.now() - ctx.startedAt,
+    model: ctx.model,
+    demo: false,
+    usedVisionFallback: ctx.useVision,
+    promptTokens: parsed.promptTokens,
+    completionTokens: parsed.completionTokens,
+  });
+
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) chunks.push(decoder.decode(value, { stream: true }));
+      const parsed = parseSsePlanText(chunks);
+      if (parsed.finishReason === "length") {
+        await reader.cancel().catch(() => undefined);
+        throw new PlanError("TRUNCATED", TRUNCATED_MESSAGE);
+      }
+      if (parsed.content.length > 0) {
+        const plan = tryValidatePlan(parsed.content, req.mode);
+        if (plan) {
+          // Complete valid plan received — stop decoding the rest of the stream.
+          await reader.cancel().catch(() => undefined);
+          return toResult(plan, parsed.content, parsed);
+        }
+      }
+      if (parsed.done) break;
+    }
+  } catch (err) {
+    if (err instanceof PlanError) throw err;
+    if (ctx.signal.aborted) throw new PlanError("TIMEOUT", TIMEOUT_MESSAGE);
+    // Mid-stream transport/decoding failure → fall back to non-streaming.
+    return null;
+  }
+
+  chunks.push(decoder.decode());
+  const parsed = parseSsePlanText(chunks);
+  if (parsed.finishReason === "length") throw new PlanError("TRUNCATED", TRUNCATED_MESSAGE);
+  // Not SSE at all (e.g. a plain JSON body) or nothing usable decoded.
+  if (parsed.chunkCount === 0) return null;
+  if (parsed.content.trim().length === 0) return null;
+  const plan = tryValidatePlan(parsed.content, req.mode);
+  if (!plan) return null;
+  return toResult(plan, parsed.content, parsed);
+}
+
+async function requestJsonPlan(
+  req: PlanRequest,
+  ctx: { apiKey: string; model: string; useVision: boolean; startedAt: number; signal: AbortSignal },
+): Promise<PlanResult> {
+  const body = buildRequestBody(req, ctx.model, ctx.useVision, false);
+  const response = await postToFireworks(ctx.apiKey, body, ctx.signal, "application/json");
+  await assertOkResponse(response);
+
+  let data: FireworksResponse;
+  try {
+    data = (await response.json()) as FireworksResponse;
+  } catch {
+    if (ctx.signal.aborted) throw new PlanError("TIMEOUT", TIMEOUT_MESSAGE);
+    throw new PlanError("EMPTY_RESPONSE", "Fireworks returned an unreadable response body.");
+  }
+  const choice = data.choices?.[0];
+
+  // Explicit truncation check — never fail silently on broken JSON.
+  if (choice?.finish_reason === "length") {
+    throw new PlanError("TRUNCATED", TRUNCATED_MESSAGE);
+  }
+
+  const content = choice?.message?.content;
+  if (typeof content !== "string" || content.trim().length === 0) {
+    throw new PlanError("EMPTY_RESPONSE", "Fireworks returned an empty response.");
+  }
+
+  const plan = validatePlan(content, req.mode);
+  return {
+    plan,
+    rawJson: extractJsonObject(content),
+    latencyMs: Date.now() - ctx.startedAt,
+    model: ctx.model,
+    demo: false,
+    usedVisionFallback: ctx.useVision,
+    promptTokens: typeof data.usage?.prompt_tokens === "number" ? data.usage.prompt_tokens : null,
+    completionTokens:
+      typeof data.usage?.completion_tokens === "number" ? data.usage.completion_tokens : null,
+  };
+}
+
 /**
  * Generate a validated plan from Fireworks, or a deterministic Demo Mock plan
  * when `demoMode` is on (or no API key is present).
+ *
+ * Live requests try SSE streaming first (`stream: true`) so a complete valid
+ * plan can be returned before the stream finishes; any streaming/parse error
+ * falls back to the original non-streaming request.
  */
 export async function generatePlan(
   req: PlanRequest,
@@ -536,137 +995,36 @@ export async function generatePlan(
 
   const useVision = req.visionFallback && Boolean(req.tabImageDataUrl);
   const model = useVision ? VISION_MODEL : req.model;
-  const schema = getAgentPlanJsonSchema();
-
-  const systemPrompt = buildSystemPrompt(req.mode, req.language);
-  const userText = buildUserPrompt(req.prompt, req.snapshot, req.mode);
-
-  const userMessage: FireworksMessage = useVision
-    ? {
-        role: "user",
-        content: [
-          { type: "text", text: userText },
-          {
-            type: "image_url",
-            image_url: { url: req.tabImageDataUrl as string },
-          },
-        ],
-      }
-    : { role: "user", content: userText };
-
-  const body = {
-    model,
-    messages: [
-      { role: "system", content: systemPrompt },
-      userMessage,
-    ] satisfies FireworksMessage[],
-    // Strict structured output — disables reasoning output on Fireworks
-    // reasoning models (intentional: we want low-latency action planning).
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "agent_plan",
-        strict: true,
-        schema,
-      },
-    },
-    temperature: 0.1,
-    max_tokens: 1200,
-    stream: false,
-  };
-
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const ctx = { apiKey, model, useVision, startedAt, signal: controller.signal };
 
   try {
-    let response: Response;
+    // Streaming is live-only (demo returns above); demoMode is false here.
     try {
-      response = await fetch(FIREWORKS_ENDPOINT, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      });
+      const streamed = await requestStreamingPlan(req, ctx);
+      if (streamed) return streamed;
     } catch (err) {
-      if (controller.signal.aborted) {
-        throw new PlanError(
-          "TIMEOUT",
-          `Fireworks did not respond within ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s.`,
-        );
+      if (err instanceof PlanError) {
+        const code = err.code;
+        // Provider-level outcomes are authoritative — don't retry them.
+        if (
+          code === "TIMEOUT" ||
+          code === "INVALID_API_KEY" ||
+          code === "RATE_LIMITED" ||
+          code === "HTTP_ERROR" ||
+          code === "TRUNCATED"
+        ) {
+          throw err;
+        }
+        // NETWORK_ERROR: fall through — the non-stream attempt will surface
+        // the network failure with the same error code if it persists.
+      } else if (controller.signal.aborted) {
+        throw new PlanError("TIMEOUT", TIMEOUT_MESSAGE);
       }
-      throw new PlanError(
-        "NETWORK_ERROR",
-        `Network error contacting Fireworks: ${err instanceof Error ? err.message : "unknown"}`,
-      );
+      // Any other streaming/parse failure → fall back to non-streaming.
     }
-
-    if (response.status === 401 || response.status === 403) {
-      let detail = "";
-      try {
-        const errJson = (await response.json()) as FireworksResponse;
-        detail = errJson.error?.message ?? "";
-      } catch {
-        /* ignore body parse failures */
-      }
-      throw new PlanError(
-        "INVALID_API_KEY",
-        `HTTP ${response.status}${detail ? `: ${detail.slice(0, 160)}` : ""}`,
-        response.status,
-      );
-    }
-    if (response.status === 429) {
-      throw new PlanError(
-        "RATE_LIMITED",
-        "Fireworks rate limit reached (429). Wait a moment and retry.",
-        response.status,
-      );
-    }
-    if (!response.ok) {
-      let detail = "";
-      try {
-        const errJson = (await response.json()) as FireworksResponse;
-        detail = errJson.error?.message ?? "";
-      } catch {
-        /* ignore body parse failures */
-      }
-      throw new PlanError(
-        "HTTP_ERROR",
-        `Fireworks returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 180)}` : ""}`,
-        response.status,
-      );
-    }
-
-    const data = (await response.json()) as FireworksResponse;
-    const choice = data.choices?.[0];
-
-    // Explicit truncation check — never fail silently on broken JSON.
-    if (choice?.finish_reason === "length") {
-      throw new PlanError(
-        "TRUNCATED",
-        "The model hit its output token limit and the plan was truncated. Try a simpler request.",
-      );
-    }
-
-    const content = choice?.message?.content;
-    if (typeof content !== "string" || content.trim().length === 0) {
-      throw new PlanError("EMPTY_RESPONSE", "Fireworks returned an empty response.");
-    }
-
-    const plan = validatePlan(content, req.mode);
-    return {
-      plan,
-      rawJson: extractJsonObject(content),
-      latencyMs: Date.now() - startedAt,
-      model,
-      demo: false,
-      usedVisionFallback: useVision,
-      promptTokens: typeof data.usage?.prompt_tokens === "number" ? data.usage.prompt_tokens : null,
-      completionTokens:
-        typeof data.usage?.completion_tokens === "number" ? data.usage.completion_tokens : null,
-    };
+    return await requestJsonPlan(req, ctx);
   } finally {
     clearTimeout(timer);
   }
