@@ -24,7 +24,8 @@
 //     "legacyDom": "page|...\nelements[N]:\n..." ,         // optional pre-fix perception (before/after)
 //     "expect": { "label": "Continue", "context": "Payments" }
 //   }]
-// `expect.context` is optional; when present the element's `ctx=` must equal it.
+// `expect.context` (exact) and `expect.contextIncludes` (substring) are
+// optional; when present the element's `ctx=` must match.
 
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -56,7 +57,10 @@ export function evaluateCase(entry, domText) {
   const step = firstTargetStep(plan);
   const el = step ? elements.find((candidate) => candidate.id === step.targetId) : null;
   const labelOk = Boolean(el) && el.label === entry.expect.label;
-  const contextOk = !entry.expect.context || (el?.context ?? "") === entry.expect.context;
+  const ctx = el?.context ?? "";
+  const contextOk =
+    (!entry.expect.context || ctx === entry.expect.context) &&
+    (!entry.expect.contextIncludes || ctx.includes(entry.expect.contextIncludes));
   return {
     id: entry.id,
     hit: Boolean(el) && labelOk && contextOk,
