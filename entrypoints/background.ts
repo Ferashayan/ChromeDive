@@ -18,6 +18,7 @@ import {
   type TargetResolution,
 } from "@lib/safetyGate";
 import { scanForInjection } from "@lib/injectionScan";
+import { hashSnapshotSignatures } from "@lib/domExtractor";
 import { shouldRetryTargetResolution } from "@lib/executor";
 import {
   BgStateSnapshotSchema,
@@ -887,6 +888,21 @@ async function executeCurrentStep(token: number): Promise<void> {
     targetId: step.targetId,
   });
 
+  // --- Pre-step snapshot (click/type only) --------------------------------
+  // Capture the DOM signature hash right before mutating the page so the
+  // VERIFYING snapshot can tell whether the action visibly changed anything.
+  const mutatesPage = step.type === "click" || step.type === "type";
+  let preActionHash: string | null = null;
+  if (mutatesPage) {
+    const preRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
+      type: "EXTRACT_DOM",
+      requestId: crypto.randomUUID(),
+    });
+    if (token !== runToken) return;
+    const preParsed = DomSnapshotPayloadSchema.safeParse(preRes?.payload);
+    if (preParsed.success) preActionHash = hashSnapshotSignatures(preParsed.data.elements);
+  }
+
   const res = await Promise.race<
     { ok?: boolean; result?: { ok: boolean; error: string | null } } | null | typeof EXECUTE_TIMED_OUT
   >([
@@ -942,7 +958,6 @@ async function executeCurrentStep(token: number): Promise<void> {
   // --- VERIFYING: refresh the live DOM snapshot / registry ----------------
   // Read-only steps (highlight / scroll) cannot mutate the page, so the
   // post-step re-extract is pure overhead; only click/type need verification.
-  const mutatesPage = step.type === "click" || step.type === "type";
   if (mutatesPage) {
     setState("VERIFYING");
     const verifyStart = performance.now();
@@ -953,8 +968,27 @@ async function executeCurrentStep(token: number): Promise<void> {
     if (token !== runToken) return;
     addTraceMs("verifyMs", verifyStart);
     const verified = DomSnapshotPayloadSchema.safeParse(verifyRes?.payload);
-    if (verified.success && session.trace) {
-      session.trace = { ...session.trace, elementCount: verified.data.elements.length };
+    if (verified.success) {
+      if (session.trace) {
+        session.trace = { ...session.trace, elementCount: verified.data.elements.length };
+      }
+      // Advisory only: an identical pre/post signature hash means the action
+      // produced no visible DOM change. Never fails the run, and never hides
+      // an existing notice/error (e.g. injection suspicion or a step error).
+      if (
+        preActionHash !== null &&
+        hashSnapshotSignatures(verified.data.elements) === preActionHash &&
+        session.notice === null &&
+        session.injectionNotice === null &&
+        session.error === null
+      ) {
+        session.notice = {
+          code: "NO_VISIBLE_CHANGE",
+          messageEn:
+            "The last action did not visibly change the page — the step may not have worked.",
+          messageAr: "لم يُحدث الإجراء الأخير تغييراً مرئياً في الصفحة — قد لا تكون الخطوة قد نجحت.",
+        };
+      }
     }
     broadcast();
   }

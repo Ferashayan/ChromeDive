@@ -579,6 +579,28 @@ function signatureOf(snapshot: DomElementSnapshot): string {
   ]);
 }
 
+/**
+ * Pure: deterministic 64-bit-ish signature hash of a full snapshot (element
+ * count + each element's {@link signatureOf}). Excludes ids and geometry, so
+ * scroll-only jitter does not change it, while any change to role/tag/type/
+ * label/text/placeholder/disabled/valueMasked/autocomplete/checked/
+ * selectedOption/options does. Used to detect actions with no visible DOM
+ * change (pre-step vs post-step snapshot).
+ */
+export function hashSnapshotSignatures(snapshots: readonly DomElementSnapshot[]): string {
+  const input = `${snapshots.length}\u0000${snapshots.map(signatureOf).join("\u0001")}`;
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(16, "0");
+}
+
 function scoreElement(el: HTMLElement, viewportWidth: number, viewportHeight: number): number {
   const r = el.getBoundingClientRect();
   const intersects =

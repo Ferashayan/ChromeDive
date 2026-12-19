@@ -3,11 +3,12 @@ import {
   buildTableContext,
   columnLetter,
   describedByLabel,
+  hashSnapshotSignatures,
   shouldSkipHiddenAncestor,
   tableContextForCell,
   type AncestorVisibilityDescriptor,
 } from "@lib/domExtractor";
-import { DomSnapshotPayloadSchema } from "@lib/schema";
+import { DomSnapshotPayloadSchema, type DomElementSnapshot } from "@lib/schema";
 
 const visible: AncestorVisibilityDescriptor = {
   ariaHidden: false,
@@ -124,6 +125,93 @@ describe("describedByLabel (aria-describedby fallback)", () => {
     const long = describedByLabel(["x".repeat(200)]);
     expect(long.length).toBe(120);
     expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("hashSnapshotSignatures (no-visible-change detection)", () => {
+  const base: DomElementSnapshot = {
+    id: 1,
+    role: "checkbox",
+    tag: "input",
+    type: "checkbox",
+    label: "Accept terms",
+    text: "",
+    valueMasked: true,
+    disabled: false,
+    checked: false,
+    rect: { x: 10, y: 20, width: 16, height: 16 },
+  };
+  const select: DomElementSnapshot = {
+    id: 2,
+    role: "select",
+    tag: "select",
+    label: "Category",
+    text: "",
+    valueMasked: true,
+    disabled: false,
+    options: ["Food", "Travel"],
+    selectedOption: "Food",
+    rect: { x: 10, y: 50, width: 120, height: 24 },
+  };
+  const button: DomElementSnapshot = {
+    id: 3,
+    role: "button",
+    tag: "button",
+    label: "Save",
+    text: "Save",
+    valueMasked: false,
+    disabled: false,
+    rect: { x: 10, y: 90, width: 80, height: 32 },
+  };
+  const snaps = (): DomElementSnapshot[] => [base, select, button];
+
+  it("returns the same hash for identical snapshots (ids and geometry ignored)", () => {
+    const a = hashSnapshotSignatures(snaps());
+    const b = hashSnapshotSignatures(snaps());
+    expect(a).toBe(b);
+    // Geometry / id changes alone must not count as a visible change.
+    const moved = snaps().map((s, i) => ({
+      ...s,
+      id: s.id + 100 + i,
+      rect: { ...s.rect, x: s.rect.x + 40, y: s.rect.y + 40 },
+    }));
+    expect(hashSnapshotSignatures(moved)).toBe(a);
+  });
+
+  it("changes the hash when checked state changes", () => {
+    const toggled = snaps();
+    toggled[0] = { ...base, checked: true };
+    expect(hashSnapshotSignatures(toggled)).not.toBe(hashSnapshotSignatures(snaps()));
+  });
+
+  it("changes the hash when options or selectedOption change", () => {
+    const withOption = snaps();
+    withOption[1] = { ...select, options: ["Food", "Travel", "Other"] };
+    expect(hashSnapshotSignatures(withOption)).not.toBe(hashSnapshotSignatures(snaps()));
+    const withSelection = snaps();
+    withSelection[1] = { ...select, selectedOption: "Travel" };
+    expect(hashSnapshotSignatures(withSelection)).not.toBe(hashSnapshotSignatures(snaps()));
+  });
+
+  it("changes the hash when disabled or label changes", () => {
+    const disabled = snaps();
+    disabled[2] = { ...button, disabled: true };
+    expect(hashSnapshotSignatures(disabled)).not.toBe(hashSnapshotSignatures(snaps()));
+    const relabeled = snaps();
+    relabeled[2] = { ...button, label: "Saved", text: "Saved" };
+    expect(hashSnapshotSignatures(relabeled)).not.toBe(hashSnapshotSignatures(snaps()));
+  });
+
+  it("changes the hash when the element count changes", () => {
+    const fewer = snaps().slice(0, 2);
+    expect(hashSnapshotSignatures(fewer)).not.toBe(hashSnapshotSignatures(snaps()));
+    expect(hashSnapshotSignatures([])).toBe(hashSnapshotSignatures([]));
+  });
+
+  it("is deterministic and fixed-width hex", () => {
+    const h = hashSnapshotSignatures(snaps());
+    expect(h).toMatch(/^[0-9a-f]{16}$/);
+    expect(hashSnapshotSignatures(snaps())).toBe(h);
   });
 });
 
