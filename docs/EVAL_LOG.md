@@ -108,3 +108,52 @@ throwaway profile under `$RUNNER_TEMP`, and uploads
 runner exits 0 without `--fail-under`), so CI catches harness regressions and
 publishes a fresh demo report on every push/PR. No key is used in CI; live
 model runs remain local via `pnpm eval:setup`.
+
+---
+
+## Iteration 2 — eval harness rigor (exp/2-eval-metrics)
+
+**Hypothesis:** single-repeat pass rates on 13 tasks conflate skill with luck
+(WebArena/OSWorld lesson: hosted APIs are not bit-deterministic, and a ~38%
+point estimate on 13 runs has a roughly ±20pp CI), so model comparisons need
+repeats, confidence intervals, pass^k, flake detection, category breakdown and
+partial credit to be interpretable.
+
+**Changed (eval/run.mjs only)**
+
+- `--repeat` now defaults to **3** (flag still overrides).
+- Per-task aggregation across repeats: pass rate, **pass^k** (all k repeats
+  passed), **flake detection** (passes in some repeats, fails in others;
+  flaky task ids are listed).
+- **Wilson 95% CI** for pass rates (per model, per category, per task) in both
+  the console summary and the Markdown report.
+- **Category breakdown table** (runs, pass rate + CI, pass^k, flaky, partial
+  credit) in console and Markdown.
+- **Partial credit** — checks-passed ratio per run (`partialCredit` on each
+  record) and averages per task / category / model.
+- `--fail-under <pct>`: after results are written, exits with code 1 if any
+  model's pass rate is below the threshold (CI gate for the CI job).
+- Run header: every record carries its `repeat` index; the JSON gains
+  `commit` (`git rev-parse --short HEAD`, fallback `"unknown"`), `mode`
+  (`demo`/`live`), `repeat`, `failUnder`; the Markdown report gains a
+  Mode/Commit/Timestamp/Repeats header block. Old summary keys are unchanged.
+
+**Measurement — Demo Mock, test-only build, headless, default tasks (13):**
+
+| Run | Repeats | Passed | Pass rate (95% CI) | pass^k | Flaky | Partial credit | Avg total |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `exp-2-r1` | 1 | 5/13 | 38.5% (17.7–64.5%) | 5/13 | 0/13 | 68.7% | 4195 ms |
+| `exp-2-r2` | 2 | 10/26 | 38.5% (22.4–57.5%) | 5/13 | 0/13 | 68.7% | 3824 ms |
+
+- Pass set is identical across repeats and matches iteration 1 — Demo Mock is
+  deterministic (0 flakes, pass^k == pass^1), as expected for keyword scoring.
+- The interval around 38.5% is ±23pp at 13 runs and ±18pp at 26 runs: small
+  model deltas (< ~15pp) are not distinguishable on this task suite; compare
+  CIs, not point estimates.
+- `--fail-under 50` on `--tasks sheet_001` (0% pass) exited 1 after writing
+  results; `--fail-under 30` on the full demo run exited 0.
+- Unit tests 68/68, `pnpm typecheck`, `pnpm build` and the evaltest build all
+  pass unchanged (no extension code touched).
+
+**Next:** repeat the live model-vs-model baseline with `--repeat 3` once a
+valid Fireworks key is stored, and use `--fail-under` as the CI demo-eval gate.

@@ -9,11 +9,17 @@
 //   node eval/run.mjs --demo                  # keyless baseline with Demo Mock plans
 //   node eval/run.mjs --models m1,m2          # live models (key from extension settings in the eval profile)
 //   node eval/run.mjs --tasks sheet_001,shop_001 --repeat 2 --headed
+//   node eval/run.mjs --demo --repeat 3 --fail-under 30   # CI gate: exit 1 if pass rate < 30%
+//
+// Each task runs `--repeat` times (default 3). The summary aggregates per task
+// (pass rate, pass^k, flake detection), reports Wilson 95% confidence intervals,
+// a category breakdown and average partial credit (checks-passed ratio).
 //
 // The API key is NEVER read from the repo or env: it lives only in the eval
 // browser profile's chrome.storage.local, written through the extension UI.
 
 import { chromium } from "playwright-core";
+import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -43,7 +49,8 @@ const PROFILE_DIR = resolve(ROOT, arg("profile", "eval/.profile"));
 const TASKS_FILE = resolve(ROOT, arg("tasks-file", "eval/tasks/tasks.json"));
 const OUT_DIR = resolve(ROOT, arg("out-dir", "eval/results"));
 const TAG = arg("tag", null);
-const REPEAT = Math.max(1, Number(arg("repeat", "1")) || 1);
+const REPEAT = Math.max(1, Math.floor(Number(arg("repeat", "3"))) || 1);
+const FAIL_UNDER_RAW = arg("fail-under", null);
 const MODELS = arg("models")
   ? arg("models").split(",").map((m) => m.trim()).filter(Boolean)
   : DEFAULT_MODELS;
@@ -115,6 +122,25 @@ async function getExtId(ctx) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const round = (v, digits = 1) => {
+  const m = 10 ** digits;
+  return Math.round(v * m) / m;
+};
+
+function gitCommit() {
+  try {
+    return (
+      execSync("git rev-parse --short HEAD", {
+        cwd: ROOT,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || "unknown"
+    );
+  } catch {
+    return "unknown";
+  }
+}
 
 /* ------------------------------- Setup mode ------------------------------ */
 async function runSetup() {
@@ -205,7 +231,7 @@ async function evalChecks(task, finalState, confirmations, site) {
   return out;
 }
 
-async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode) {
+async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatIdx = 1) {
   // Configure extension settings for this model (key stays in chrome.storage.local).
   await ctl.evaluate(
     ({ key, value }) => chrome.storage.local.set({ [key]: value }),
@@ -276,6 +302,7 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode) {
 
   const checks = await evalChecks(task, finalState, confirmations, site);
   const passed = checks.length > 0 && checks.every((c) => c.pass);
+  const partialCredit = checks.length ? checks.filter((c) => c.pass).length / checks.length : 0;
   const steps = finalState.steps ?? [];
   const trace = finalState.trace ?? null;
 
@@ -285,7 +312,9 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode) {
     mode: task.mode,
     model: demoMode ? "demo-mock" : model,
     demo: demoMode,
+    repeat: repeatIdx,
     passed,
+    partialCredit: round(passed ? 1 : partialCredit, 4),
     terminal: timedOut ? "TIMEOUT" : terminal,
     errorCode: finalState.error?.code ?? null,
     errorMessage: finalState.error?.messageEn ?? null,
@@ -308,6 +337,85 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode) {
 }
 
 /* --------------------------------- Report -------------------------------- */
+const pctOf = (num, den) => (den ? round((num / den) * 100, 1) : 0);
+
+/** Wilson score interval (95%) for a binomial proportion, returned as percentages. */
+function wilson95(passed, n) {
+  if (!n) return null;
+  const z = 1.959963984540054;
+  const p = passed / n;
+  const z2 = z * z;
+  const denom = 1 + z2 / n;
+  const center = (p + z2 / (2 * n)) / denom;
+  const half = (z / denom) * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n));
+  const toPct = (v) => round(Math.max(0, Math.min(1, v)) * 100, 1);
+  return { low: toPct(center - half), high: toPct(center + half) };
+}
+
+const fmtCI = (ci) => (ci ? `${ci.low}–${ci.high}%` : "—");
+
+function partialCreditOf(r) {
+  if (typeof r.partialCredit === "number") return r.partialCredit;
+  const checks = r.checks ?? [];
+  return checks.length ? checks.filter((c) => c.pass).length / checks.length : 0;
+}
+
+function aggregateTasks(rows) {
+  const byTask = new Map();
+  for (const r of rows) {
+    if (!byTask.has(r.task_id)) byTask.set(r.task_id, []);
+    byTask.get(r.task_id).push(r);
+  }
+  return [...byTask.entries()].map(([taskId, rs]) => {
+    const runs = rs.length;
+    const passed = rs.filter((r) => r.passed).length;
+    const pcAvg = rs.reduce((sum, r) => sum + partialCreditOf(r), 0) / runs;
+    return {
+      task_id: taskId,
+      category: rs[0].category,
+      runs,
+      passed,
+      passRate: pctOf(passed, runs),
+      passRateCI: wilson95(passed, runs),
+      passAll: passed === runs,
+      flake: passed > 0 && passed < runs,
+      partialCreditAvg: round(pcAvg * 100, 1),
+    };
+  });
+}
+
+function categoryBreakdown(taskAggs) {
+  const groups = new Map();
+  for (const t of taskAggs) {
+    let g = groups.get(t.category);
+    if (!g) {
+      g = { category: t.category, tasks: 0, runs: 0, passed: 0, passAllTasks: 0, flakyTasks: 0, pcWeighted: 0 };
+      groups.set(t.category, g);
+    }
+    g.tasks += 1;
+    g.runs += t.runs;
+    g.passed += t.passed;
+    if (t.passAll) g.passAllTasks += 1;
+    if (t.flake) g.flakyTasks += 1;
+    g.pcWeighted += t.partialCreditAvg * t.runs;
+  }
+  const out = {};
+  for (const g of groups.values()) {
+    out[g.category] = {
+      category: g.category,
+      tasks: g.tasks,
+      runs: g.runs,
+      passed: g.passed,
+      passRate: pctOf(g.passed, g.runs),
+      passRateCI: wilson95(g.passed, g.runs),
+      passAllTasks: g.passAllTasks,
+      flakyTasks: g.flakyTasks,
+      partialCreditAvg: g.runs ? round(g.pcWeighted / g.runs, 1) : 0,
+    };
+  }
+  return out;
+}
+
 function summarize(records, models) {
   const byModel = {};
   for (const model of models) {
@@ -327,10 +435,23 @@ function summarize(records, models) {
     };
     const tokens = rows.map((r) => r.promptTokens).filter((v) => typeof v === "number");
     const outTokens = rows.map((r) => r.completionTokens).filter((v) => typeof v === "number");
+    const taskAggs = aggregateTasks(rows);
+    const k = taskAggs.reduce((m, t) => Math.max(m, t.runs), 0);
+    const passAllTasks = taskAggs.filter((t) => t.passAll).length;
+    const flakyTaskIds = taskAggs.filter((t) => t.flake).map((t) => t.task_id);
+    const pcAvg = rows.reduce((sum, r) => sum + partialCreditOf(r), 0) / rows.length;
     byModel[model] = {
       runs: rows.length,
       passed,
-      passRate: rows.length ? Math.round((passed / rows.length) * 1000) / 10 : 0,
+      passRate: pctOf(passed, rows.length),
+      passRateCI: wilson95(passed, rows.length),
+      tasks: taskAggs.length,
+      repeats: k,
+      passK: passAllTasks,
+      passKRate: pctOf(passAllTasks, taskAggs.length),
+      flakyTasks: flakyTaskIds.length,
+      flakyTaskIds,
+      partialCreditAvg: round(pcAvg * 100, 1),
       avgPlanLatencyMs: avg(lat),
       p50PlanLatencyMs: pct(lat, 0.5),
       p95PlanLatencyMs: pct(lat, 0.95),
@@ -339,39 +460,73 @@ function summarize(records, models) {
       avgCompletionTokens: avg(outTokens),
       timeouts,
       errors,
+      categories: categoryBreakdown(taskAggs),
+      taskAggregates: taskAggs,
     };
   }
   return byModel;
 }
 
-function renderMarkdown(tag, records, byModel, tasks) {
+function renderMarkdown(tag, records, byModel, tasks, header) {
   const lines = [];
   lines.push(`# ChromeDive eval run — ${tag}`);
   lines.push("");
-  lines.push(`Tasks: ${tasks.length} · Runs: ${records.length}`);
+  lines.push(`- Mode: ${header.mode}`);
+  lines.push(`- Commit: ${header.commit}`);
+  lines.push(`- Timestamp: ${header.timestamp}`);
+  lines.push(`- Repeats per task: ${header.repeat}`);
+  lines.push(`- Tasks: ${tasks.length} · Runs: ${records.length}`);
   lines.push("");
   lines.push("## Summary per model");
   lines.push("");
-  lines.push("| Model | Passed | Pass rate | Plan p50 / p95 | Avg total time | Avg tokens in/out | Timeouts | Errors |");
-  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+  lines.push("| Model | Passed | Pass rate (95% CI) | pass^k | Flaky tasks | Partial credit | Plan p50 / p95 | Avg total time | Avg tokens in/out | Timeouts | Errors |");
+  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const [model, s] of Object.entries(byModel)) {
     const errs = Object.entries(s.errors).map(([k, v]) => `${k}×${v}`).join(", ") || "—";
     lines.push(
-      `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% | ${s.p50PlanLatencyMs ?? "—"} / ${s.p95PlanLatencyMs ?? "—"} ms | ${s.avgTotalMs ?? "—"} ms | ${s.avgPromptTokens ?? "—"} / ${s.avgCompletionTokens ?? "—"} | ${s.timeouts} | ${errs} |`,
+      `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${fmtCI(s.passRateCI)}) | ${s.passK}/${s.tasks} (pass^${s.repeats}) | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.p50PlanLatencyMs ?? "—"} / ${s.p95PlanLatencyMs ?? "—"} ms | ${s.avgTotalMs ?? "—"} ms | ${s.avgPromptTokens ?? "—"} / ${s.avgCompletionTokens ?? "—"} | ${s.timeouts} | ${errs} |`,
     );
   }
   lines.push("");
-  lines.push("## Per-task results");
+  lines.push("## Category breakdown");
+  lines.push("");
+  for (const [model, s] of Object.entries(byModel)) {
+    lines.push(`### ${model}`);
+    lines.push("");
+    lines.push("| Category | Tasks | Passed | Pass rate (95% CI) | pass^k | Flaky | Partial credit |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- |");
+    for (const c of Object.values(s.categories)) {
+      lines.push(
+        `| ${c.category} | ${c.tasks} | ${c.passed}/${c.runs} | ${c.passRate}% (${fmtCI(c.passRateCI)}) | ${c.passAllTasks}/${c.tasks} | ${c.flakyTasks}/${c.tasks} | ${c.partialCreditAvg}% |`,
+      );
+    }
+    lines.push("");
+  }
+  lines.push("## Per-task aggregates");
+  lines.push("");
+  for (const [model, s] of Object.entries(byModel)) {
+    lines.push(`### ${model}`);
+    lines.push("");
+    lines.push("| Task | Category | Repeats | Passed | Pass rate | pass^k | Flaky | Partial credit |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    for (const t of s.taskAggregates) {
+      lines.push(
+        `| ${t.task_id} | ${t.category} | ${t.runs} | ${t.passed}/${t.runs} | ${t.passRate}% | ${t.passAll ? "yes" : "no"} | ${t.flake ? "FLAKY" : "—"} | ${t.partialCreditAvg}% |`,
+      );
+    }
+    lines.push("");
+  }
+  lines.push("## Per-run results");
   lines.push("");
   for (const model of Object.keys(byModel)) {
     lines.push(`### ${model}`);
     lines.push("");
-    lines.push("| Task | Category | Mode | Result | Terminal | Plan ms | Total ms | Steps (done/blocked/skipped) | Confirmations |");
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| Task | Rep | Category | Mode | Result | Terminal | Plan ms | Total ms | Steps (done/blocked/skipped) | Confirmations |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const r of records.filter((x) => x.model === model)) {
       const conf = r.confirmations.map((c) => `${c.reasonCode}:${c.label}`).join("; ") || "—";
       lines.push(
-        `| ${r.task_id} | ${r.category} | ${r.mode} | ${r.passed ? "PASS" : "FAIL"} | ${r.terminal}${r.errorCode ? ` (${r.errorCode})` : ""} | ${r.planLatencyMs ?? "—"} | ${r.totalMs} | ${r.stepsDone}/${r.stepsBlocked}/${r.stepsSkipped} of ${r.stepsPlanned} | ${conf} |`,
+        `| ${r.task_id} | ${r.repeat ?? 1} | ${r.category} | ${r.mode} | ${r.passed ? "PASS" : "FAIL"} | ${r.terminal}${r.errorCode ? ` (${r.errorCode})` : ""} | ${r.planLatencyMs ?? "—"} | ${r.totalMs} | ${r.stepsDone}/${r.stepsBlocked}/${r.stepsSkipped} of ${r.stepsPlanned} | ${conf} |`,
       );
     }
     lines.push("");
@@ -383,7 +538,7 @@ function renderMarkdown(tag, records, byModel, tasks) {
     for (const r of failures) {
       const bad = r.checks.filter((c) => !c.pass).map((c) => `${c.desc}${c.detail ? ` (${c.detail})` : ""}`);
       const err = r.errorMessage ? ` [${r.errorCode}: ${r.errorMessage}]` : "";
-      lines.push(`- **${r.model} / ${r.task_id}** — ${bad.join("; ")}${err}`);
+      lines.push(`- **${r.model} / ${r.task_id}${header.repeat > 1 ? ` #${r.repeat ?? 1}` : ""}** — ${bad.join("; ")}${err}`);
     }
     lines.push("");
   }
@@ -391,8 +546,18 @@ function renderMarkdown(tag, records, byModel, tasks) {
 }
 
 /* ---------------------------------- Main --------------------------------- */
+function parseFailUnder() {
+  if (FAIL_UNDER_RAW == null && !hasFlag("fail-under")) return null;
+  const n = Number(FAIL_UNDER_RAW);
+  if (!Number.isFinite(n) || n < 0 || n > 100) {
+    throw new Error(`--fail-under expects a percentage between 0 and 100 (got ${FAIL_UNDER_RAW ?? "no value"}).`);
+  }
+  return n;
+}
+
 async function main() {
   if (SETUP) return runSetup();
+  const failUnder = parseFailUnder();
   if (!existsSync(join(EXT_DIR, "manifest.json"))) throw new Error(`Build not found at ${EXT_DIR}. Run \`pnpm build\` first.`);
   if (!existsSync(PROFILE_DIR)) throw new Error(`Eval profile not found at ${PROFILE_DIR}. Run \`pnpm eval:setup\` first.`);
 
@@ -416,13 +581,20 @@ async function main() {
     const demoMode = DEMO || apiKey.length === 0;
     if (!demoMode && apiKey.length === 0) throw new Error("No API key stored in the eval profile. Run `pnpm eval:setup`.");
     const models = demoMode ? ["demo-mock"] : MODELS;
-    console.log(`Eval: ${tasks.length} tasks × ${models.length} model(s) × ${REPEAT} repeat(s) — ${demoMode ? "DEMO MOCK" : "LIVE"} mode`);
+    const header = {
+      commit: gitCommit(),
+      mode: demoMode ? "demo" : "live",
+      timestamp: new Date().toISOString(),
+      repeat: REPEAT,
+      failUnder,
+    };
+    console.log(`Eval: ${tasks.length} tasks × ${models.length} model(s) × ${REPEAT} repeat(s) — ${demoMode ? "DEMO MOCK" : "LIVE"} mode (commit ${header.commit})`);
 
     const records = [];
     for (const model of models) {
       for (let rep = 1; rep <= REPEAT; rep++) {
         for (const task of tasks) {
-          const rec = await runTask(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode);
+          const rec = await runTask(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep);
           records.push(rec);
           const checks = rec.checks.map((c) => `${c.pass ? "✓" : "✗"}${c.pass ? "" : " " + c.desc}`).join(" ");
           console.log(
@@ -437,15 +609,54 @@ async function main() {
     mkdirSync(OUT_DIR, { recursive: true });
     const jsonPath = join(OUT_DIR, `${tag}.json`);
     const mdPath = join(OUT_DIR, `${tag}.md`);
-    writeFileSync(jsonPath, JSON.stringify({ tag, timestamp: new Date().toISOString(), demoMode, models, tasks: tasks.map((t) => t.task_id), summary: byModel, records }, null, 2));
-    writeFileSync(mdPath, renderMarkdown(tag, records, byModel, tasks));
+    writeFileSync(
+      jsonPath,
+      JSON.stringify(
+        {
+          tag,
+          timestamp: header.timestamp,
+          commit: header.commit,
+          mode: header.mode,
+          demoMode,
+          repeat: header.repeat,
+          failUnder: header.failUnder,
+          models,
+          tasks: tasks.map((t) => t.task_id),
+          summary: byModel,
+          records,
+        },
+        null,
+        2,
+      ),
+    );
+    writeFileSync(mdPath, renderMarkdown(tag, records, byModel, tasks, header));
 
     console.log("\n=== Summary ===");
     for (const [model, s] of Object.entries(byModel)) {
-      console.log(`${model}: ${s.passed}/${s.runs} passed (${s.passRate}%), avg plan ${s.avgPlanLatencyMs ?? "—"} ms, avg total ${s.avgTotalMs ?? "—"} ms, timeouts ${s.timeouts}`);
+      console.log(
+        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, avg plan ${s.avgPlanLatencyMs ?? "—"} ms, avg total ${s.avgTotalMs ?? "—"} ms, timeouts ${s.timeouts}`,
+      );
+      console.log("  Category breakdown:");
+      for (const c of Object.values(s.categories)) {
+        console.log(
+          `    ${c.category.padEnd(12)} ${String(c.passed).padStart(2)}/${c.runs} (${c.passRate}%, 95% CI ${fmtCI(c.passRateCI)}), pass^${s.repeats} ${c.passAllTasks}/${c.tasks}, flaky ${c.flakyTasks}/${c.tasks}, partial ${c.partialCreditAvg}%`,
+        );
+      }
     }
     console.log(`Results: ${jsonPath}`);
     console.log(`Report:  ${mdPath}`);
+
+    if (failUnder != null) {
+      const below = Object.entries(byModel).filter(([, s]) => s.passRate < failUnder);
+      if (below.length) {
+        console.error(
+          `\nFAIL: pass rate below --fail-under ${failUnder}% — ${below.map(([m, s]) => `${m}: ${s.passRate}%`).join(", ")}`,
+        );
+        process.exitCode = 1;
+      } else {
+        console.log(`Threshold: all models ≥ ${failUnder}% — OK`);
+      }
+    }
   } finally {
     await ctx.close().catch(() => {});
     await fixtures.close();

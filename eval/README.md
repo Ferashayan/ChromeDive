@@ -115,8 +115,10 @@ pnpm eval -- --demo   # keyless baseline with Demo Mock plans
 pnpm eval -- --models accounts/fireworks/models/deepseek-v4p1-flash,accounts/fireworks/models/glm-5p3-flash --tag models-v1
 ```
 
-Useful flags: `--tasks id1,id2`, `--repeat N`, `--headed` (watch the browser),
-`--profile <dir>`, `--ext <dir>`, `--tag <name>`, `--out-dir <dir>`.
+Useful flags: `--tasks id1,id2`, `--repeat N` (default 3), `--fail-under <pct>`
+(CI gate: exit non-zero if any model's pass rate is below the threshold),
+`--headed` (watch the browser), `--profile <dir>`, `--ext <dir>`, `--tag <name>`,
+`--out-dir <dir>`.
 
 The API key is never read from the repo or environment: it lives only in the
 eval browser profile (`eval/.profile/`, git-ignored) inside
@@ -166,7 +168,35 @@ the eval profile.
 ## Metrics recorded per run
 
 - `passed` — all checks pass
+- `partialCredit` — checks-passed ratio for the run (0–1)
+- `repeat` — repeat index (1..N) for this task/model
 - `terminal` — `DONE` / `ERROR` / `CANCELLED` / `TIMEOUT`, plus `errorCode`
 - `planLatencyMs` — model round-trip from the extension trace (the model-dependent latency)
 - `totalMs` — prompt submit → terminal state (includes deterministic step dwells)
 - step counts (`done` / `blocked` / `skipped` / planned) and Safety Gate confirmations
+
+## Aggregates in the summary (per model)
+
+Every task runs `--repeat` times (default 3; WebArena/OSWorld-style methodology —
+hosted APIs are not bit-deterministic, so single runs conflate skill and luck).
+The JSON report gains a run header (`commit` from `git rev-parse --short HEAD`,
+fallback `"unknown"`; `mode` `"demo"` / `"live"`; `repeat`; `failUnder`) and the
+per-model summary gains:
+
+- `passRate` + `passRateCI` — Wilson score 95% confidence interval, reported as
+  percentages. With 13 tasks × 3 repeats a ~50% pass rate has a roughly ±13pp
+  interval, so small model differences are noise — compare CIs, not points.
+- `passK` / `passKRate` — pass^k: tasks where all k repeats passed (strict
+  reliability), out of distinct tasks.
+- `flakyTasks` / `flakyTaskIds` — tasks that pass in some repeats and fail in
+  others.
+- `partialCreditAvg` — average checks-passed ratio across runs.
+- `categories` — per-category breakdown (runs, pass rate + CI, pass^k, flaky,
+  partial credit).
+- `taskAggregates` — the same aggregates per task.
+
+The console summary and the Markdown report both render the CI, pass^k, flake
+detection, the category table and partial credit. `--fail-under <pct>` makes the
+runner exit with code 1 when any model's pass rate is below the threshold
+(results are still written first), e.g.
+`node eval/run.mjs --demo --fail-under 30` for a CI smoke job.
