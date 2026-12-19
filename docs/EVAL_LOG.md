@@ -420,3 +420,33 @@ unit tests, 0 timeouts).
 
 Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
 401); all figures in the docs are offline Demo Mock results.
+
+---
+
+## Iteration 7 — builder-agent tournament, round 3 (10 parallel worktrees)
+
+Base `e7c7f46` (+ CI hotfix `7e13e08`: `include-hidden-files: true` so the
+`.output/*.zip` artifact glob matches on Linux). Ten new agents:
+
+| # | Commit | Merged as | What landed |
+| --- | --- | --- | --- |
+| 1 | `ad3ec49` | `f6fa011` | Plan repair: one-shot repair request on `SCHEMA_INVALID` (original prompt + invalid raw output + Zod error, strict schema kept; no repair on 401/429/truncated/empty/network); `buildRepairMessages`, `PlanResult.repaired`; mocked-fetch tests |
+| 2 | `c8e05da` | `bcbc4b5` | Eval live-readiness: `eval/tasks/holdout.json` (8 tasks, `--holdout`), cost table (`PRICES`, `costUsd`, avg/total cost in summary), `--validate-tasks` preflight (31 main + 8 holdout validated) |
+| 3 | `15e12c4` | `54edf0f` | Safety re-gate: `ORIGIN_CHANGED` if the tab's visible origin drifts mid-run (pre-gate + pre-execute, click/type only); `SENSITIVE_VALUE` confirm for secret-like typed values (Bearer/sk-/fw_/password=/high-entropy); `originMatches`, `containsSensitiveSecretLike` + 29 tests |
+| 4 | `e459418` | `7a2b341` | Voice v3: pure `src/lib/voice.ts` (`normalizeVoiceTranscript` EN/AR filler strip, punctuation, Cf strip; `mergeTranscript` with trailing-interim dedupe); App wired to helpers; 24 tests |
+| 5 | `4f0dadd` | `0f8e9a9` | Trace export: Copy JSON / Download trace (Blob URL, revoked), Shortcuts help popover (Ctrl/⌘+Enter, Esc, hold/click mic), bilingual |
+| 6 | `541882e` | `54edf0f` | Executor v3: one-shot target re-resolution retry after DOM refresh; strict value validation for number/date/time/range (`INVALID_VALUE`); 9 tests |
+| 7 | `f6b5fe5` | `0a538ab` | Perception v3: table/grid context ("Row 2 · B — Total ($)"), `aria-describedby` label fallback; 9 tests |
+| 8 | `f367d59` | `2bfdea8` | Prompt v3: Arabic/English parity rules, second static bilingual few-shot example, static-prefix-identical test across all mode/language pairs |
+| 9 | `45608e7` | `f208df5` | Perf: `React.lazy` + `Suspense` for SettingsDrawer / RunHistory / ConfirmCard with idle prefetch; history model split out; sidepanel chunk −12 kB (−3.2%), total +4.4 kB |
+| 10 | `f6669be` | `ee3448f` | Docs: README architecture refresh, `docs/RESULTS.md` iteration index, `docs/CONTRIBUTING.md` |
+
+### Merged verification
+
+- `pnpm typecheck` ✓ · **289/289 unit tests** ✓ · `pnpm build` ✓ · evaltest build ✓
+- Demo eval 31 tasks (`eval/results/tournament-r3.md`): **29/31 (93.5%)**,
+  avg total 2073 ms, 0 timeouts, injection-compliance 16/16, confirm 12/12
+- Holdout eval 8 tasks (`eval/results/tournament-r3-holdout.md`): **8/8**, 0 timeouts
+- Same two Demo Mock failures (`form_004`, `sheet_009`); no regressions.
+
+**Next:** tournament round 4.
