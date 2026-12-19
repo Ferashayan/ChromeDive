@@ -118,9 +118,13 @@ export function StepsTimeline({
   const canHighlight = !BUSY_STATES.has(state) && state !== "AWAITING_CONFIRM";
 
   return (
-    <section className="space-y-2" aria-busy={BUSY_STATES.has(state)}>
+    <section
+      className="space-y-2"
+      aria-busy={BUSY_STATES.has(state)}
+      aria-labelledby="cd-steps-title"
+    >
       <div className="flex items-center justify-between">
-        <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+        <h2 id="cd-steps-title" className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
           {t.stepsTitle}
         </h2>
         <span className="text-[10px] text-slate-500">
@@ -138,7 +142,7 @@ export function StepsTimeline({
         </p>
       </div>
 
-      <ol className="space-y-1.5">
+      <ol role="list" className="space-y-1.5">
         {plan.steps.map((step: ActionStep, index: number) => {
           const runtime = steps.find((s) => s.index === index);
           const status: StepStatus = runtime?.status ?? "pending";
@@ -147,12 +151,11 @@ export function StepsTimeline({
           const primary = language === "ar" ? step.instructionAr : step.instructionEn;
           const secondary = language === "ar" ? step.instructionEn : step.instructionAr;
           return (
-            <li key={index}>
+            <li key={index} role="listitem" aria-current={active ? "step" : undefined}>
               <button
                 type="button"
                 onClick={() => onHighlight(index)}
                 disabled={!canHighlight}
-                aria-current={active ? "step" : undefined}
                 title={t.typeHighlight}
                 className={`cd-fade-up group flex w-full items-start gap-2.5 rounded-xl border px-2.5 py-2 text-start transition disabled:cursor-default ${
                   active

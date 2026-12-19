@@ -39,6 +39,7 @@ export function SettingsDrawer({
     MODEL_OPTIONS.some((option) => option.id === settings.model) ? settings.model : CUSTOM_VALUE,
   );
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     setModelChoice(
@@ -46,9 +47,44 @@ export function SettingsDrawer({
     );
   }, [settings.model]);
 
-  // Move focus into the dialog when it opens so keyboard users land inside it.
+  // Move focus into the dialog when it opens so keyboard users land inside it,
+  // and trap Tab/Shift+Tab so focus cycles within the panel while it is open.
   useEffect(() => {
-    if (open) closeButtonRef.current?.focus();
+    if (!open) return;
+    closeButtonRef.current?.focus();
+    const panel = panelRef.current;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Tab" || !panel) return;
+      const focusables = Array.from(
+        panel.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(
+        (element) =>
+          !element.hasAttribute("hidden") &&
+          element.getAttribute("aria-hidden") !== "true" &&
+          !element.closest("[inert]"),
+      );
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) {
+        event.preventDefault();
+        return;
+      }
+      const active = document.activeElement;
+      const inside = active instanceof Node && panel.contains(active);
+      if (event.shiftKey) {
+        if (!inside || active === first) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (!inside || active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [open]);
 
   if (!open) return null;
@@ -86,7 +122,10 @@ export function SettingsDrawer({
         onClick={onClose}
         className="absolute inset-0 bg-slate-950/70 backdrop-blur-[2px]"
       />
-      <aside className="cd-fade-up relative ms-auto flex h-full w-[330px] max-w-[92%] flex-col border-s border-white/10 bg-[#0b1220] shadow-2xl">
+      <aside
+        ref={panelRef}
+        className="cd-fade-up relative ms-auto flex h-full w-[330px] max-w-[92%] flex-col border-s border-white/10 bg-[#0b1220] shadow-2xl"
+      >
         <div className="flex items-center gap-2 border-b border-white/10 px-4 py-3">
           <KeyRound size={15} className="text-cyan-300" />
           <h2 id="cd-settings-title" className="flex-1 text-[13px] font-bold text-slate-100">

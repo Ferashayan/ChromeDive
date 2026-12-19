@@ -84,10 +84,23 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   .cd-spin,
   .cd-fade-up,
   .cd-confirm-glow,
-  .animate-pulse {
+  .animate-pulse,
+  .animate-spin,
+  .animate-bounce,
+  .animate-ping {
     animation: none !important;
+  }
+  /* Suppress hover/focus/knob transition motion as well. */
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
   }
 }

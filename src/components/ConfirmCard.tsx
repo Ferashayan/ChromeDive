@@ -1,4 +1,5 @@
 import { Check, ShieldAlert, SkipForward, X } from "lucide-react";
+import { useEffect, useRef } from "react";
 import type { Strings } from "@lib/i18n";
 import type { Language, PendingConfirm } from "@lib/schema";
 
@@ -17,12 +18,27 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
   const reasonSecondary = language === "ar" ? decision.reasonEn : decision.reasonAr;
   const instructionPrimary = language === "ar" ? step.instructionAr : step.instructionEn;
   const instructionSecondary = language === "ar" ? step.instructionEn : step.instructionAr;
+  const hasTypedValue = step.type === "type" && typedValue !== null;
+  const approveRef = useRef<HTMLButtonElement>(null);
+
+  // Land keyboard focus on the primary (Approve) action when the alertdialog
+  // appears, unless another modal (e.g. the settings drawer) is open on top.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (active instanceof Element && active.closest('[aria-modal="true"]')) return;
+    approveRef.current?.focus({ preventScroll: true });
+  }, []);
 
   return (
     <section
       className="cd-confirm-glow cd-fade-up space-y-3 rounded-2xl border border-amber-400/60 bg-gradient-to-b from-amber-500/[0.14] via-orange-500/[0.06] to-transparent p-3.5"
       role="alertdialog"
       aria-labelledby="cd-confirm-title"
+      aria-describedby={
+        hasTypedValue
+          ? "cd-confirm-reason cd-confirm-target cd-confirm-value"
+          : "cd-confirm-reason cd-confirm-target"
+      }
     >
       <div className="flex items-start gap-2.5">
         <span className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-400/60 bg-amber-500/20 text-amber-200">
@@ -45,6 +61,7 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
             {t.reason}
           </p>
           <p
+            id="cd-confirm-reason"
             className="mt-0.5 text-[12px] font-semibold leading-snug text-amber-100"
             dir={language === "ar" ? "rtl" : "ltr"}
           >
@@ -79,6 +96,7 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
             {t.target}
           </p>
           <p
+            id="cd-confirm-target"
             className="mt-0.5 break-words text-[12px] font-medium text-slate-100"
             dir="auto"
           >
@@ -98,7 +116,7 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
           </p>
         </div>
 
-        {step.type === "type" && typedValue !== null ? (
+        {hasTypedValue ? (
           <>
             <div className="h-px bg-white/5" />
             <div>
@@ -106,6 +124,7 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
                 {t.valueToType}
               </p>
               <p
+                id="cd-confirm-value"
                 className="mt-0.5 whitespace-pre-wrap break-words rounded-md border border-amber-400/30 bg-amber-500/10 px-2 py-1 font-mono text-[12px] font-semibold text-amber-50"
                 dir="auto"
               >
@@ -118,8 +137,10 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
 
       <div className="grid grid-cols-3 gap-2">
         <button
+          ref={approveRef}
           type="button"
           onClick={onApprove}
+          aria-describedby="cd-confirm-target"
           className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-2 py-2 text-[12px] font-bold text-emerald-950 shadow-md shadow-emerald-500/20 transition hover:bg-emerald-400"
         >
           <Check size={14} strokeWidth={3} />

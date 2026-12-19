@@ -176,6 +176,7 @@ export default function App() {
   const basePromptRef = useRef("");
   const prevStateRef = useRef<AgentState | null>(null);
   const settingsTriggerRef = useRef<HTMLElement | null>(null);
+  const wasSettingsOpenRef = useRef(false);
   const shortcutsTriggerRef = useRef<HTMLButtonElement | null>(null);
   /** Finalized dictated speech committed by previous recognition sessions (excludes user-typed base). */
   const committedRef = useRef("");
@@ -584,8 +585,17 @@ export default function App() {
 
   const closeSettings = useCallback(() => {
     setSettingsOpen(false);
-    settingsTriggerRef.current?.focus();
   }, []);
+
+  // Restore focus to the settings trigger after the drawer unmounts and the
+  // background content is no longer inert (focusing during the same tick as
+  // setSettingsOpen(false) would target an inert element and be ignored).
+  useEffect(() => {
+    if (wasSettingsOpenRef.current && !settingsOpen) {
+      settingsTriggerRef.current?.focus();
+    }
+    wasSettingsOpenRef.current = settingsOpen;
+  }, [settingsOpen]);
 
   /* ---------------------- screen-reader announcements -------------------- */
   useEffect(() => {
@@ -737,10 +747,20 @@ export default function App() {
 
   return (
     <div dir={dir} className="min-h-screen bg-[#070b14] text-slate-100 selection:bg-cyan-400/30">
-      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        aria-hidden={settingsOpen || undefined}
+        className="sr-only"
+      >
         {announcement}
       </div>
-      <div className="mx-auto flex min-h-screen w-full max-w-[420px] flex-col gap-3 px-3.5 pb-5 pt-3.5">
+      <div
+        className="mx-auto flex min-h-screen w-full max-w-[420px] flex-col gap-3 px-3.5 pb-5 pt-3.5"
+        inert={settingsOpen}
+        aria-hidden={settingsOpen || undefined}
+      >
         <Header
           state={agentState}
           t={t}
