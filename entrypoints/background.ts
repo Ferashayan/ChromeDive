@@ -452,6 +452,9 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   }
 
   // --- PERCEIVING ---------------------------------------------------------
+  // Settings loading is independent of injection/perception — start it now
+  // and await it alongside the DOM snapshot to shave a storage round-trip.
+  const settingsPromise = loadSettings();
   const injection = await ensureContentScript(tab.id);
   if (token !== runToken) return;
   if (!injection.ok) {
@@ -461,10 +464,13 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     return;
   }
 
-  const domRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tab.id, {
-    type: "EXTRACT_DOM",
-    requestId: crypto.randomUUID(),
-  });
+  const [domRes, settings] = await Promise.all([
+    sendToContent<{ ok?: boolean; payload?: unknown }>(tab.id, {
+      type: "EXTRACT_DOM",
+      requestId: crypto.randomUUID(),
+    }),
+    settingsPromise,
+  ]);
   if (token !== runToken) return;
   const snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
   if (!snapshotResult.success) {
@@ -477,7 +483,6 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   session.state = "PLANNING";
   broadcast();
 
-  const settings = await loadSettings();
   const liveApi = !settings.demoMode && settings.apiKey.trim().length > 0;
   let tabImageDataUrl: string | null = null;
   if (liveApi && settings.visionFallback) {
@@ -540,7 +545,7 @@ async function advance(token: number): Promise<void> {
   if (token !== runToken) return;
   if (session.currentStepIndex === null) return;
   session.currentStepIndex += 1;
-  await sleep(200);
+  await sleep(120);
   if (token !== runToken) return;
   await processCurrentStep(token);
 }
@@ -706,16 +711,21 @@ async function executeCurrentStep(token: number): Promise<void> {
   markStep(index, "done", "OK");
 
   // --- VERIFYING: refresh the live DOM snapshot / registry ----------------
-  setState("VERIFYING");
-  const verifyRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
-    type: "EXTRACT_DOM",
-    requestId: crypto.randomUUID(),
-  });
-  if (token !== runToken) return;
-  const verified = DomSnapshotPayloadSchema.safeParse(verifyRes?.payload);
-  if (verified.success && session.trace) {
-    session.trace = { ...session.trace, elementCount: verified.data.elements.length };
-    broadcast();
+  // Read-only steps (highlight / scroll) cannot mutate the page, so the
+  // post-step re-extract is pure overhead; only click/type need verification.
+  const mutatesPage = step.type === "click" || step.type === "type";
+  if (mutatesPage) {
+    setState("VERIFYING");
+    const verifyRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
+      type: "EXTRACT_DOM",
+      requestId: crypto.randomUUID(),
+    });
+    if (token !== runToken) return;
+    const verified = DomSnapshotPayloadSchema.safeParse(verifyRes?.payload);
+    if (verified.success && session.trace) {
+      session.trace = { ...session.trace, elementCount: verified.data.elements.length };
+      broadcast();
+    }
   }
 
   await advance(token);

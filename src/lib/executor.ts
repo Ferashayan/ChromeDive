@@ -44,8 +44,8 @@ export interface ExecuteResult {
   error: string | null;
 }
 
-/** Fallback settle delay when rAF / rect sampling is unavailable. */
-const CLICK_SETTLE_MS = 320;
+/** Fallback settle delay when rAF / rect sampling is unavailable (tuned to 200 ms in exp/1). */
+const CLICK_SETTLE_MS = 200;
 /**
  * Upper bound for a single click/type mutation. A page `alert()`/`confirm()`
  * opened by the click handler blocks the renderer and never returns; rather

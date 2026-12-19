@@ -405,7 +405,7 @@ export function extractDeltaSnapshot(): DomSnapshotPayload | null {
 /*  Throttled MutationObserver -> DOM delta                                   */
 /* -------------------------------------------------------------------------- */
 
-const DELTA_DEBOUNCE_MS = 500;
+const DELTA_DEBOUNCE_MS = 150;
 let observer: MutationObserver | null = null;
 let deltaTimer: ReturnType<typeof setTimeout> | null = null;
 let deltaCallback: ((payload: DomSnapshotPayload) => void) | null = null;
