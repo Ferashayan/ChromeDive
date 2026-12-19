@@ -272,17 +272,28 @@ export const SerializedPlanCacheEntrySchema = z.strictObject({
 });
 export type SerializedPlanCacheEntry = z.infer<typeof SerializedPlanCacheEntrySchema>;
 
+/** Max serialized cache-key length accepted by the snapshot schema. */
+export const PLAN_CACHE_KEY_MAX_CHARS = 4096;
+
 export const PlanCacheSnapshotSchema = z.strictObject({
   version: z.literal(1),
-  entries: z.record(z.string().max(4096), SerializedPlanCacheEntrySchema),
+  entries: z.record(z.string().max(PLAN_CACHE_KEY_MAX_CHARS), SerializedPlanCacheEntrySchema),
 });
 export type PlanCacheSnapshot = z.infer<typeof PlanCacheSnapshotSchema>;
+
+/** True when one serialized entry fits the persisted snapshot schema. */
+function isValidSerializedEntry(key: string, entry: unknown): entry is SerializedPlanCacheEntry {
+  if (key.length === 0 || key.length > PLAN_CACHE_KEY_MAX_CHARS) return false;
+  return SerializedPlanCacheEntrySchema.safeParse(entry).success;
+}
 
 /**
  * Pure serializer for the plan-cache snapshot. Keeps at most
  * `maxEntries` (default 8) live entries, preferring the most recently used,
  * and emits them oldest-first so hydration restores LRU order. Expired entries
- * are dropped when `now` is given.
+ * are dropped when `now` is given. Entries that would not survive the snapshot
+ * schema (e.g. an over-long key from a huge prompt, or an over-long rawJson)
+ * are skipped individually so one bad entry can never invalidate the others.
  */
 export function serializePlanCache(
   entries: ReadonlyArray<readonly [string, SerializedPlanCacheEntry]>,
@@ -290,6 +301,7 @@ export function serializePlanCache(
 ): string {
   const maxEntries = opts?.maxEntries ?? PLAN_CACHE_MAX_ENTRIES;
   const live = entries
+    .filter(([key, entry]) => isValidSerializedEntry(key, entry))
     .filter(([, entry]) => (opts?.now === undefined ? true : entry.expiresAt > opts.now))
     .slice()
     .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
@@ -304,8 +316,9 @@ export function serializePlanCache(
  * Pure, Zod-validated deserializer. Accepts a JSON string or an already
  * parsed value (as returned by storage.get). Returns non-expired entries in
  * LRU order (least recently used first), capped at `maxEntries`, newest kept.
- * Any malformed / invalid / expired input degrades to an empty list — never
- * throws.
+ * Validation is per entry: a malformed entry is dropped on its own instead of
+ * poisoning the whole snapshot. Any malformed input degrades to an empty list
+ * — never throws.
  */
 export function deserializePlanCache(
   raw: unknown,
@@ -321,12 +334,18 @@ export function deserializePlanCache(
       return [];
     }
   }
-  const parsed = PlanCacheSnapshotSchema.safeParse(candidate);
-  if (!parsed.success) return [];
-  return Object.entries(parsed.data.entries)
-    .filter(([, entry]) => entry.expiresAt > now)
-    .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
-    .slice(-maxEntries);
+  if (typeof candidate !== "object" || candidate === null || Array.isArray(candidate)) return [];
+  const envelope = candidate as { version?: unknown; entries?: unknown };
+  if (envelope.version !== 1) return [];
+  const entries = envelope.entries;
+  if (typeof entries !== "object" || entries === null || Array.isArray(entries)) return [];
+  const out: Array<[string, SerializedPlanCacheEntry]> = [];
+  for (const [key, value] of Object.entries(entries as Record<string, unknown>)) {
+    if (!isValidSerializedEntry(key, value)) continue;
+    if (value.expiresAt <= now) continue;
+    out.push([key, value]);
+  }
+  return out.sort((a, b) => a[1].lastUsed - b[1].lastUsed).slice(-maxEntries);
 }
 
 interface PlanCacheEntry {
@@ -447,7 +466,14 @@ export function compactDomForPrompt(snapshot: DomSnapshotPayload) {
   return {
     url: snapshot.url,
     title: snapshot.title,
-    viewport: snapshot.viewport,
+    // Explicit field order so the serialized form (and hashDomSnapshot) is
+    // canonical regardless of how the viewport object was constructed.
+    viewport: {
+      width: snapshot.viewport.width,
+      height: snapshot.viewport.height,
+      scrollX: snapshot.viewport.scrollX,
+      scrollY: snapshot.viewport.scrollY,
+    },
     isDelta: snapshot.isDelta,
     elements: snapshot.elements.map((el) => ({
       id: el.id,
