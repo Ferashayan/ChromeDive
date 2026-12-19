@@ -187,6 +187,33 @@ describe("sensitive EN/AR keywords", () => {
     );
   });
 
+  it("flags a benign visible label paired with a sensitive hidden id/name as SPOOFED_LABEL_ATTR", () => {
+    const byId = evaluateSafetyGate(
+      step(),
+      meta({ label: "Search", text: "Search", id: "btn-delete" }),
+      "act",
+    );
+    expect(byId.decision).toBe("require_confirm");
+    expect(byId.reasonCode).toBe("SPOOFED_LABEL_ATTR");
+
+    const byName = evaluateSafetyGate(
+      step(),
+      meta({ label: "Search", text: "Search", name: "delete_item" }),
+      "act",
+    );
+    expect(byName.decision).toBe("require_confirm");
+    expect(byName.reasonCode).toBe("SPOOFED_LABEL_ATTR");
+  });
+
+  it("reports SENSITIVE_KEYWORD when the visible label itself is sensitive", () => {
+    const decision = evaluateSafetyGate(
+      step(),
+      meta({ label: "Delete", text: "Delete", id: "btn-delete" }),
+      "act",
+    );
+    expect(decision.reasonCode).toBe("SENSITIVE_KEYWORD");
+  });
+
   it("does not false-positive on innocent words containing a keyword prefix", () => {
     expect(matchesSensitiveKeyword("payload settings")).toBe(false);
     expect(matchesSensitiveKeyword("buyer protection")).toBe(false);

@@ -45,9 +45,34 @@ export interface ExecuteResult {
 }
 
 const CLICK_SETTLE_MS = 320;
+/**
+ * Upper bound for a single click/type mutation. A page `alert()`/`confirm()`
+ * opened by the click handler blocks the renderer and never returns; rather
+ * than hang the plan in EXECUTING we report PAGE_DIALOG_BLOCKED. Dialogs are
+ * NEVER auto-accepted (no `window.alert`/`confirm` overrides, no dialog
+ * listener that dismisses them) — the user dismisses the dialog themselves.
+ */
+export const ACTION_TIMEOUT_MS = 2000;
+export const PAGE_DIALOG_BLOCKED = "PAGE_DIALOG_BLOCKED";
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Race a mutating action against a short timeout -> structured error. */
+async function withActionTimeout(
+  run: () => Promise<ExecuteResult>,
+  timeoutMs: number = ACTION_TIMEOUT_MS,
+): Promise<ExecuteResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<ExecuteResult>((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, error: PAGE_DIALOG_BLOCKED }), timeoutMs);
+  });
+  try {
+    return await Promise.race([run(), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -272,9 +297,9 @@ export async function executeStep(
     case "scroll":
       return executeScroll(el);
     case "click":
-      return executeClick(el);
+      return withActionTimeout(() => executeClick(el));
     case "type":
-      return executeType(el, step.text ?? "");
+      return withActionTimeout(() => executeType(el, step.text ?? ""));
     case "ask_confirm":
     case "done":
       return { ok: true, error: null };

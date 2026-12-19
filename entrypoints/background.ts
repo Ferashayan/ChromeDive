@@ -48,6 +48,15 @@ import {
 const CONTENT_SCRIPT_FILE = "/content-scripts/content.js";
 const CONTENT_PING_ATTEMPTS = 12;
 const CONTENT_PING_DELAY_MS = 100;
+/**
+ * A page `alert()`/`confirm()`/`prompt()` blocks the tab's renderer, so the
+ * content script's EXECUTE_ACTION reply never arrives. The service worker runs
+ * in its own process, so this race still fires while the dialog is open.
+ * ChromeDive never auto-accepts page dialogs — the step fails with
+ * PAGE_DIALOG_BLOCKED and the user dismisses the dialog themselves.
+ */
+const EXECUTE_ACTION_TIMEOUT_MS = 2500;
+const EXECUTE_TIMED_OUT = Symbol("execute-timed-out");
 
 /* -------------------------------------------------------------------------- */
 /*  Session state                                                             */
@@ -66,6 +75,8 @@ interface Session {
   trace: Trace | null;
   siteAccess: SiteAccess;
   targetOrigin: string | null;
+  /** Origin captured when the current plan started; not overwritten by tab switches. */
+  runOrigin: string | null;
 }
 
 function createEmptySession(): Session {
@@ -82,6 +93,7 @@ function createEmptySession(): Session {
     trace: null,
     siteAccess: "granted",
     targetOrigin: null,
+    runOrigin: null,
   };
 }
 
@@ -196,6 +208,14 @@ function errorInfo(code: string, detail?: string): ErrorInfo {
         code,
         messageEn: "No active browser tab was found.",
         messageAr: "لم يتم العثور على تبويب نشط.",
+      };
+    case "PAGE_DIALOG_BLOCKED":
+      return {
+        code,
+        messageEn:
+          "The page opened a blocking dialog (alert/confirm). ChromeDive never auto-accepts it — dismiss it in the page and retry.",
+        messageAr:
+          "فتحت الصفحة نافذة حوار حاجبة (alert/confirm). لا يقبلها ChromeDive تلقائياً أبداً — أغلقها في الصفحة وأعد المحاولة.",
       };
     default:
       return {
@@ -422,6 +442,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
 
   session = { ...createEmptySession(), tabId: tab.id, mode, state: "PERCEIVING" };
   session.targetOrigin = originForUrl(tab.url);
+  session.runOrigin = session.targetOrigin;
   session.siteAccess = await computeSiteAccess(tab.url);
   broadcast();
 
@@ -593,6 +614,8 @@ async function processCurrentStep(token: number): Promise<void> {
       step,
       decision,
       targetLabel: meta?.label || meta?.text || step.instructionEn.slice(0, 90),
+      targetOrigin: session.runOrigin,
+      typedValue: step.type === "type" ? (step.text ?? "") : null,
     };
     markStep(index, "awaiting_confirm", decision.reasonCode);
     setState("AWAITING_CONFIRM");
@@ -633,16 +656,32 @@ async function executeCurrentStep(token: number): Promise<void> {
     targetId: step.targetId,
   });
 
-  const res = await sendToContent<{
-    ok?: boolean;
-    result?: { ok: boolean; error: string | null };
-  }>(tabId, {
-    type: "EXECUTE_ACTION",
-    stepIndex: index,
-    step,
-    mode: session.mode,
-  });
+  const res = await Promise.race<
+    { ok?: boolean; result?: { ok: boolean; error: string | null } } | null | typeof EXECUTE_TIMED_OUT
+  >([
+    sendToContent<{ ok?: boolean; result?: { ok: boolean; error: string | null } }>(tabId, {
+      type: "EXECUTE_ACTION",
+      stepIndex: index,
+      step,
+      mode: session.mode,
+    }),
+    sleep(EXECUTE_ACTION_TIMEOUT_MS).then(() => EXECUTE_TIMED_OUT),
+  ]);
   if (token !== runToken) return;
+
+  if (res === EXECUTE_TIMED_OUT) {
+    markStep(index, "error", "PAGE_DIALOG_BLOCKED");
+    session.notice = {
+      code: "PAGE_DIALOG_BLOCKED",
+      messageEn:
+        "The page opened a blocking dialog (alert/confirm). ChromeDive never auto-accepts it — dismiss it in the page and retry.",
+      messageAr:
+        "فتحت الصفحة نافذة حوار حاجبة (alert/confirm). لا يقبلها ChromeDive تلقائياً أبداً — أغلقها في الصفحة وأعد المحاولة.",
+    };
+    broadcast();
+    await advance(token);
+    return;
+  }
 
   const result = res?.result;
   if (!result?.ok) {

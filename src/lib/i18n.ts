@@ -82,6 +82,10 @@ export const EN = {
   cancelPlan: "Cancel plan",
   target: "Target",
   reason: "Reason",
+  siteOrigin: "Site",
+  unknownOrigin: "Unknown site",
+  valueToType: "Will type",
+  valueToTypeEmpty: "(empty — clears the field)",
 
   traceTitle: "Inspect JSON trace",
   traceElements: "DOM elements sent",
@@ -179,6 +183,10 @@ export const AR: Record<UiKey, string> = {
   cancelPlan: "إلغاء الخطة",
   target: "الهدف",
   reason: "السبب",
+  siteOrigin: "الموقع",
+  unknownOrigin: "موقع غير معروف",
+  valueToType: "سيُكتب",
+  valueToTypeEmpty: "(فارغ — يمسح الحقل)",
 
   traceTitle: "عرض سجل JSON",
   traceElements: "عناصر DOM المرسلة",

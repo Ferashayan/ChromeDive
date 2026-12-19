@@ -6,6 +6,7 @@ import {
   ContentToBgMessageSchema,
   DEFAULT_SETTINGS,
   DomSnapshotPayloadSchema,
+  PendingConfirmSchema,
   SidepanelToBgMessageSchema,
   getAgentPlanJsonSchema,
   parseSettings,
@@ -114,6 +115,47 @@ describe("getAgentPlanJsonSchema()", () => {
       Object.values(obj).forEach(visit);
     };
     visit(schema);
+  });
+});
+
+describe("PendingConfirmSchema", () => {
+  const base = {
+    stepIndex: 0,
+    step: { ...validStep, type: "type", text: "hello@example.com" },
+    decision: {
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_KEYWORD",
+      reasonAr: "سبب",
+      reasonEn: "reason",
+    },
+    targetLabel: "Email",
+    targetOrigin: "https://example.com",
+    typedValue: "hello@example.com",
+  };
+
+  it("accepts targetOrigin and typedValue (both nullable)", () => {
+    const parsed = PendingConfirmSchema.safeParse(base);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.targetOrigin).toBe("https://example.com");
+      expect(parsed.data.typedValue).toBe("hello@example.com");
+    }
+    expect(PendingConfirmSchema.safeParse({ ...base, targetOrigin: null, typedValue: null }).success).toBe(
+      true,
+    );
+  });
+
+  it("requires targetOrigin and typedValue and bounds their lengths", () => {
+    const { targetOrigin: _o, ...withoutOrigin } = base;
+    const { typedValue: _t, ...withoutValue } = base;
+    expect(PendingConfirmSchema.safeParse(withoutOrigin).success).toBe(false);
+    expect(PendingConfirmSchema.safeParse(withoutValue).success).toBe(false);
+    expect(PendingConfirmSchema.safeParse({ ...base, targetOrigin: "x".repeat(301) }).success).toBe(
+      false,
+    );
+    expect(PendingConfirmSchema.safeParse({ ...base, typedValue: "x".repeat(401) }).success).toBe(
+      false,
+    );
   });
 });
 

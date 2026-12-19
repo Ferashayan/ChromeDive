@@ -229,6 +229,10 @@ export const PendingConfirmSchema = z.strictObject({
   step: ActionStepSchema,
   decision: SafetyDecisionSchema,
   targetLabel: z.string().max(200),
+  /** Origin (e.g. "https://example.com") of the tab this plan is acting on, if http(s). */
+  targetOrigin: z.string().max(300).nullable(),
+  /** Exact value that will be typed for a `type` step; null for other step types. */
+  typedValue: z.string().max(400).nullable(),
 });
 export type PendingConfirm = z.infer<typeof PendingConfirmSchema>;
 

@@ -273,24 +273,48 @@ export function evaluateSafetyGate(
   }
 
   if (elementMeta) {
-    // 4. Sensitive action keywords in visible metadata (EN + AR).
-    const metadataStrings = [
+    // 4. Sensitive action keywords in visible metadata + attributes (EN + AR).
+    //
+    // `id` and `name` are page-controlled and invisible to the user, so a page
+    // could use them to provoke spurious confirmations. We deliberately KEEP
+    // them as keyword sources: dropping them would let an icon-only or
+    // spoofed control whose only sensitive signal lives in id/name bypass the
+    // gate. A confirmation prompt is the safe failure mode — it never mutates
+    // the page on its own. When the visible label is benign but id/name is
+    // sensitive we surface a dedicated mismatch warning instead.
+    const visibleStrings = [
       elementMeta.label,
       elementMeta.text,
       elementMeta.ariaLabel,
       elementMeta.title,
-      elementMeta.name,
-      elementMeta.id,
       elementMeta.placeholder,
     ].filter((v): v is string => typeof v === "string" && v.length > 0);
+    const attrStrings = [elementMeta.name, elementMeta.id].filter(
+      (v): v is string => typeof v === "string" && v.length > 0,
+    );
 
-    for (const value of metadataStrings) {
+    const sensitiveKeywordDecision = (): SafetyDecision =>
+      requireConfirm(
+        "SENSITIVE_KEYWORD",
+        "The target looks like a sensitive action (delete / send / pay / confirm…).",
+        "يبدو أن الهدف إجراء حساس (حذف / إرسال / دفع / تأكيد…).",
+      );
+
+    for (const value of visibleStrings) {
+      if (matchesSensitiveKeyword(value)) return sensitiveKeywordDecision();
+    }
+
+    const hasVisibleLabel = visibleStrings.some((v) => v.trim().length > 0);
+    for (const value of attrStrings) {
       if (matchesSensitiveKeyword(value)) {
-        return requireConfirm(
-          "SENSITIVE_KEYWORD",
-          "The target looks like a sensitive action (delete / send / pay / confirm…).",
-          "يبدو أن الهدف إجراء حساس (حذف / إرسال / دفع / تأكيد…).",
-        );
+        if (hasVisibleLabel) {
+          return requireConfirm(
+            "SPOOFED_LABEL_ATTR",
+            "The visible label looks harmless, but the element's hidden id/name looks sensitive — possible spoofing. Check carefully before approving.",
+            "يبدو النص الظاهر غير ضار، لكن المعرّف/الاسم المخفي للعنصر يبدو حساساً — احتمال تمويه. تحقق جيداً قبل الموافقة.",
+          );
+        }
+        return sensitiveKeywordDecision();
       }
     }
 

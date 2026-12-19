@@ -12,7 +12,7 @@ interface ConfirmCardProps {
 }
 
 export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel }: ConfirmCardProps) {
-  const { step, decision, targetLabel } = pending;
+  const { step, decision, targetLabel, targetOrigin, typedValue } = pending;
   const reasonPrimary = language === "ar" ? decision.reasonAr : decision.reasonEn;
   const reasonSecondary = language === "ar" ? decision.reasonEn : decision.reasonAr;
   const instructionPrimary = language === "ar" ? step.instructionAr : step.instructionEn;
@@ -62,6 +62,20 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
 
         <div>
           <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            {t.siteOrigin}
+          </p>
+          <p
+            className="mt-0.5 break-all font-mono text-[12px] font-semibold text-sky-200"
+            dir="ltr"
+          >
+            {targetOrigin ?? t.unknownOrigin}
+          </p>
+        </div>
+
+        <div className="h-px bg-white/5" />
+
+        <div>
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
             {t.target}
           </p>
           <p
@@ -83,6 +97,23 @@ export function ConfirmCard({ pending, language, t, onApprove, onSkip, onCancel 
             {instructionSecondary}
           </p>
         </div>
+
+        {step.type === "type" && typedValue !== null ? (
+          <>
+            <div className="h-px bg-white/5" />
+            <div>
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {t.valueToType}
+              </p>
+              <p
+                className="mt-0.5 whitespace-pre-wrap break-words rounded-md border border-amber-400/30 bg-amber-500/10 px-2 py-1 font-mono text-[12px] font-semibold text-amber-50"
+                dir="auto"
+              >
+                {typedValue.length > 0 ? typedValue : t.valueToTypeEmpty}
+              </p>
+            </div>
+          </>
+        ) : null}
       </div>
 
       <div className="grid grid-cols-3 gap-2">
