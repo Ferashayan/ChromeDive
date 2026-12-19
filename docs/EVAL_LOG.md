@@ -1136,3 +1136,18 @@ in-listening hint ("pause ~1 s to run automatically · tap mic to stop", EN/AR).
 - Verified: 541 tests, typecheck, builds (voice.html + chunk emitted), widget
   smoke (orb/listening/sentence rendered from SHOW_WIDGET + STATE_UPDATE +
   VOICE_UPDATE), voice page renders with 0 page errors.
+
+---
+
+## Iteration 21 — widget top-center + TTS voice-language fix
+
+- Widget CSS moved from bottom-right to **top-center** (`top:16px; left:50%;
+  translateX(-50%)`); the floating voice bar window is positioned top-center
+  under the toolbar.
+- TTS fix: `pickSpeechVoice(langTag, voices)` (exact tag → same primary
+  language → prefer local voices → null). Both voice engines now set
+  `utterance.voice` + `utterance.lang` from an installed matching voice and
+  **stay silent when no voice for that language exists** (previously Chrome
+  fell back to the system default voice — Chinese on this machine). Speak-back
+  text language now follows the voice language (Arabic instructions for an
+  Arabic voice) instead of the UI language. +3 tests (544 total).

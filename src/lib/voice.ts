@@ -827,6 +827,29 @@ export function normalizeSpokenNumbers(text: string): string {
  *
  * Idempotent: normalizing an already-normalized string is a no-op.
  */
+/**
+ * Pick the best installed TTS voice for a language tag (e.g. "ar-SA").
+ * Exact tag match first, then same primary language (ar-EG for ar-SA, en-GB
+ * for en-US), preferring local voices. Returns null when NO voice for that
+ * language exists — callers must then stay silent rather than let the browser
+ * fall back to a wrong-language (e.g. Chinese) default voice.
+ */
+export function pickSpeechVoice<T extends { lang: string; localService?: boolean }>(
+  langTag: string,
+  voices: readonly T[],
+): T | null {
+  const wanted = langTag.trim().toLowerCase().replace(/_/g, "-");
+  if (!wanted || voices.length === 0) return null;
+  const norm = (voice: { lang: string }): string => voice.lang.trim().toLowerCase().replace(/_/g, "-");
+  const exact = voices.find((voice) => norm(voice) === wanted);
+  if (exact) return exact;
+  const primary = wanted.split("-")[0] ?? "";
+  if (!primary) return null;
+  const sameLanguage = voices.filter((voice) => norm(voice).split("-")[0] === primary);
+  if (sameLanguage.length === 0) return null;
+  return sameLanguage.find((voice) => voice.localService === true) ?? sameLanguage[0] ?? null;
+}
+
 export function normalizeVoiceTranscript(
   text: string,
   maxLength: number = VOICE_TRANSCRIPT_MAX_LENGTH,

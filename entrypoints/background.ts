@@ -1288,8 +1288,9 @@ async function openOrFocusVoiceWindow(): Promise<void> {
         typeof win.width === "number" &&
         typeof win.height === "number"
       ) {
-        left = Math.max(0, win.left + win.width - 430);
-        top = Math.max(0, win.top + win.height - 230);
+        // Top-center, just under the browser toolbar.
+        left = Math.max(0, win.left + Math.round((win.width - 400) / 2));
+        top = Math.max(0, win.top + 90);
       }
     } catch {
       /* window bounds unavailable */

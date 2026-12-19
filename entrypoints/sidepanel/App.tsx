@@ -19,7 +19,7 @@ import {
 } from "@components/runHistoryModel";
 import { StepsTimeline } from "@components/StepsTimeline";
 import { getStrings, type UiKey } from "@lib/i18n";
-import { mergeTranscript } from "@lib/voice";
+import { mergeTranscript, pickSpeechVoice } from "@lib/voice";
 import {
   BgStateSnapshotSchema,
   DEFAULT_SETTINGS,
@@ -343,8 +343,13 @@ export default function App() {
     if (!voiceSpeakBackRef.current || !text.trim()) return;
     try {
       if (typeof window.speechSynthesis === "undefined") return;
+      // Select an actual installed voice for the language; if none exists stay
+      // silent instead of letting Chrome fall back to a wrong-language voice.
+      const voice = pickSpeechVoice(voiceLangRef.current, window.speechSynthesis.getVoices());
+      if (!voice) return;
       const utterance = new SpeechSynthesisUtterance(text.slice(0, 300));
-      utterance.lang = voiceLangRef.current;
+      utterance.voice = voice;
+      utterance.lang = voice.lang;
       utterance.rate = 1.05;
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(utterance);
@@ -759,7 +764,8 @@ export default function App() {
   useEffect(() => {
     if (!speakRunRef.current || !voiceSpeakBackRef.current) return;
     const plan = snapshot?.plan;
-    const arabic = language === "ar";
+    // Speak the language of the TTS voice (Arabic instructions for an Arabic voice).
+    const arabic = voiceLangRef.current.toLowerCase().startsWith("ar");
     if (agentState === "AWAITING_CONFIRM" && snapshot?.pendingConfirm) {
       const key = `confirm:${snapshot.pendingConfirm.stepIndex}`;
       if (spokenKeyRef.current !== key) {

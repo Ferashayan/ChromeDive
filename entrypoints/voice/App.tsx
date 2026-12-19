@@ -10,7 +10,7 @@ import {
   type BgStateSnapshot,
   type Settings,
 } from "@lib/schema";
-import { mergeTranscript } from "@lib/voice";
+import { mergeTranscript, pickSpeechVoice } from "@lib/voice";
 import type {
   SpeechRecognitionAvailability,
   SpeechRecognitionCtor,
@@ -124,8 +124,13 @@ export default function VoiceApp() {
     if (!settingsRef.current.voiceSpeakBack || !text.trim()) return;
     try {
       if (typeof window.speechSynthesis === "undefined") return;
+      // Select an actual installed voice for the language; if none exists stay
+      // silent instead of letting Chrome fall back to a wrong-language voice.
+      const voice = pickSpeechVoice(langRef.current, window.speechSynthesis.getVoices());
+      if (!voice) return;
       const u = new SpeechSynthesisUtterance(text.slice(0, 300));
-      u.lang = langRef.current;
+      u.voice = voice;
+      u.lang = voice.lang;
       u.rate = 1.05;
       window.speechSynthesis.cancel();
       window.speechSynthesis.speak(u);
@@ -418,13 +423,15 @@ export default function VoiceApp() {
   // Speak-back for voice-started runs.
   useEffect(() => {
     if (!speakRunRef.current || !settings.voiceSpeakBack || !snapshot) return;
+    // Speak the language of the TTS voice (Arabic instructions for an Arabic voice).
+    const speakArabic = langRef.current.toLowerCase().startsWith("ar");
     const state = snapshot.state;
     if (state === "AWAITING_CONFIRM" && snapshot.pendingConfirm) {
       const key = `confirm:${snapshot.pendingConfirm.stepIndex}`;
       if (spokenKeyRef.current !== key) {
         spokenKeyRef.current = key;
         speak(
-          arabic
+          speakArabic
             ? `يتطلب تأكيدك: ${snapshot.pendingConfirm.step.instructionAr}`
             : `Needs your approval: ${snapshot.pendingConfirm.step.instructionEn}`,
         );
@@ -434,7 +441,7 @@ export default function VoiceApp() {
     if (state === "DONE") {
       if (spokenKeyRef.current !== "done") {
         spokenKeyRef.current = "done";
-        speak(arabic ? "تم." : "Done.");
+        speak(speakArabic ? "تم." : "Done.");
       }
       return;
     }
@@ -442,7 +449,7 @@ export default function VoiceApp() {
       const key = `error:${snapshot.error.code}`;
       if (spokenKeyRef.current !== key) {
         spokenKeyRef.current = key;
-        speak(arabic ? snapshot.error.messageAr : snapshot.error.messageEn);
+        speak(speakArabic ? snapshot.error.messageAr : snapshot.error.messageEn);
       }
       return;
     }
@@ -453,13 +460,13 @@ export default function VoiceApp() {
         spokenKeyRef.current = key;
         const step = snapshot.plan.steps[idx];
         if (idx === 0) {
-          speak(arabic ? `${snapshot.plan.summary}. ${step.instructionAr}` : `${snapshot.plan.summary}. ${step.instructionEn}`);
+          speak(speakArabic ? `${snapshot.plan.summary}. ${step.instructionAr}` : `${snapshot.plan.summary}. ${step.instructionEn}`);
         } else {
-          speak(arabic ? step.instructionAr : step.instructionEn);
+          speak(speakArabic ? step.instructionAr : step.instructionEn);
         }
       }
     }
-  }, [snapshot, settings.voiceSpeakBack, arabic, speak]);
+  }, [snapshot, settings.voiceSpeakBack, speak]);
 
   const listening = voiceState === "listening";
   const pending = snapshot?.state === "AWAITING_CONFIRM" && snapshot.pendingConfirm !== null;

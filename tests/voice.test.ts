@@ -5,6 +5,7 @@ import {
   normalizeSpokenNumbers,
   normalizeVoiceDigits,
   normalizeVoiceTranscript,
+  pickSpeechVoice,
   stripWakeWord,
 } from "@lib/voice";
 
@@ -428,5 +429,31 @@ describe("mergeTranscript — length caps", () => {
     });
     expect(merged.speech).toBe("");
     expect(merged.prompt).toBe("12345678");
+  });
+});
+
+describe("pickSpeechVoice", () => {
+  const voices = [
+    { lang: "zh-CN", name: "Chinese", localService: true },
+    { lang: "en-US", name: "English US", localService: true },
+    { lang: "en-GB", name: "English UK", localService: false },
+    { lang: "ar-SA", name: "Arabic SA", localService: false },
+    { lang: "ar-EG", name: "Arabic EG", localService: true },
+  ];
+
+  it("prefers an exact tag match", () => {
+    expect(pickSpeechVoice("en-US", voices)?.name).toBe("English US");
+    expect(pickSpeechVoice("ar-SA", voices)?.name).toBe("Arabic SA");
+  });
+
+  it("falls back to the same primary language, preferring local voices", () => {
+    expect(pickSpeechVoice("ar-AE", voices)?.name).toBe("Arabic EG");
+    expect(pickSpeechVoice("en-AU", voices)?.name).toBe("English US");
+  });
+
+  it("returns null when no voice speaks the language (never a wrong-language default)", () => {
+    expect(pickSpeechVoice("fr-FR", voices)).toBeNull();
+    expect(pickSpeechVoice("ar-SA", [])).toBeNull();
+    expect(pickSpeechVoice("", voices)).toBeNull();
   });
 });
