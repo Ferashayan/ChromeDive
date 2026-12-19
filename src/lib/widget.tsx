@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { browser } from "wxt/browser";
+import { widgetStatusLine } from "@lib/voice";
 
 /**
  * Floating on-page widget (Skydive-style): a small orb + a one-sentence status
@@ -96,7 +97,12 @@ export function WidgetRoot() {
   const arabic = s.language === "ar";
   const busy = ["PERCEIVING", "PLANNING", "EXECUTING", "VERIFYING"].includes(s.state);
   const confirm = s.pending && s.state === "AWAITING_CONFIRM";
-  const sentence = s.listening && s.transcript ? s.transcript : arabic ? s.sentenceAr : s.sentenceEn;
+  const sentence = widgetStatusLine({
+    listening: s.listening,
+    transcript: s.transcript,
+    sentence: arabic ? s.sentenceAr : s.sentenceEn,
+    listeningLabel: arabic ? "أستمع…" : "Listening…",
+  });
   const orbClass = [
     "cd-orb",
     s.listening ? "cd-orb--listening" : "",

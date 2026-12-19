@@ -19,7 +19,8 @@ import {
 } from "@components/runHistoryModel";
 import { StepsTimeline } from "@components/StepsTimeline";
 import { getStrings, type UiKey } from "@lib/i18n";
-import { mergeTranscript } from "@lib/voice";
+import { LIVE_LOOP_RESTART_MS, mergeTranscript, resolveVoiceLangTag } from "@lib/voice";
+import { PauseActController } from "@lib/voicePauseAct";
 import {
   BgStateSnapshotSchema,
   DEFAULT_SETTINGS,
@@ -64,15 +65,6 @@ const MAX_VOICE_RESTARTS = 3;
 /** Base backoff between auto-restarts; grows linearly with the attempt count. */
 const VOICE_RESTART_BACKOFF_MS = 250;
 const PROMPT_MAX_LENGTH = 1000;
-
-/**
- * Resolves the speech-recognition language tag used for `recognition.lang`
- * and the on-device availability probe. "auto" follows the UI language.
- */
-function resolveVoiceLangTag(voiceLanguage: VoiceLanguage, uiLanguage: Language): string {
-  if (voiceLanguage !== "auto") return voiceLanguage;
-  return uiLanguage === "ar" ? "ar-SA" : "en-US";
-}
 
 async function sendToBg(message: SidepanelToBgMessage): Promise<Record<string, unknown> | null> {
   try {
@@ -205,10 +197,20 @@ export default function App() {
   const autoRunOnEndRef = useRef(false);
   const busyRef = useRef(false);
   const submitPromptRef = useRef<(text: string) => void>(() => {});
-  /** Live voice: pause-act timer + latest candidate text while speaking. */
-  const pauseTimerRef = useRef<number | null>(null);
-  const liveCandidateRef = useRef("");
-  const liveSubmittedRef = useRef("");
+  /** Live voice: pause-act scheduler (pure logic shared with the voice-engine page). */
+  const pauseAct = useMemo(
+    () =>
+      new PauseActController({
+        isActive: () => wantListeningRef.current,
+        isBusy: () => busyRef.current,
+        onSubmit: (text) => {
+          // Show the exact text being run (interim words included).
+          setPrompt(text);
+          submitPromptRef.current(text);
+        },
+      }),
+    [],
+  );
   /** True while the user wants live voice to resume listening after each run. */
   const liveLoopRef = useRef(false);
   const startFreshListeningRef = useRef<() => void>(() => {});
@@ -323,19 +325,11 @@ export default function App() {
     }
   }, []);
 
-  const clearPauseTimer = useCallback(() => {
-    if (pauseTimerRef.current !== null) {
-      window.clearTimeout(pauseTimerRef.current);
-      pauseTimerRef.current = null;
-    }
-  }, []);
-
   /** Hard stop: user submitted a plan, cancelled, or the panel unmounted. */
   const stopVoice = useCallback(() => {
     wantListeningRef.current = false;
     autoRunOnEndRef.current = false;
-    clearPauseTimer();
-    liveCandidateRef.current = "";
+    pauseAct.cancel();
     clearRestartTimer();
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
@@ -347,7 +341,7 @@ export default function App() {
     interimRef.current = "";
     setInterimText("");
     setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
-  }, [clearPauseTimer, clearRestartTimer]);
+  }, [clearRestartTimer, pauseAct]);
 
   useEffect(
     () => () => {
@@ -355,8 +349,7 @@ export default function App() {
       liveLoopRef.current = false;
       if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
-      if (pauseTimerRef.current !== null) window.clearTimeout(pauseTimerRef.current);
-      pauseTimerRef.current = null;
+      pauseAct.cancel();
       try {
         recognitionRef.current?.abort();
       } catch {
@@ -364,7 +357,7 @@ export default function App() {
       }
       recognitionRef.current = null;
     },
-    [],
+    [pauseAct],
   );
 
   /**
@@ -410,34 +403,32 @@ export default function App() {
         committedRef.current,
         interim,
         finals,
-        { maxLength: PROMPT_MAX_LENGTH },
+        { maxLength: PROMPT_MAX_LENGTH, rawCommitted: true },
       );
       interimRef.current = merged.interim;
       setInterimText(merged.interim);
       // The textarea shows finalized text only; interim words render muted and
       // italic in the live preview until the engine finalizes them.
       setPrompt(merged.prompt);
-      // Live voice ("act while speaking"): after ~1 s without new words, run
-      // the plan from the stabilized transcript — no need to stop the mic.
-      // Interim text is never acted on while it is still changing.
-      liveCandidateRef.current = merged.prompt;
+      // Live voice ("act while speaking"): after a short pause, run the plan
+      // from the stabilized transcript — no need to stop the mic. The pure
+      // PauseActController owns the debounce (shorter on engine-final results
+      // and session end, longer for mid-phrase/number tails) and never requires
+      // the original `recognition` instance: with continuous=false Chrome ends
+      // the session right after finalizing, and `onend` restarts a new one.
       if (voicePauseActRef.current && wantListeningRef.current && (finals || interim)) {
-        clearPauseTimer();
-        pauseTimerRef.current = window.setTimeout(() => {
-          pauseTimerRef.current = null;
-          // Do NOT require the original `recognition` instance here: with
-          // continuous=false Chrome ends the session right after finalizing
-          // the utterance and `onend` restarts a new one, so the old instance
-          // is gone by the time the pause fires. Listening state is tracked by
-          // wantListeningRef instead.
-          if (!wantListeningRef.current || busyRef.current) return;
-          const text = liveCandidateRef.current.trim();
-          const words = text.split(/\s+/).filter(Boolean).length;
-          if (words >= 2 && text !== liveSubmittedRef.current) {
-            liveSubmittedRef.current = text;
-            submitPromptRef.current(text);
-          }
-        }, 500);
+        // The candidate is the FULL visible transcript (finalized + interim),
+        // normalized exactly as a session end would commit it. `merged.prompt`
+        // alone excludes interim words, so interim-only speech (before the
+        // engine finalizes) could never be acted on.
+        const live = mergeTranscript(
+          basePromptRef.current,
+          committedRef.current,
+          interim,
+          finals,
+          { finalize: true, maxLength: PROMPT_MAX_LENGTH, rawCommitted: true },
+        );
+        pauseAct.onResult(live.prompt, Boolean(finals));
       }
     };
 
@@ -483,9 +474,11 @@ export default function App() {
         committedRef.current,
         sessionInterim,
         sessionFinal,
-        { finalize: true, maxLength: PROMPT_MAX_LENGTH },
+        { finalize: true, maxLength: PROMPT_MAX_LENGTH, rawCommitted: true },
       );
-      committedRef.current = merged.speech;
+      // Keep the raw dictated text across sessions so phrases split by a
+      // continuous=false session boundary still normalize as one utterance.
+      committedRef.current = merged.rawSpeech;
       interimRef.current = "";
       setInterimText("");
       if (hadSpeech) setPrompt(merged.prompt);
@@ -504,6 +497,10 @@ export default function App() {
         }
         return;
       }
+      // The recognizer ended the session (continuous=false = end of utterance)
+      // while the user still wants to listen: let a pending pause-act fire
+      // after the short end-of-speech delay instead of waiting out the full one.
+      if (hadSpeech && voicePauseActRef.current) pauseAct.onSessionEnd(merged.prompt);
       if (restartsRef.current >= MAX_VOICE_RESTARTS) {
         wantListeningRef.current = false;
         setVoiceState("exhausted");
@@ -602,14 +599,14 @@ export default function App() {
       }
     };
     void begin();
-  }, [clearPauseTimer, clearRestartTimer]);
+  }, [clearRestartTimer, pauseAct]);
 
   /** Stop dictation at the user's request (click / push-to-talk release). */
   const stopVoiceUser = useCallback(() => {
     wantListeningRef.current = false;
     autoRunOnEndRef.current = true;
     liveLoopRef.current = false;
-    clearPauseTimer();
+    pauseAct.cancel();
     clearRestartTimer();
     const recognition = recognitionRef.current;
     if (recognition) {
@@ -624,7 +621,7 @@ export default function App() {
       }
     }
     setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
-  }, [clearPauseTimer, clearRestartTimer]);
+  }, [clearRestartTimer, pauseAct]);
 
   /** Start a fresh listening session with an empty prompt (live-loop next command). */
   const startFreshListening = useCallback(() => {
@@ -637,15 +634,16 @@ export default function App() {
     basePromptRef.current = "";
     committedRef.current = "";
     restartsRef.current = 0;
-    preferLocalRef.current = null;
+    // Keep preferLocalRef across live-loop commands: the on-device availability
+    // probe is per language (reset on language change) and otherwise runs
+    // again before every command.
     wantListeningRef.current = true;
     autoRunOnEndRef.current = false;
-    liveCandidateRef.current = "";
-    liveSubmittedRef.current = "";
+    pauseAct.reset();
     setInterimText("");
     setVoiceState("listening");
     startRecognition();
-  }, [startRecognition]);
+  }, [startRecognition, pauseAct]);
 
   useEffect(() => {
     startFreshListeningRef.current = startFreshListening;
@@ -667,14 +665,13 @@ export default function App() {
     preferLocalRef.current = null;
     wantListeningRef.current = true;
     autoRunOnEndRef.current = false;
-    liveCandidateRef.current = "";
-    liveSubmittedRef.current = "";
+    pauseAct.reset();
     // Live voice keeps listening after each run when pause-act is enabled.
     liveLoopRef.current = voicePauseActRef.current;
     setInterimText("");
     setVoiceState("listening");
     startRecognition();
-  }, [prompt, startRecognition]);
+  }, [prompt, startRecognition, pauseAct]);
 
   const openMicPage = useCallback(() => {
     void browser.tabs.create({ url: browser.runtime.getURL("/permission.html") });
@@ -710,7 +707,7 @@ export default function App() {
       const timer = window.setTimeout(() => {
         if (!liveLoopRef.current || busyRef.current) return;
         startFreshListeningRef.current();
-      }, 300);
+      }, LIVE_LOOP_RESTART_MS);
       return () => window.clearTimeout(timer);
     }
   }, [busy]);
@@ -734,9 +731,9 @@ export default function App() {
 
   const cancelPlan = useCallback(() => {
     liveLoopRef.current = false;
-    clearPauseTimer();
+    pauseAct.cancel();
     void sendToBg({ type: "CANCEL_PLAN" });
-  }, [clearPauseTimer]);
+  }, [pauseAct]);
 
   const openSettings = useCallback(() => {
     settingsTriggerRef.current =
