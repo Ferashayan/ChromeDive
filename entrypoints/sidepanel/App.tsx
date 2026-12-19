@@ -403,7 +403,7 @@ export default function App() {
         committedRef.current,
         interim,
         finals,
-        { maxLength: PROMPT_MAX_LENGTH },
+        { maxLength: PROMPT_MAX_LENGTH, rawCommitted: true },
       );
       interimRef.current = merged.interim;
       setInterimText(merged.interim);
@@ -426,7 +426,7 @@ export default function App() {
           committedRef.current,
           interim,
           finals,
-          { finalize: true, maxLength: PROMPT_MAX_LENGTH },
+          { finalize: true, maxLength: PROMPT_MAX_LENGTH, rawCommitted: true },
         );
         pauseAct.onResult(live.prompt, Boolean(finals));
       }
@@ -474,9 +474,11 @@ export default function App() {
         committedRef.current,
         sessionInterim,
         sessionFinal,
-        { finalize: true, maxLength: PROMPT_MAX_LENGTH },
+        { finalize: true, maxLength: PROMPT_MAX_LENGTH, rawCommitted: true },
       );
-      committedRef.current = merged.speech;
+      // Keep the raw dictated text across sessions so phrases split by a
+      // continuous=false session boundary still normalize as one utterance.
+      committedRef.current = merged.rawSpeech;
       interimRef.current = "";
       setInterimText("");
       if (hadSpeech) setPrompt(merged.prompt);

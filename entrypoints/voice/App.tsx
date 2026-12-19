@@ -196,6 +196,7 @@ export default function VoiceApp() {
       if (finals || interimText) restartsRef.current = 0;
       const merged = mergeTranscript("", committedRef.current, interimText, finals, {
         maxLength: MAX_LENGTH,
+        rawCommitted: true,
       });
       // The FULL visible transcript (finalized + interim), normalized exactly
       // as a session end would commit it. `merged.prompt` alone excludes
@@ -204,6 +205,7 @@ export default function VoiceApp() {
       const live = mergeTranscript("", committedRef.current, interimText, finals, {
         finalize: true,
         maxLength: MAX_LENGTH,
+        rawCommitted: true,
       });
       setInterim(merged.interim);
       setPrompt(merged.prompt);
@@ -241,8 +243,11 @@ export default function VoiceApp() {
       const merged = mergeTranscript("", committedRef.current, sessionInterim, sessionFinal, {
         finalize: true,
         maxLength: MAX_LENGTH,
+        rawCommitted: true,
       });
-      committedRef.current = merged.speech;
+      // Keep the raw dictated text across sessions so phrases split by a
+      // continuous=false session boundary still normalize as one utterance.
+      committedRef.current = merged.rawSpeech;
       setInterim("");
       if (hadSpeech) setPrompt(merged.prompt);
       if (!wantListeningRef.current) {

@@ -494,3 +494,100 @@ describe("voiceReportChanged — CD_VOICE_STATE dedupe", () => {
     expect(voiceReportChanged(prev, { listening: false, transcript: "" })).toBe(true);
   });
 });
+
+describe("mergeTranscript — trailing-interim dedupe is word-bounded", () => {
+  it("does not drop a legitimate trailing word that is a substring suffix", () => {
+    expect(
+      mergeTranscript("", "", "at", "I see the cat", { finalize: true }).speech,
+    ).toBe("I see the cat at");
+    expect(
+      mergeTranscript("", "", "go", "click the logo", { finalize: true }).speech,
+    ).toBe("click the logo go");
+  });
+
+  it("still dedupes a whole trailing word sequence", () => {
+    expect(
+      mergeTranscript("", "", "the cat", "I see the cat", { finalize: true }).speech,
+    ).toBe("I see the cat");
+    expect(
+      mergeTranscript("", "", "Go", "click Go", { finalize: true }).speech,
+    ).toBe("click Go");
+  });
+});
+
+describe("mergeTranscript — rawCommitted across recognition sessions", () => {
+  it("normalizes a spoken-number phrase split across two sessions (EN)", () => {
+    const first = mergeTranscript("", "", "", "set the amount to one", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(first.speech).toBe("set the amount to 1");
+    expect(first.rawSpeech).toBe("set the amount to one");
+
+    const second = mergeTranscript("", first.rawSpeech, "", "hundred twenty", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.speech).toBe("set the amount to 120");
+    expect(second.rawSpeech).toBe("set the amount to one hundred twenty");
+
+    // The old normalized-committed path mangled the split phrase ("1 120"):
+    const legacy = mergeTranscript("", first.speech, "", "hundred twenty", {
+      finalize: true,
+    });
+    expect(legacy.speech).toBe("set the amount to 1 120");
+  });
+
+  it("normalizes an Arabic spoken-number phrase split across two sessions", () => {
+    const first = mergeTranscript("", "", "", "خلية B2 إلى مئة", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(first.speech).toBe("خلية B2 إلى 100");
+    const second = mergeTranscript("", first.rawSpeech, "", "وعشرون", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.speech).toBe("خلية B2 إلى 120");
+  });
+
+  it("carries trailing interim in rawSpeech and keeps the typed base verbatim", () => {
+    const first = mergeTranscript("Note: ", "", "set the amount to one", "", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(first.prompt).toBe("Note: set the amount to 1");
+    expect(first.rawSpeech).toBe("set the amount to one");
+
+    const second = mergeTranscript("Note: ", first.rawSpeech, "", "hundred", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.prompt).toBe("Note: set the amount to 100");
+  });
+
+  it("strips a wake word split from the command across sessions", () => {
+    const first = mergeTranscript("", "", "", "hey chromedive", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(first.speech).toBe("");
+    expect(first.rawSpeech).toBe("hey chromedive");
+    const second = mergeTranscript("", first.rawSpeech, "", "open the page", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.speech).toBe("open the page");
+  });
+
+  it("keeps rawSpeech empty when the typed base already fills maxLength", () => {
+    const merged = mergeTranscript("12345678", "", "", "open the page", {
+      finalize: true,
+      rawCommitted: true,
+      maxLength: 8,
+    });
+    expect(merged.speech).toBe("");
+    expect(merged.rawSpeech).toBe("");
+    expect(merged.prompt).toBe("12345678");
+  });
+});

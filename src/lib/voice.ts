@@ -923,16 +923,32 @@ export interface DictationMerge {
   interim: string;
   /** Full prompt value: user-typed base (verbatim) + finalized speech. */
   prompt: string;
+  /**
+   * Raw (un-normalized, whitespace-collapsed) dictated text for carrying across
+   * recognition sessions when `rawCommitted` is used. Empty when there is no
+   * speech budget left.
+   */
+  rawSpeech: string;
 }
 
 export interface MergeTranscriptOptions {
   /**
    * Session end: append the trailing interim text to the finalized speech
-   * unless it is already a suffix (case-insensitive) of it.
+   * unless it is already a suffix (case-insensitive, at a word boundary) of it.
    */
   finalize?: boolean;
   /** Maximum length of the full prompt (base + speech). */
   maxLength?: number;
+  /**
+   * Treat `committed` as raw (un-normalized) dictated text and store
+   * `rawSpeech` back as the committed value for the next merge. The joined raw
+   * text is normalized as one string, so a spoken-number phrase, filler or
+   * wake phrase split across recognition sessions (continuous=false ends the
+   * session on pauses) still normalizes as if it were spoken in one go —
+   * e.g. "set the amount to one" + "hundred twenty" → "set the amount to 120"
+   * instead of "set the amount to 1 hundred twenty".
+   */
+  rawCommitted?: boolean;
 }
 
 /** Joins two speech fragments with a single space, tolerating engine spacing. */
@@ -942,6 +958,21 @@ function joinSpeech(first: string, second: string): string {
   if (!left) return right;
   if (!right) return left;
   return `${left} ${right}`;
+}
+
+/**
+ * True when `speech` ends with `tail` as a whole trailing word sequence
+ * (case-insensitive). A plain `endsWith` would drop legitimate words whose
+ * text happens to match the end of the previous word: "I see the cat" + "at".
+ */
+function endsWithWordSuffix(speech: string, tail: string): boolean {
+  if (!speech || !tail) return false;
+  const s = speech.toLowerCase();
+  const t = tail.toLowerCase();
+  if (!s.endsWith(t)) return false;
+  if (s.length === t.length) return true;
+  const before = s.charAt(s.length - t.length - 1);
+  return /\s/.test(before);
 }
 
 /**
@@ -965,7 +996,11 @@ export function mergeTranscript(
   finalText: string,
   options: MergeTranscriptOptions = {},
 ): DictationMerge {
-  const { finalize = false, maxLength = VOICE_TRANSCRIPT_MAX_LENGTH } = options;
+  const {
+    finalize = false,
+    maxLength = VOICE_TRANSCRIPT_MAX_LENGTH,
+    rawCommitted = false,
+  } = options;
   const safeMax = maxLength > 0 ? maxLength : VOICE_TRANSCRIPT_MAX_LENGTH;
 
   // Preserve user-typed text verbatim; add one separator space only if needed.
@@ -973,12 +1008,26 @@ export function mergeTranscript(
   const speechBudget = Math.max(0, safeMax - basePrefix.length);
 
   let speech = "";
+  let rawSpeech = "";
   if (speechBudget > 0) {
-    speech = normalizeVoiceTranscript(joinSpeech(committed, finalText), speechBudget);
-    if (finalize) {
-      const tail = normalizeVoiceTranscript(interim, speechBudget);
-      if (tail && !speech.toLowerCase().endsWith(tail.toLowerCase())) {
-        speech = normalizeVoiceTranscript(joinSpeech(speech, tail), speechBudget);
+    if (rawCommitted) {
+      // Join the raw text first, then normalize once so phrases split across
+      // recognition sessions (numbers, fillers, wake phrases) still parse.
+      rawSpeech = collapseWhitespace(joinSpeech(committed, finalText));
+      if (finalize) {
+        const tail = collapseWhitespace(interim);
+        if (tail && !endsWithWordSuffix(rawSpeech, tail)) {
+          rawSpeech = collapseWhitespace(joinSpeech(rawSpeech, tail));
+        }
+      }
+      speech = normalizeVoiceTranscript(rawSpeech, speechBudget);
+    } else {
+      speech = normalizeVoiceTranscript(joinSpeech(committed, finalText), speechBudget);
+      if (finalize) {
+        const tail = normalizeVoiceTranscript(interim, speechBudget);
+        if (tail && !endsWithWordSuffix(speech, tail)) {
+          speech = normalizeVoiceTranscript(joinSpeech(speech, tail), speechBudget);
+        }
       }
     }
   }
@@ -991,5 +1040,6 @@ export function mergeTranscript(
     speech,
     interim: finalize ? "" : collapseWhitespace(interim),
     prompt,
+    rawSpeech,
   };
 }
