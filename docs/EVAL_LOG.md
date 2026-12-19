@@ -450,3 +450,27 @@ Base `e7c7f46` (+ CI hotfix `7e13e08`: `include-hidden-files: true` so the
 - Same two Demo Mock failures (`form_004`, `sheet_009`); no regressions.
 
 **Next:** tournament round 4.
+
+---
+
+## Round 4 — architecture docs + changelog (`r4/10-architecture-docs`)
+
+Docs-only pass on top of `033806e`; no extension or eval code changed, so the
+Round 3 baseline stands (31 main tasks, 29/31 Demo Mock, 8/8 holdout, avg
+2073 ms, 0 timeouts, 289 unit tests).
+
+- `docs/ARCHITECTURE.md` (new) — deep-dive: component/module map and message
+  contracts, Mermaid FSM state diagram, exact Safety Gate precedence table
+  (from `src/lib/safetyGate.ts`), perception snapshot schema and label
+  priority, execution pipeline (scroll settle, hit-test, pointer sequence,
+  native setter, dialog timeout, error codes), PlanCache + streaming + repair
+  flow, threat model and privacy invariants.
+- `CHANGELOG.md` (new) — Keep a Changelog format, `Unreleased` + `0.1.0`
+  (MVP and tournament rounds 1–3).
+- `README.md` — links to `docs/ARCHITECTURE.md` and `CHANGELOG.md`; unit-test
+  count updated to 289.
+- `docs/RESULTS.md` — added the missing Round 3 row, report-file entries and
+  Round 3 details.
+
+Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
+401); all figures in the docs are offline Demo Mock results.

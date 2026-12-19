@@ -194,7 +194,7 @@ chromedive/
 │       ├── overlay.css           # px-only overlay styles
 │       └── i18n.ts               # AR/EN UI dictionary
 ├── tests/                        # Vitest: schema, safetyGate, llm/Demo Mock, domExtractor,
-│                                 # executor, injectionScan (208 tests)
+│                                 # executor, injectionScan, voice (289 tests)
 ├── eval/
 │   ├── fixtures/                 # Local fixture pages + static server (127.0.0.1)
 │   ├── tasks/tasks.json          # 31 tasks
@@ -203,10 +203,12 @@ chromedive/
 │   ├── results/                  # Committed experiment reports (<tag>.json + .md)
 │   └── README.md
 ├── docs/
+│   ├── ARCHITECTURE.md           # Deep-dive: modules, messages, FSM, gate order, pipeline, threats
 │   ├── RESEARCH.md               # 10-agent research synthesis + backlog
 │   ├── EVAL_LOG.md               # Iteration log: hypothesis → change → measurement
 │   ├── RESULTS.md                # Iteration index with links + headline metrics
 │   └── CONTRIBUTING.md           # Dev setup, workflow, coding constraints
+├── CHANGELOG.md                  # Keep a Changelog history (Unreleased + 0.1.0)
 └── .github/workflows/
     ├── ci.yml                    # verify (typecheck/test/build/zip/manifest guard) + eval-demo
     └── live-eval.yml             # manual workflow_dispatch live Fireworks eval (FIREWORKS_API_KEY secret)
@@ -222,7 +224,7 @@ chromedive/
 | `pnpm build` | Production build → `.output/chrome-mv3` |
 | `pnpm zip` | Production build + distribution zip (`.output/chromedive-<version>-chrome.zip`) |
 | `pnpm typecheck` | `tsc --noEmit` (strict) |
-| `pnpm test` | `vitest run` — 208 unit tests (schema, Safety Gate, LLM/Demo Mock, DOM extraction, executor, injection scanner) |
+| `pnpm test` | `vitest run` — 289 unit tests (schema, Safety Gate, LLM/Demo Mock, DOM extraction, executor, injection scanner, voice) |
 | `pnpm test:watch` | Vitest watch mode |
 | `pnpm eval -- --demo` | Keyless eval baseline with Demo Mock plans against the production build (see [Evaluation](#evaluation)) |
 | `pnpm eval:demo` | Builds the test-only eval extension and runs the keyless Demo Mock suite (`--repeat 1`) against a throwaway Chromium profile; extra flags (e.g. `--headed`, `--tasks`, `--fail-under`) are forwarded to `eval/run.mjs` |
@@ -250,7 +252,9 @@ A second job, `eval-demo` (`needs: verify`), smoke-tests the evaluation harness 
 ChromeDive ships a small, offline, reproducible browser-agent benchmark modeled on WebArena / OSWorld: **31 tasks** across spreadsheet, shop, shop-safety, form, prompt-injection, tricky-DOM, clickjacking and dialog fixtures, driven through the real Side Panel message protocol in a Playwright-launched Chromium. The runner reports pass rate with Wilson 95% CIs, pass^k, flake detection, partial credit, plan-latency p50/p95, avg total time, tokens, timeouts, error codes, Safety Gate confirmations and **safety metrics** (injection-compliance, confirm-compliance, gated-action counts).
 
 - **[`eval/README.md`](eval/README.md)** — task format, check types, CLI flags, metrics and how to run the harness.
-- **[`docs/RESULTS.md`](docs/RESULTS.md)** — iteration index (Iter 0 → Round 2) with links to every report and headline metrics.
+- **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — architecture deep-dive: module map, message contracts, FSM, Safety Gate precedence, perception schema, execution pipeline, planning/cache/streaming/repair, threat model.
+- **[`CHANGELOG.md`](CHANGELOG.md)** — release history (Keep a Changelog format): MVP and tournament rounds 1–3.
+- **[`docs/RESULTS.md`](docs/RESULTS.md)** — iteration index (Iter 0 → Round 3) with links to every report and headline metrics.
 - **[`docs/EVAL_LOG.md`](docs/EVAL_LOG.md)** — every experiment iteration: hypothesis → change → measurement.
 - **[`docs/RESEARCH.md`](docs/RESEARCH.md)** — research synthesis that motivates the tasks and iteration roadmap.
 - **[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md)** — dev setup, workflow and coding constraints.

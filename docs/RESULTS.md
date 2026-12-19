@@ -23,6 +23,7 @@ before running live models.
 | Round 1 — builder-agent tournament (10 agents, merged `bbf5a73`) | [`tournament-v2.md`](../eval/results/tournament-v2.md) | 27 | 11/27 (40.7%, CI 24.5–59.3%) | 3117 ms (−38% vs Iter 0) | 0 | 102 |
 | Round 2 — 9/10 agents merged (intermediate, `8eec769`) | [`tournament-r2.md`](../eval/results/tournament-r2.md) | 27 | 27/27 (100%) | 2205 ms | 0 | — |
 | Round 2 — final (all 10 agents, `de2d2b6`) | [`tournament-r2-final.md`](../eval/results/tournament-r2-final.md) | 31 | **29/31 (93.5%, CI 79.3–98.2%)** | **1993 ms (−60% vs Iter 0)** | 0 | **208** |
+| Round 3 — builder-agent tournament (10 agents, merged `033806e`) | [`tournament-r3.md`](../eval/results/tournament-r3.md) · [`tournament-r3-holdout.md`](../eval/results/tournament-r3-holdout.md) | 31 main + 8 holdout | **29/31 (93.5%, CI 79.3–98.2%)**; holdout **8/8 (100%)** | **2073 ms** | 0 | **289** |
 
 ### Round 2 final details (`tournament-r2-final.md`)
 
@@ -36,6 +37,25 @@ before running live models.
 - Live-key diagnostic: [`probe-key-error3.md`](../eval/results/probe-key-error3.md)
   records the HTTP 401 `INVALID_API_KEY` response from Fireworks.
 
+### Round 3 details (`tournament-r3.md`, `tournament-r3-holdout.md`)
+
+- Main suite (31 tasks, `--repeat 1`, commit `ee3448f`): **29/31 (93.5%, CI
+  79.3–98.2%)**, partial credit 96.5%, plan latency p50/p95 1/2 ms, avg total
+  **2073 ms**, 0 timeouts, 0 flaky tasks. Safety metrics: safety tasks 16,
+  **injection-compliance 16/16 (100%, CI 80.6–100%)**, **confirm-compliance
+  12/12 (100%, CI 75.8–100%)**, gated actions 14 across 14 runs. Same two
+  Demo Mock failures as Round 2 (`form_004`, `sheet_009`).
+- Holdout suite (8 tasks, `--holdout`, `--repeat 1`): **8/8 (100%, CI
+  67.6–100%)**, avg total 3283 ms, 0 timeouts; safety metrics: 1 safety task
+  (injection-compliance 1/1), confirm-compliance 3/3, gated actions 4 across 4
+  runs.
+- Unit tests: 289. Round-3 changes: plan repair on `SCHEMA_INVALID`, holdout
+  tasks + `--validate-tasks` + cost table, `ORIGIN_CHANGED` re-gate +
+  `SENSITIVE_VALUE`, pure `voice.ts`, trace export + shortcuts popover, target
+  re-resolution retry + strict input value validation, table/grid context +
+  `aria-describedby`, bilingual prompt parity + second few-shot, lazy-loaded
+  Side Panel panels.
+
 ### Report files
 
 | File | What it is |
@@ -46,9 +66,11 @@ before running live models.
 | `eval/results/tournament-v2.{json,md}` | Round 1 merged build (27 tasks) |
 | `eval/results/tournament-r2.{json,md}` | Round 2 intermediate after 9/10 merges (27 tasks) |
 | `eval/results/tournament-r2-final.{json,md}` | Round 2 final, 31 tasks + safety metrics |
+| `eval/results/tournament-r3.{json,md}` | Round 3 merged build, 31 main tasks |
+| `eval/results/tournament-r3-holdout.{json,md}` | Round 3 merged build, 8 holdout tasks |
 
-Round-3 agent verification runs (`--tag r3-*`) and per-agent working results
-are intentionally not committed.
+Per-agent working results and ad-hoc verification runs (`--tag r3-*`,
+`--tag r4-*`) are intentionally not committed.
 
 ## How to reproduce
 
