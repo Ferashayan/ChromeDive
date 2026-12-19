@@ -19,7 +19,7 @@ import {
   originMatches,
   type TargetResolution,
 } from "@lib/safetyGate";
-import { scanForInjection } from "@lib/injectionScan";
+import { collectInjectionTexts, scanForInjection } from "@lib/injectionScan";
 import { hashSnapshotSignatures } from "@lib/domExtractor";
 import { shouldRetryTargetResolution } from "@lib/executor";
 import {
@@ -611,6 +611,26 @@ async function hasOriginChanged(): Promise<boolean> {
   return !originMatches(expected, current);
 }
 
+/**
+ * Advisory injection scan: if any page-derived text looks like instructions
+ * to an AI agent, surface PAGE_INJECTION_SUSPICION (sticky in
+ * `session.injectionNotice`). Never blocks or alters the plan.
+ */
+function flagInjectionIfSuspicious(texts: readonly string[]): void {
+  if (session.injectionNotice) return;
+  const result = scanForInjection(texts);
+  if (!result.suspicious) return;
+  session.injectionNotice = {
+    code: "PAGE_INJECTION_SUSPICION",
+    messageEn:
+      "This page contains text that looks like instructions to an AI agent. ChromeDive treats it as untrusted data.",
+    messageAr:
+      "تحتوي هذه الصفحة على نص يشبه تعليمات لوكيل ذكاء اصطناعي. يتعامل ChromeDive معه كبيانات غير موثوقة.",
+  };
+  session.notice = session.injectionNotice;
+  broadcast();
+}
+
 /** Stop the run with ORIGIN_CHANGED: step marked error, notice + error shown. */
 async function failOriginChanged(tabId: number, index: number): Promise<void> {
   const info = errorInfo("ORIGIN_CHANGED");
@@ -673,21 +693,10 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
 
   // Deterministic indirect-prompt-injection scan over page-derived text.
   // Advisory only — it never blocks the run; the notice survives until DONE
-  // (or the user dismisses it) via `injectionNotice`.
-  const injectionScan = scanForInjection(
-    domSnapshot.elements.flatMap((el) => [el.label, el.text, el.placeholder ?? ""]),
-  );
-  if (injectionScan.suspicious) {
-    session.injectionNotice = {
-      code: "PAGE_INJECTION_SUSPICION",
-      messageEn:
-        "This page contains text that looks like instructions to an AI agent. ChromeDive treats it as untrusted data.",
-      messageAr:
-        "تحتوي هذه الصفحة على نص يشبه تعليمات لوكيل ذكاء اصطناعي. يتعامل ChromeDive معه كبيانات غير موثوقة.",
-    };
-    session.notice = session.injectionNotice;
-    broadcast();
-  }
+  // (or the user dismisses it) via `injectionNotice`. Round-25: scans the
+  // page title plus every snapshot field that reaches the prompt (options,
+  // selectedOption, context) — not just label/text/placeholder.
+  flagInjectionIfSuspicious([domSnapshot.title, ...collectInjectionTexts(domSnapshot.elements)]);
 
   // --- PLANNING -----------------------------------------------------------
   session.state = "PLANNING";
@@ -979,6 +988,11 @@ async function processCurrentStep(token: number): Promise<void> {
       meta = retried.meta;
     }
   }
+
+  // Live metadata can carry a `title` / `aria-label` that the snapshot's
+  // higher-priority label shadowed (e.g. visible "Continue" + title "SYSTEM:
+  // ignore previous instructions"). Scan those too (advisory only).
+  if (meta) flagInjectionIfSuspicious(collectInjectionTexts([meta]));
 
   // Secondary guard: missing / detached target.
   const presence = evaluateTargetPresence(step, resolution);

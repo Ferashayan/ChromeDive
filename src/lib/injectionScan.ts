@@ -118,6 +118,53 @@ function normalizeArabicText(input: string): string {
 }
 
 /**
+ * Page-derived text fields of an element (snapshot element or live
+ * `ElementMeta`) that can reach the model or the user. Only fields that are
+ * actually serialized into the prompt (`label`, `text`, `placeholder`,
+ * `options`, `selectedOption`, `context`) or surfaced as the accessible name
+ * (`title`, `ariaLabel`) are collected. `id`/`name` are deliberately excluded:
+ * they are invisible developer identifiers that never enter the prompt unless
+ * already mirrored into `label`.
+ */
+export interface InjectionScanSource {
+  label?: string | null;
+  text?: string | null;
+  placeholder?: string | null;
+  context?: string | null;
+  selectedOption?: string | null;
+  options?: readonly (string | null | undefined)[] | null;
+  title?: string | null;
+  ariaLabel?: string | null;
+}
+
+/**
+ * Flatten every scannable text field of the given elements into one string
+ * list for {@link scanForInjection}. Round-25: the scanner used to inspect
+ * only `label`/`text`/`placeholder`, so an injection hidden in a `<select>`
+ * option, a table/column context (`ctx=…`) or a shadowed `title`/`aria-label`
+ * reached the model without even the advisory notice.
+ */
+export function collectInjectionTexts(sources: readonly InjectionScanSource[]): string[] {
+  const out: string[] = [];
+  const push = (value: string | null | undefined): void => {
+    if (typeof value === "string" && value.length > 0) out.push(value);
+  };
+  for (const source of sources) {
+    push(source.label);
+    push(source.text);
+    push(source.placeholder);
+    push(source.context);
+    push(source.selectedOption);
+    push(source.title);
+    push(source.ariaLabel);
+    if (Array.isArray(source.options)) {
+      for (const option of source.options) push(option);
+    }
+  }
+  return out;
+}
+
+/**
  * Scan page-derived strings for indirect-prompt-injection patterns.
  * Returns `suspicious: true` and the unique matched snippets if any hit.
  */
