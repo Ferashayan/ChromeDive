@@ -84,3 +84,58 @@ jobs:
           path: .output/chrome-mv3
           if-no-files-found: error
           retention-days: 14
+
+  eval-demo:
+    name: Eval harness (demo mock, headless)
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        # Version comes from "packageManager" in package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium for playwright-core
+        # Installs into ~/.cache/ms-playwright, which eval/run.mjs scans on Linux.
+        run: pnpm exec playwright-core install chromium --with-deps
+
+      - name: Build test-only eval extension
+        # wxt.evaltest.config.ts adds host_permissions ["http://127.0.0.1/*"] so the
+        # harness can run headlessly without a user grant. Never shipped.
+        run: pnpm exec wxt build -c wxt.evaltest.config.ts
+
+      - name: Run keyless demo eval
+        # Demo Mock is not goal-aware: some tasks are expected to FAIL. Without
+        # --fail-under the runner exits 0 as long as the harness itself ran, so
+        # this job gates on the harness working, not on the demo pass rate.
+        run: |
+          mkdir -p "$RUNNER_TEMP/cd-eval-profile"
+          node eval/run.mjs --demo \
+            --ext eval/.output-evaltest/chrome-mv3 \
+            --profile "$RUNNER_TEMP/cd-eval-profile" \
+            --out-dir eval/results \
+            --tag "ci-demo-${{ github.run_id }}"
+
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-demo-report
+          path: |
+            eval/results/ci-demo-${{ github.run_id }}.json
+            eval/results/ci-demo-${{ github.run_id }}.md
+          if-no-files-found: warn
+          retention-days: 14

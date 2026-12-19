@@ -94,3 +94,17 @@ Pass set unchanged (same 5 tasks), no regressions. Unit tests: 65 → 68 passing
 **Next (iteration 2):** skip the post-step DOM re-extract for read-only steps
 (highlight/scroll), shorten MutationObserver debounce, parallelize pre-planning
 work, add the new adversarial/complex tasks from the research synthesis.
+
+### CI — `eval-demo` smoke job
+
+`.github/workflows/ci.yml` now runs the keyless demo eval on Linux after
+`verify` succeeds: installs Playwright Chromium
+(`pnpm exec playwright-core install chromium --with-deps`), builds the
+test-only extension (`wxt.evaltest.config.ts`), runs
+`node eval/run.mjs --demo` headlessly against the local fixtures with a
+throwaway profile under `$RUNNER_TEMP`, and uploads
+`eval/results/ci-demo-<run_id>.{json,md}` as the `eval-demo-report` artifact
+(`if: always()`). Demo Mock failures are expected and do not fail the job (the
+runner exits 0 without `--fail-under`), so CI catches harness regressions and
+publishes a fresh demo report on every push/PR. No key is used in CI; live
+model runs remain local via `pnpm eval:setup`.

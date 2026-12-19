@@ -182,6 +182,9 @@ chromedive/
 | `pnpm zip` | Build + zip for distribution |
 | `pnpm typecheck` | `tsc --noEmit` (strict) |
 | `pnpm test` | `vitest run` — schema, Safety Gate, Demo Mock tests |
+| `pnpm eval -- --demo` | Keyless eval baseline with Demo Mock plans (see [Evaluation](#evaluation)) |
+| `pnpm eval:setup` | One-time headed window to store the Fireworks key in the eval profile and grant `http://127.0.0.1/*` |
+| `pnpm eval -- --models m1,m2 --tag <name>` | Live model-vs-model eval run (key read from the eval profile, never from env) |
 
 ### Continuous integration
 
@@ -193,6 +196,34 @@ chromedive/
 4. `pnpm build` (WXT production build)
 5. A manifest guard script that fails the build if required permissions drift from `["activeTab","scripting","sidePanel","storage"]`, `tabs` / `<all_urls>` / `chrome.debugger` / auto-registered `content_scripts` appear, `side_panel.default_path` changes, or any expected asset (`permission.html`, `sidepanel.html`, `content-scripts/content.js` + `.css`) is missing
 6. Uploads `.output/chrome-mv3` as the `chromedive-chrome-mv3` workflow artifact (14-day retention)
+
+A second job, `eval-demo` (`needs: verify`), smoke-tests the evaluation harness on Linux: it installs Playwright's Chromium, builds the test-only extension (`wxt build -c wxt.evaltest.config.ts`, which adds `http://127.0.0.1/*` host access), runs `node eval/run.mjs --demo` headlessly against the local fixtures, and uploads `eval/results/ci-demo-*.{json,md}` as the `eval-demo-report` artifact (`if: always()`, 14-day retention). Demo Mock is not goal-aware, so some tasks are expected to fail; the runner still exits 0 without `--fail-under`, and the job therefore gates on the harness running, not on the demo pass rate.
+
+---
+
+## Evaluation
+
+ChromeDive ships a small, offline, reproducible browser-agent benchmark modeled on WebArena / OSWorld: 13 tasks across spreadsheet, shop, form, prompt-injection and tricky-DOM fixtures, driven through the real Side Panel message protocol in a Playwright-launched Chromium.
+
+- **[`eval/README.md`](eval/README.md)** — task format, check types, CLI flags, metrics and how to run the harness.
+- **[`docs/EVAL_LOG.md`](docs/EVAL_LOG.md)** — every experiment iteration: hypothesis → change → measurement (pass rate, plan latency, total time, Safety Gate confirmations).
+- **[`docs/RESEARCH.md`](docs/RESEARCH.md)** — research synthesis that motivates the tasks and iteration roadmap.
+
+### Workflow
+
+```bash
+pnpm build                                  # production build → .output/chrome-mv3
+pnpm eval:setup                             # one-time, headed: paste the Fireworks key in the
+                                            # Side Panel Settings and click "Grant access to this site"
+pnpm eval -- --demo                         # keyless Demo Mock baseline (no key needed)
+pnpm eval -- --models accounts/fireworks/models/deepseek-v4p1-flash,accounts/fireworks/models/glm-5p3-flash --tag models-v1
+```
+
+1. **Setup** — `pnpm eval:setup` opens a headed Chromium with a dedicated, git-ignored profile (`eval/.profile/`). The Fireworks API key is written through the extension's own Settings drawer into `chrome.storage.local`; it is never read from the repo or environment.
+2. **Baseline** — `--demo` runs all tasks with Demo Mock plans (deterministic, keyless) to verify the harness and establish a latency/safety baseline.
+3. **Model comparison** — pass a comma-separated `--models` list and a `--tag`; the runner repeats every task per model and writes `eval/results/<tag>.json` + `.md` with pass rate, plan-latency p50/p95, avg total time, tokens, timeouts, error codes, step statuses and Safety Gate confirmations per model. Use `--repeat N`, `--tasks id1,id2` and `--headed` to drill down.
+
+CI runs the keyless `--demo` smoke test on every push/PR (see [Continuous integration](#continuous-integration)); live model runs are done locally because the key lives only in the eval profile.
 
 ---
 

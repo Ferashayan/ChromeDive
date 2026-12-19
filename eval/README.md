@@ -83,6 +83,33 @@ node eval/run.mjs --demo --ext eval/.output-evaltest/chrome-mv3 --profile <temp-
 
 Never load that build as the product — production always uses `wxt.config.ts`.
 
+On a fresh machine (or CI) the Chromium binary comes from `playwright-core`
+itself: `pnpm exec playwright-core install chromium --with-deps` installs into
+`~/.cache/ms-playwright` on Linux, which `eval/run.mjs` scans automatically
+(alongside `%LOCALAPPDATA%/ms-playwright` on Windows and `~/Library/Caches/ms-playwright`
+on macOS). Set `CHROME_PATH` to override.
+
+### Continuous integration (`eval-demo` job)
+
+`.github/workflows/ci.yml` has a second job, `eval-demo` (`needs: verify`,
+`ubuntu-latest`, 20-minute timeout), that runs this harness headlessly on every
+push/PR:
+
+1. `pnpm exec playwright-core install chromium --with-deps` — Chromium + OS libs
+2. `pnpm exec wxt build -c wxt.evaltest.config.ts` — test-only build
+3. `mkdir -p "$RUNNER_TEMP/cd-eval-profile"` then
+   `node eval/run.mjs --demo --ext eval/.output-evaltest/chrome-mv3 --profile "$RUNNER_TEMP/cd-eval-profile" --out-dir eval/results --tag ci-demo-${{ github.run_id }}`
+4. Uploads `eval/results/ci-demo-<run_id>.{json,md}` as the `eval-demo-report`
+   artifact with `if: always()` (14-day retention).
+
+The profile directory must exist before the runner starts (it is git-ignored
+for local runs, so CI creates a throwaway one under `$RUNNER_TEMP`). The
+`--demo` run uses Demo Mock plans, which are not goal-aware and fail some tasks
+by design; the runner exits `0` unless `--fail-under` is passed, so the job
+gates on the harness running end-to-end, not on the demo pass rate. Live
+model comparison still runs locally because the Fireworks key lives only in
+the eval profile.
+
 ## Metrics recorded per run
 
 - `passed` — all checks pass
