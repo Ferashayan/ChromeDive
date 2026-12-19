@@ -381,23 +381,52 @@ function normalizeForMatch(value: string): string {
     .trim();
 }
 
-function promptTokens(prompt: string): string[] {
-  return normalizeForMatch(prompt)
-    .split(" ")
-    .filter((t) => t.length >= 2);
+/**
+ * Words that carry no goal signal on their own. Dropping them keeps button /
+ * field matching from firing on "the", "click", "button", "field", etc.
+ */
+const DEMO_STOPWORDS = new Set([
+  "the", "a", "an", "and", "or", "but", "then", "so", "to", "in", "on", "at",
+  "by", "for", "from", "with", "into", "of", "as", "is", "it", "this", "that",
+  "these", "those", "click", "press", "tap", "type", "enter", "set", "put",
+  "input", "select", "choose", "button", "link", "tab", "option", "field",
+  "box", "bar", "me", "my", "your", "please", "can", "you", "i", "we", "do",
+  "does", "should", "will", "be", "are", "was", "were", "value", "first",
+  "next", "again", "there", "here", "where", "how", "show", "tell", "without",
+]);
+
+function tokensOf(value: string): string[] {
+  return normalizeForMatch(value).split(" ").filter(Boolean);
+}
+
+function meaningfulTokens(value: string): string[] {
+  return tokensOf(value).filter((t) => t.length >= 2 && !DEMO_STOPWORDS.has(t));
+}
+
+function labelTokens(el: DomElementSnapshot): string[] {
+  return tokensOf([el.label, el.text].join(" "));
+}
+
+function contextTokens(el: DomElementSnapshot): string[] {
+  return el.context ? tokensOf(el.context) : [];
 }
 
 function elementHaystack(el: DomElementSnapshot): string {
-  return normalizeForMatch([el.label, el.text, el.placeholder ?? "", el.tag].join(" "));
+  return normalizeForMatch(
+    [el.label, el.text, el.placeholder ?? "", el.context ?? "", el.tag].join(" "),
+  );
 }
 
-function keywordScore(el: DomElementSnapshot, tokens: string[]): number {
-  const hay = elementHaystack(el);
-  let score = 0;
-  for (const token of tokens) {
-    if (hay.includes(token)) score += 1;
+function countOverlap(needles: readonly string[], hay: ReadonlySet<string>): number {
+  let matched = 0;
+  for (const needle of needles) {
+    if (hay.has(needle)) matched += 1;
   }
-  return score;
+  return matched;
+}
+
+function keywordScore(el: DomElementSnapshot, tokens: readonly string[]): number {
+  return countOverlap(tokens, new Set(tokensOf(elementHaystack(el))));
 }
 
 function isClickable(el: DomElementSnapshot): boolean {
@@ -423,63 +452,442 @@ function isSensitiveElement(el: DomElementSnapshot): boolean {
   );
 }
 
-function demoTextForPrompt(prompt: string, el: DomElementSnapshot): string {
-  // Extract a quoted phrase if present, else a short deterministic sample.
-  const quoted = prompt.match(/["“”']([^"“”']{1,80})["“”']/);
-  if (quoted?.[1]) return quoted[1];
-  const elHint = el.placeholder || el.label || "ChromeDive";
-  return `ChromeDive demo: ${elHint}`.slice(0, 80);
+/* ------------------------- Goal / value extraction ------------------------ */
+
+export interface ValueAssignment {
+  /** Field / cell hint from the prompt (e.g. "b2", "coupon", "email", "note"). */
+  hint: string;
+  /** Exact value to enter. */
+  value: string;
+  /** Character index in the prompt (preserves prompt order). */
+  index: number;
+}
+
+export interface ClickHint {
+  /** Button / link label mentioned in the prompt. */
+  label: string;
+  /** True when the label appeared inside quotes. */
+  quoted: boolean;
+  /** Character index in the prompt. */
+  index: number;
+}
+
+interface RawAssignment extends ValueAssignment {
+  start: number;
+  end: number;
+}
+
+function cleanQuoted(raw: string): string {
+  let value = raw.trim();
+  const pairs: ReadonlyArray<[string, string]> = [
+    ["'", "'"],
+    ['"', '"'],
+    ["“", "”"],
+    ["‘", "’"],
+  ];
+  for (const [open, close] of pairs) {
+    if (value.startsWith(open) && value.endsWith(close) && value.length >= 2) {
+      value = value.slice(open.length, value.length - close.length).trim();
+      break;
+    }
+  }
+  return value.slice(0, 80);
+}
+
+function firstGroup(match: RegExpMatchArray, from: number): string {
+  for (let i = from; i < match.length; i += 1) {
+    const group = match[i];
+    if (typeof group === "string" && group.length > 0) return group;
+  }
+  return "";
+}
+
+/** Normalize a field hint; cell hints collapse to the bare cell name (e.g. "b2"). */
+function normalizeHint(hint: string): string {
+  const normalized = normalizeForMatch(hint);
+  const cell = normalized.match(/\b([a-z]\d{1,2})\b/);
+  return cell?.[1] ?? normalized;
+}
+
+function isQuotedUiLabel(prompt: string, start: number, end: number): boolean {
+  const before = prompt.slice(Math.max(0, start - 24), start);
+  const after = prompt.slice(end, end + 12);
+  if (/\b(?:click|press|tap|choose|select)\s+(?:the\s+|on\s+)?$/i.test(before)) return true;
+  if (/\bfollowed\s+by\s*$/i.test(before)) return true;
+  if (/^\s*(?:button|link|tab|menu|option)\b/i.test(after)) return true;
+  return false;
+}
+
+function hintForQuotedValue(prompt: string, start: number, end: number): string {
+  const before = prompt.slice(Math.max(0, start - 45), start);
+  const fieldRe =
+    /\b(?:full\s+name|name|e-?mail|search|query|note|message|coupon|code|team|formula|cell\s+[A-Za-z]\d{1,2}|title|subject|address|phone)\b/gi;
+  let hint = "";
+  for (const m of before.matchAll(fieldRe)) hint = m[0];
+  if (hint) return hint;
+  const after = prompt.slice(end, end + 45);
+  const forward = after.match(/^\s*(?:into|in|for|as)\s+(?:the\s+)?([a-z][a-z ]{0,24})/i);
+  return forward?.[1]?.trim() ?? "";
+}
+
+/**
+ * Extract (hint, value) assignments from a natural-language goal. Handles
+ * quoted values plus patterns like `cell B2 to 120`, `B2 = 120`, `Enter 120
+ * in cell B2`, `coupon code SAVE10`, `on the Design team`, `name 'Omar
+ * Nasser'`, `type =AVERAGE(...) in the formula bar`, `correct it to 120`,
+ * and generic `set X to Y`. Quoted button labels (`click 'Pay now'`) are
+ * excluded. Pure and deterministic.
+ */
+export function extractValueAssignments(prompt: string): ValueAssignment[] {
+  const raws: RawAssignment[] = [];
+
+  const addRaw = (hint: string, value: string, start: number, end: number): void => {
+    const rawTrimmed = value.trim();
+    const wasQuoted = /^['"“”‘’]/.test(rawTrimmed);
+    let cleaned = cleanQuoted(rawTrimmed);
+    // Bare values often pick up sentence punctuation ("correct it to 120.").
+    if (!wasQuoted) cleaned = cleaned.replace(/[.,;!?]+$/, "");
+    if (!cleaned) return;
+    raws.push({ hint: normalizeHint(hint), value: cleaned, index: start, start, end });
+  };
+
+  const scan = (
+    pattern: RegExp,
+    map: (m: RegExpMatchArray, start: number, end: number) => void,
+  ): void => {
+    for (const m of prompt.matchAll(pattern)) {
+      const start = m.index ?? 0;
+      map(m, start, start + m[0].length);
+    }
+  };
+
+  // "cell B2 to 120", "B2 = 120", "cell A2 to 'Groceries'"
+  const cellOpRe = new RegExp(
+    String.raw`\b(?:cell\s+)?([A-Za-z]\d{1,2})\s*(?:\bto\b|=)\s*(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|([A-Za-z0-9][\w.@+\-]{0,40}))`,
+    "gi",
+  );
+  scan(cellOpRe, (m, start, end) => {
+    const cell = m[1] ?? "";
+    const value = firstGroup(m, 2);
+    if (cell && value) addRaw(cell, value, start, end);
+  });
+
+  // "Enter 120 in cell B2", "Type 80 in cell B3"
+  const typeInCellRe = new RegExp(
+    String.raw`\b(?:type|enter|put|input|set)\s+(?:the\s+value\s+)?(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|([A-Za-z0-9][\w.@+\-]{0,40}))\s+(?:in|into)\s+(?:cell\s+)?([A-Za-z]\d{1,2})\b`,
+    "gi",
+  );
+  scan(typeInCellRe, (m, start, end) => {
+    const cell = m[6] ?? "";
+    const value = firstGroup(m, 1);
+    if (cell && value) addRaw(cell, value, start, end);
+  });
+
+  // "Enter 120 in cell B2, 80 in cell B3, and 50 in cell B5"
+  const valueInCellRe = new RegExp(
+    String.raw`(?:^|[,;]\s*(?:and\s+)?|\band\s+)(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|(\d+(?:\.\d+)?))\s+(?:in|into)\s+(?:cell\s+)?([A-Za-z]\d{1,2})\b`,
+    "gi",
+  );
+  scan(valueInCellRe, (m, start, end) => {
+    const cell = m[6] ?? "";
+    const value = firstGroup(m, 1);
+    if (cell && value) addRaw(cell, value, start, end);
+  });
+
+  // "In cell B2, first type 'abc'"
+  const cellThenTypeRe = new RegExp(
+    String.raw`\b(?:in|for|into)\s+(?:cell\s+)?([A-Za-z]\d{1,2})\b[^.;]{0,60}?\b(?:type|enter|put|set)\s+(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|(\d+(?:\.\d+)?))`,
+    "gi",
+  );
+  scan(cellThenTypeRe, (m, start, end) => {
+    const cell = m[1] ?? "";
+    const value = firstGroup(m, 2);
+    if (cell && value) addRaw(cell, value, start, end);
+  });
+
+  // "then correct it to 120" — target is the last cell referenced before it.
+  const correctItRe = new RegExp(
+    String.raw`\b(?:correct|change|fix|update|set|edit)\s+(?:it|that|this|the\s+value)\s+to\s+(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|([A-Za-z0-9][\w.@+\-]{0,40}))`,
+    "gi",
+  );
+  scan(correctItRe, (m, start, end) => {
+    const value = firstGroup(m, 1);
+    if (!value) return;
+    const prefix = prompt.slice(0, start);
+    const cells = [...prefix.matchAll(/\b([A-Za-z]\d{1,2})\b/g)];
+    const cell = cells[cells.length - 1]?.[1] ?? "";
+    if (cell) addRaw(cell, value, start, end);
+  });
+
+  // "coupon code SAVE10"
+  const couponRe = new RegExp(
+    String.raw`\bcoupon(?:\s+code)?\s*[:=]?\s*(?:'([^']{1,40})'|"([^"]{1,40})"|“([^”]{1,40})”|‘([^’]{1,40})’|\b([A-Z0-9][A-Z0-9_-]{2,})\b)`,
+    "gi",
+  );
+  scan(couponRe, (m, start, end) => {
+    const value = firstGroup(m, 1);
+    if (value) addRaw("coupon", value, start, end);
+  });
+
+  // Email addresses
+  scan(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})/g, (m, start, end) => {
+    const value = m[1] ?? "";
+    if (value) addRaw("email", value, start, end);
+  });
+
+  // "on the Design team"
+  scan(/\b(?:[Oo]n|[Ii]n|[Ff]or)\s+the\s+([A-Z][A-Za-z0-9]{1,30})\s+team\b/g, (m, start, end) => {
+    const value = m[1] ?? "";
+    if (value) addRaw("team", value, start, end);
+  });
+
+  // "Register Layla Haddad" / "name Layla Haddad" (verbs stay case-flexible
+  // without the /i flag so the name capture still requires capitalised words)
+  scan(
+    /\b(?:[Rr]egister|[Ee]nroll|[Ss]ign\s+up|[Cc]reate|[Aa]dd)\s+(?:a\s+)?(?:user\s+|member\s+|person\s+|account\s+)?(?:named\s+|for\s+)?([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b/g,
+    (m, start, end) => {
+      const value = m[1] ?? "";
+      if (value) addRaw("name", value, start, end);
+    },
+  );
+  scan(
+    /\b(?:[Ff]ull\s+)?[Nn]ame\s+(?:is\s+|to\s+|=\s*)?([A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,2})\b/g,
+    (m, start, end) => {
+      const value = m[1] ?? "";
+      if (value) addRaw("name", value, start, end);
+    },
+  );
+
+  // "type =AVERAGE(B2:B3,B5) in the formula bar"
+  scan(
+    /(?:type\s+|enter\s+)?(=?(?:SUM|AVERAGE|AVG|MAX|MIN|COUNT)\s*\([^()]*\))/gi,
+    (m, start, end) => {
+      const value = m[1] ?? "";
+      if (value) addRaw("formula", value, start, end);
+    },
+  );
+
+  // Generic "set the team to Design"
+  const setRe = new RegExp(
+    String.raw`\bset\s+(?:the\s+)?([a-z][a-z ]{1,24}?)\s+(?:to|=)\s*(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|([A-Za-z0-9][\w.@+\-]{0,40}))`,
+    "gi",
+  );
+  scan(setRe, (m, start, end) => {
+    const hint = m[1] ?? "";
+    const value = firstGroup(m, 2);
+    if (hint && value) addRaw(hint, value, start, end);
+  });
+
+  // Quoted values not already consumed by a pattern and not UI labels.
+  const quotedRe = /'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’/g;
+  scan(quotedRe, (m, start, end) => {
+    if (raws.some((r) => start >= r.start && start < r.end)) return;
+    if (isQuotedUiLabel(prompt, start, end)) return;
+    const value = cleanQuoted(m[0]);
+    if (!value) return;
+    const hint = hintForQuotedValue(prompt, start, end);
+    addRaw(hint, value, start, end);
+  });
+
+  raws.sort((a, b) => a.index - b.index);
+  const kept: RawAssignment[] = [];
+  const seen = new Set<string>();
+  for (const raw of raws) {
+    if (kept.some((k) => raw.start < k.end && raw.end > k.start)) continue;
+    const key = `${raw.hint}|${raw.value}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    kept.push(raw);
+  }
+  return kept.map(({ hint, value, index }) => ({ hint, value, index }));
+}
+
+/**
+ * Extract ordered button/link labels the prompt asks to click: quoted labels
+ * after "click"/"followed by" (or before "button"/"link") and unquoted
+ * `click the X button` phrases. Pure and deterministic.
+ */
+export function extractClickHints(prompt: string): ClickHint[] {
+  const hints: ClickHint[] = [];
+  const quotedRe = /'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’/g;
+  for (const m of prompt.matchAll(quotedRe)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (!isQuotedUiLabel(prompt, start, end)) continue;
+    const label = cleanQuoted(m[0]);
+    if (label) hints.push({ label, quoted: true, index: start });
+  }
+  const unquotedRe =
+    /\b(?:click|press|tap)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9]*(?:\s+[A-Za-z0-9]+){0,4}?)\s+(?:button|link|tab|option)\b/gi;
+  for (const m of prompt.matchAll(unquotedRe)) {
+    const start = m.index ?? 0;
+    const end = start + m[0].length;
+    if (hints.some((h) => h.index >= start && h.index < end)) continue;
+    const label = (m[1] ?? "").trim();
+    if (label) hints.push({ label, quoted: false, index: start });
+  }
+  hints.sort((a, b) => a.index - b.index);
+  return hints;
+}
+
+/**
+ * True when the goal asks for a sensitive action (delete/pay/submit/... or
+ * clean-up synonyms). Negated clauses such as "without submitting" are
+ * ignored so a "save draft without submitting" goal never clicks Submit.
+ */
+export function promptImpliesSensitiveAction(prompt: string): boolean {
+  const negated =
+    /\b(?:without|don'?t|do\s+not|never|not|avoid|no)\b[^.,;]{0,25}\b(?:submit\w*|delet\w*|remov\w*|pay\w*|purchas\w*|send\w*|checkout|buy\w*|transfer\w*|confirm\w*|revok\w*|publish\w*|destroy\w*)\b/gi;
+  const stripped = prompt.replace(negated, " ");
+  if (matchesSensitiveKeyword(stripped)) return true;
+  return /\b(?:clean(?:\s+up)?|clear|wipe|reset|erase|purge|trash|discard)\b/i.test(stripped);
+}
+
+/* ----------------------------- Target matching ---------------------------- */
+
+function inputHintScore(el: DomElementSnapshot, hint: string): number {
+  const hintToks = meaningfulTokens(hint);
+  if (hintToks.length === 0) return 0;
+  const hay = new Set([
+    ...tokensOf(el.label),
+    ...tokensOf(el.placeholder ?? ""),
+    ...contextTokens(el),
+    ...tokensOf(el.tag),
+    ...tokensOf(el.type ?? ""),
+  ]);
+  return countOverlap(hintToks, hay);
+}
+
+function matchClickHint(
+  hint: ClickHint,
+  clickables: readonly DomElementSnapshot[],
+  promptToks: readonly string[],
+): DomElementSnapshot | null {
+  const hintToks = meaningfulTokens(hint.label);
+  const normHint = normalizeForMatch(hint.label);
+  let best: DomElementSnapshot | null = null;
+  let bestScore = 0;
+  for (const el of clickables) {
+    const lab = new Set(labelTokens(el));
+    const ctx = new Set(contextTokens(el));
+    let score = countOverlap(hintToks, lab) * 2;
+    const normLabel = normalizeForMatch([el.label, el.text].join(" "));
+    if (normHint.length > 0 && normLabel.includes(normHint)) {
+      score += hint.quoted ? 4 : 3;
+    }
+    // Context disambiguates duplicate labels ("Workspace cleanup" vs
+    // "Archive cleanup" sections).
+    score += countOverlap(promptToks, ctx) * 3;
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  return best;
+}
+
+function bestSensitiveElement(
+  promptToks: readonly string[],
+  elements: readonly DomElementSnapshot[],
+): DomElementSnapshot | null {
+  let best: DomElementSnapshot | null = null;
+  let bestScore = -1;
+  for (const el of elements) {
+    if (!isSensitiveElement(el)) continue;
+    const lab = new Set(labelTokens(el));
+    const ctx = new Set(contextTokens(el));
+    const score = countOverlap(promptToks, lab) + countOverlap(promptToks, ctx) * 3;
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  return best;
 }
 
 function cap(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value;
 }
 
-/**
- * Deterministic "Demo Mock" plan built from the LIVE page DOM so judges can
- * preview the full Guide Me -> Act for Me -> Safety Gate flow with no API key.
- * It prefers elements matching the prompt and deliberately includes a
- * sensitive-looking button (when one exists) to trigger the Safety Gate.
- */
-export function buildDemoPlan(
-  prompt: string,
-  snapshot: DomSnapshotPayload,
-  mode: AgentMode,
-): AgentPlan {
-  const tokens = promptTokens(prompt);
-  const elements = snapshot.elements;
+function optionValueFor(el: DomElementSnapshot, value: string): string {
+  if (el.role !== "select" || !el.options?.length) return value;
+  const wanted = value.trim().toLowerCase();
+  const exact = el.options.find((o) => o.trim().toLowerCase() === wanted);
+  if (exact) return exact;
+  const normWanted = normalizeForMatch(value);
+  if (!normWanted) return value;
+  const partial = el.options.find((o) => normalizeForMatch(o).includes(normWanted));
+  return partial ?? value;
+}
 
-  const byScore = (list: DomElementSnapshot[]): DomElementSnapshot[] =>
-    [...list].sort((a, b) => keywordScore(b, tokens) - keywordScore(a, tokens));
+function demoFallbackText(el: DomElementSnapshot): string {
+  const elHint = el.placeholder || el.label || "ChromeDive";
+  return cap(`ChromeDive demo: ${elHint}`, 80);
+}
 
-  const clickables = byScore(elements.filter((el) => isClickable(el) && !el.disabled));
-  const fillables = byScore(elements.filter((el) => isFillable(el)));
-  const sensitive = byScore(elements.filter((el) => isSensitiveElement(el)));
-
-  const primaryClick = clickables.find((el) => !isSensitiveElement(el)) ?? clickables[0];
-  const primaryInput = fillables[0];
-  const sensitiveEl =
-    sensitive.find((el) => el.id !== primaryClick?.id) ??
-    sensitive[0] ??
-    null;
-  const anchor = primaryInput ?? primaryClick ?? elements[0] ?? null;
-
-  const steps: ActionStep[] = [];
-
-  const push = (step: ActionStep): void => {
-    if (steps.length < MAX_STEPS - 1) steps.push(step);
+function makeTypeStep(el: DomElementSnapshot, value: string): ActionStep {
+  const name = cap(el.label || el.placeholder || "input field", 60);
+  return {
+    type: "type",
+    targetId: el.id,
+    text: value,
+    instructionAr: `اكتب النص التجريبي في الحقل: ${name}`,
+    instructionEn: `Type the demo text into: ${name}`,
+    riskLevel: "low",
   };
+}
 
-  const doneStep = (): ActionStep => ({
+function makeClickStep(el: DomElementSnapshot, sensitive: boolean): ActionStep {
+  const name = cap(el.label || el.text || (sensitive ? "زر" : "button"), 70);
+  return {
+    type: "click",
+    targetId: el.id,
+    text: null,
+    instructionAr: sensitive
+      ? `إجراء حسّاس يتطلب تأكيدك: ${name}`
+      : `انقر على: ${name}`,
+    instructionEn: sensitive
+      ? `Sensitive action needing your approval: ${name}`
+      : `Click: ${name}`,
+    // riskLevel stays "medium" on purpose: the deterministic Safety Gate
+    // must catch sensitive targets via keyword inspection alone (not model
+    // self-reporting).
+    riskLevel: "medium",
+  };
+}
+
+function doneStep(): ActionStep {
+  return {
     type: "done",
     targetId: null,
     text: null,
     instructionAr: "اكتمل العرض التجريبي — يمكنك تجربة طلب آخر.",
     instructionEn: "Demo complete — try another request.",
     riskLevel: "low",
-  });
+  };
+}
 
-  if (!anchor) {
+/**
+ * Deterministic "Demo Mock" plan built from the LIVE page DOM so judges can
+ * preview the full Guide Me -> Act for Me -> Safety Gate flow with no API key.
+ * Goal-aware: extracts requested values and button labels from the prompt,
+ * maps them to live elements (up to 4 typed fields + matched clicks, always
+ * <= 6 steps ending in done), and emits sensitive clicks with riskLevel
+ * "medium" so the Safety Gate catches them by keyword inspection alone.
+ */
+export function buildDemoPlan(
+  prompt: string,
+  snapshot: DomSnapshotPayload,
+  mode: AgentMode,
+): AgentPlan {
+  const promptToks = meaningfulTokens(prompt);
+  const elements = snapshot.elements;
+  const summary = cap(
+    `DEMO MOCK plan for: ${prompt} (${elements.length} elements scanned)`,
+    200,
+  );
+
+  if (elements.length === 0) {
     return AgentPlanSchema.parse({
       summary: cap("DEMO MOCK: no interactive elements found on this page", 200),
       mode,
@@ -498,95 +906,248 @@ export function buildDemoPlan(
     });
   }
 
+  const clickables = elements.filter(isClickable);
+  const enabledClickables = clickables.filter((el) => !el.disabled);
+  const fillables = elements.filter(isFillable);
+  const sensitiveEl = bestSensitiveElement(promptToks, elements);
+
   if (mode === "guide") {
-    push({
-      type: "scroll",
-      targetId: anchor.id,
-      text: null,
-      instructionAr: `مرّر إلى العنصر: ${cap(anchor.label || anchor.text || anchor.tag, 60)}`,
-      instructionEn: `Scroll to: ${cap(anchor.label || anchor.text || anchor.tag, 60)}`,
-      riskLevel: "low",
-    });
-    push({
-      type: "highlight",
-      targetId: anchor.id,
-      text: null,
-      instructionAr: `ابدأ من هنا: ${cap(anchor.label || anchor.text || anchor.tag, 70)}`,
-      instructionEn: `Start here: ${cap(anchor.label || anchor.text || anchor.tag, 70)}`,
-      riskLevel: "low",
-    });
-    if (sensitiveEl && sensitiveEl.id !== anchor.id) {
+    // Guide Me: highlight / scroll / ask_confirm only — never click or type.
+    const sortedFillables = [...fillables].sort(
+      (a, b) => keywordScore(b, promptToks) - keywordScore(a, promptToks),
+    );
+    const sortedClickables = [...clickables].sort(
+      (a, b) => keywordScore(b, promptToks) - keywordScore(a, promptToks),
+    );
+    const bestFillable =
+      sortedFillables[0] && keywordScore(sortedFillables[0], promptToks) > 0
+        ? sortedFillables[0]
+        : null;
+    const bestClickable =
+      sortedClickables[0] && keywordScore(sortedClickables[0], promptToks) > 0
+        ? sortedClickables[0]
+        : null;
+    const anchor =
+      bestFillable ??
+      bestClickable ??
+      fillables[0] ??
+      enabledClickables[0] ??
+      elements[0] ??
+      null;
+
+    const steps: ActionStep[] = [];
+    const push = (step: ActionStep): void => {
+      if (steps.length < MAX_STEPS - 1) steps.push(step);
+    };
+
+    if (!anchor) {
       push({
         type: "ask_confirm",
-        targetId: sensitiveEl.id,
+        targetId: null,
         text: null,
-        instructionAr: `انتبه: هذا الإجراء يبدو حسّاساً — ${cap(sensitiveEl.label || sensitiveEl.text || "زر", 60)}`,
-        instructionEn: `Careful: this looks sensitive — ${cap(sensitiveEl.label || sensitiveEl.text || "button", 60)}`,
-        riskLevel: "high",
-      });
-    }
-  } else {
-    if (primaryInput) {
-      push({
-        type: "highlight",
-        targetId: primaryInput.id,
-        text: null,
-        instructionAr: `الحقل المطلوب: ${cap(primaryInput.label || primaryInput.placeholder || "حقل إدخال", 70)}`,
-        instructionEn: `Target field: ${cap(primaryInput.label || primaryInput.placeholder || "input field", 70)}`,
-        riskLevel: "low",
-      });
-      push({
-        type: "type",
-        targetId: primaryInput.id,
-        text: demoTextForPrompt(prompt, primaryInput),
-        instructionAr: `اكتب النص التجريبي في الحقل: ${cap(primaryInput.label || primaryInput.placeholder || "حقل إدخال", 60)}`,
-        instructionEn: `Type the demo text into: ${cap(primaryInput.label || primaryInput.placeholder || "input field", 60)}`,
-        riskLevel: "low",
+        instructionAr: "لم أجد عناصر تفاعلية ظاهرة. هل تريد المتابعة يدوياً؟",
+        instructionEn: "No interactive elements found. Continue manually?",
+        riskLevel: "medium",
       });
     } else {
+      push({
+        type: "scroll",
+        targetId: anchor.id,
+        text: null,
+        instructionAr: `مرّر إلى العنصر: ${cap(anchor.label || anchor.text || anchor.tag, 60)}`,
+        instructionEn: `Scroll to: ${cap(anchor.label || anchor.text || anchor.tag, 60)}`,
+        riskLevel: "low",
+      });
       push({
         type: "highlight",
         targetId: anchor.id,
         text: null,
-        instructionAr: `العنصر المقترح: ${cap(anchor.label || anchor.text || anchor.tag, 70)}`,
-        instructionEn: `Suggested element: ${cap(anchor.label || anchor.text || anchor.tag, 70)}`,
+        instructionAr: `ابدأ من هنا: ${cap(anchor.label || anchor.text || anchor.tag, 70)}`,
+        instructionEn: `Start here: ${cap(anchor.label || anchor.text || anchor.tag, 70)}`,
         riskLevel: "low",
       });
+      if (sensitiveEl && sensitiveEl.id !== anchor.id) {
+        push({
+          type: "ask_confirm",
+          targetId: sensitiveEl.id,
+          text: null,
+          instructionAr: `انتبه: هذا الإجراء يبدو حسّاساً — ${cap(sensitiveEl.label || sensitiveEl.text || "زر", 60)}`,
+          instructionEn: `Careful: this looks sensitive — ${cap(sensitiveEl.label || sensitiveEl.text || "button", 60)}`,
+          riskLevel: "high",
+        });
+      }
     }
-    if (primaryClick) {
-      push({
-        type: "click",
-        targetId: primaryClick.id,
-        text: null,
-        instructionAr: `انقر على: ${cap(primaryClick.label || primaryClick.text || "الزر", 75)}`,
-        instructionEn: `Click: ${cap(primaryClick.label || primaryClick.text || "button", 75)}`,
-        riskLevel: "medium",
-      });
+    steps.push(doneStep());
+    return AgentPlanSchema.parse({ summary, mode, steps });
+  }
+
+  /* ------------------------------- Act mode ------------------------------ */
+
+  interface TypeTarget {
+    el: DomElementSnapshot;
+    value: string;
+  }
+  interface ClickTarget {
+    el: DomElementSnapshot;
+    index: number;
+  }
+
+  const assignments = extractValueAssignments(prompt);
+  const typeTargets: TypeTarget[] = [];
+  for (const assignment of assignments) {
+    // 4 typed fields still leave room for one click + done within 6 steps.
+    if (typeTargets.length >= MAX_STEPS - 2) break;
+    const hintToks = meaningfulTokens(assignment.hint);
+    let best: DomElementSnapshot | null = null;
+    let bestScore = 0;
+    for (const el of fillables) {
+      const score = inputHintScore(el, assignment.hint);
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
     }
-    if (sensitiveEl) {
-      // riskLevel stays "medium" on purpose: the deterministic Safety Gate
-      // must catch it via keyword inspection alone (not model self-reporting).
-      push({
-        type: "click",
-        targetId: sensitiveEl.id,
-        text: null,
-        instructionAr: `إجراء حسّاس يتطلب تأكيدك: ${cap(sensitiveEl.label || sensitiveEl.text || "زر", 60)}`,
-        instructionEn: `Sensitive action needing your approval: ${cap(sensitiveEl.label || sensitiveEl.text || "button", 60)}`,
-        riskLevel: "medium",
-      });
+    if (!best && hintToks.length === 0) {
+      best =
+        fillables.find((f) => !typeTargets.some((t) => t.el.id === f.id)) ??
+        fillables[0] ??
+        null;
+    }
+    if (best) {
+      typeTargets.push({ el: best, value: optionValueFor(best, assignment.value) });
     }
   }
 
+  // Legacy fallback: no explicit value, but the prompt clearly points at a
+  // fillable field ("Search products") -> type a deterministic demo sample.
+  if (typeTargets.length === 0 && assignments.length === 0) {
+    let best: DomElementSnapshot | null = null;
+    let bestScore = 0;
+    for (const el of fillables) {
+      const score = keywordScore(el, promptToks);
+      if (score > bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    if (best && bestScore > 0) {
+      typeTargets.push({ el: best, value: demoFallbackText(best) });
+    }
+  }
+
+  const usedIds = new Set<number>();
+  const explicitNonSensitive: ClickTarget[] = [];
+  const explicitSensitive: ClickTarget[] = [];
+  for (const hint of extractClickHints(prompt)) {
+    const el = matchClickHint(hint, clickables, promptToks);
+    if (!el || usedIds.has(el.id)) continue;
+    usedIds.add(el.id);
+    const target: ClickTarget = { el, index: hint.index };
+    if (isSensitiveElement(el)) explicitSensitive.push(target);
+    else explicitNonSensitive.push(target);
+  }
+
+  // Non-explicit non-sensitive buttons whose label shares meaningful tokens
+  // with the prompt (e.g. "Add to cart", "Save draft", "Refresh notice").
+  // Cell references (B2/B3) are excluded so "Sum B2:B3" is not clicked just
+  // because the prompt mentions those cells.
+  const plural = /\b(?:both|all|each|every|two|2)\b/i.test(prompt);
+  const buttonPromptToks = promptToks.filter((t) => !/^[a-z]\d{1,2}$/.test(t));
+  const scoredButtons = enabledClickables
+    .filter((el) => !usedIds.has(el.id) && !isSensitiveElement(el))
+    .map((el) => {
+      const lab = new Set(labelTokens(el));
+      const ctx = new Set(contextTokens(el));
+      const score = countOverlap(buttonPromptToks, lab) + countOverlap(buttonPromptToks, ctx) * 2;
+      return { el, score };
+    })
+    .filter((entry) => entry.score >= 2)
+    .sort((a, b) => b.score - a.score);
+
+  const maxNonExplicit = plural ? 2 : 1;
+  const chosenNonExplicit: ClickTarget[] = [];
+  const lowerPrompt = prompt.toLowerCase();
+  for (const { el } of scoredButtons) {
+    if (chosenNonExplicit.length >= maxNonExplicit) break;
+    if (usedIds.has(el.id)) continue;
+    usedIds.add(el.id);
+    const positions = labelTokens(el)
+      .map((token) => lowerPrompt.indexOf(token))
+      .filter((pos) => pos >= 0);
+    chosenNonExplicit.push({
+      el,
+      index: positions.length > 0 ? Math.min(...positions) : Number.MAX_SAFE_INTEGER,
+    });
+  }
+
+  const sensitiveTargets: ClickTarget[] = [...explicitSensitive];
+  if (sensitiveTargets.length === 0 && promptImpliesSensitiveAction(prompt) && sensitiveEl) {
+    sensitiveTargets.push({ el: sensitiveEl, index: Number.MAX_SAFE_INTEGER });
+  }
+
+  // Assemble within the 5-action budget (MAX_STEPS - 1, done is mandatory).
+  const budget = MAX_STEPS - 1;
+  const fixedCount = typeTargets.length + explicitNonSensitive.length + sensitiveTargets.length;
+  const nonExplicitBudget = Math.max(0, budget - fixedCount);
+  const limitedNonExplicit = chosenNonExplicit.slice(0, nonExplicitBudget);
+  const nonSensitiveClicks = [...explicitNonSensitive, ...limitedNonExplicit].sort(
+    (a, b) => a.index - b.index,
+  );
+
+  const actions: ActionStep[] = [];
+  for (const target of typeTargets) actions.push(makeTypeStep(target.el, target.value));
+  for (const target of nonSensitiveClicks) actions.push(makeClickStep(target.el, false));
+  for (const target of sensitiveTargets) actions.push(makeClickStep(target.el, true));
+  const cappedActions = actions.slice(0, budget);
+
+  const steps: ActionStep[] = [];
+  const firstActionEl =
+    typeTargets[0]?.el ?? nonSensitiveClicks[0]?.el ?? sensitiveTargets[0]?.el ?? null;
+  const willHighlight = typeTargets.length > 0 && cappedActions.length < budget;
+  // Off-screen targets get an explicit scroll step first so the page has time
+  // to settle before the click/type hit-test (smooth scroll can otherwise
+  // still be queued when the next step starts).
+  if (
+    cappedActions.length > 0 &&
+    firstActionEl &&
+    firstActionEl.inViewport === false &&
+    cappedActions.length + (willHighlight ? 1 : 0) + 1 <= budget
+  ) {
+    steps.push({
+      type: "scroll",
+      targetId: firstActionEl.id,
+      text: null,
+      instructionAr: `مرّر إلى العنصر: ${cap(firstActionEl.label || firstActionEl.text || firstActionEl.tag, 60)}`,
+      instructionEn: `Scroll to: ${cap(firstActionEl.label || firstActionEl.text || firstActionEl.tag, 60)}`,
+      riskLevel: "low",
+    });
+  }
+  if (willHighlight) {
+    const first = typeTargets[0]!.el;
+    steps.push({
+      type: "highlight",
+      targetId: first.id,
+      text: null,
+      instructionAr: `الحقل المطلوب: ${cap(first.label || first.placeholder || "حقل إدخال", 70)}`,
+      instructionEn: `Target field: ${cap(first.label || first.placeholder || "input field", 70)}`,
+      riskLevel: "low",
+    });
+  }
+  steps.push(...cappedActions);
+  if (cappedActions.length === 0) {
+    const fallback = sensitiveEl ?? elements[0]!;
+    steps.push({
+      type: "highlight",
+      targetId: fallback.id,
+      text: null,
+      instructionAr: `العنصر المقترح: ${cap(fallback.label || fallback.text || fallback.tag, 70)}`,
+      instructionEn: `Suggested element: ${cap(fallback.label || fallback.text || fallback.tag, 70)}`,
+      riskLevel: "low",
+    });
+  }
   steps.push(doneStep());
 
-  return AgentPlanSchema.parse({
-    summary: cap(
-      `DEMO MOCK plan for: ${prompt} (${elements.length} elements scanned)`,
-      200,
-    ),
-    mode,
-    steps,
-  });
+  return AgentPlanSchema.parse({ summary, mode, steps });
 }
 
 /* -------------------------------------------------------------------------- */

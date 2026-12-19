@@ -9,10 +9,13 @@ import {
   buildDemoPlan,
   compactDomForPrompt,
   escapePromptText,
+  extractClickHints,
   extractJsonObject,
   generatePlan,
   hashDomSnapshot,
   parseSsePlanText,
+  extractValueAssignments,
+  promptImpliesSensitiveAction,
   serializeDomForPrompt,
   simpleStringHash,
   tryValidatePlan,
@@ -451,6 +454,371 @@ describe("buildDemoPlan (Demo Mock Mode)", () => {
     const plan = buildDemoPlan("do something", empty, "act");
     expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
     expect(plan.steps[0]?.type).toBe("ask_confirm");
+  });
+
+  it("extracts and types multiple requested cell values before clicking the matched button", () => {
+    const sheet: DomSnapshotPayload = {
+      ...snapshot,
+      url: "https://sheet.example.com/",
+      title: "Sheet",
+      elements: [
+        {
+          id: 11,
+          role: "input",
+          tag: "input",
+          type: "text",
+          label: "Cell B2",
+          text: "",
+          placeholder: "B2 (number)",
+          valueMasked: true,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 80, height: 24 },
+        },
+        {
+          id: 12,
+          role: "input",
+          tag: "input",
+          type: "text",
+          label: "Cell B3",
+          text: "",
+          placeholder: "B3 (number)",
+          valueMasked: true,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 80, height: 24 },
+        },
+        {
+          id: 13,
+          role: "button",
+          tag: "button",
+          label: "Sum B2:B3",
+          text: "Sum B2:B3",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 14,
+          role: "button",
+          tag: "button",
+          label: "Delete row",
+          text: "Delete row",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+      ],
+    };
+    const plan = buildDemoPlan(
+      "In the spreadsheet, set cell B2 to 120 and cell B3 to 80, then click 'Sum B2:B3' so cell B4 shows the total.",
+      sheet,
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(6);
+    const typed = plan.steps.filter((s) => s.type === "type");
+    expect(typed.map((s) => [s.targetId, s.text])).toEqual([
+      [11, "120"],
+      [12, "80"],
+    ]);
+    const clicks = plan.steps.filter((s) => s.type === "click");
+    expect(clicks.map((s) => s.targetId)).toEqual([13]);
+    expect(clicks[0]?.riskLevel).toBe("medium");
+    expect(plan.steps.at(-1)?.type).toBe("done");
+  });
+
+  it("types name, email and team select, then clicks the sensitive submit button", () => {
+    const form: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          id: 21,
+          role: "input",
+          tag: "input",
+          type: "text",
+          label: "Full name",
+          text: "",
+          placeholder: "Full name",
+          valueMasked: true,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 200, height: 30 },
+        },
+        {
+          id: 22,
+          role: "input",
+          tag: "input",
+          type: "email",
+          label: "Work email",
+          text: "",
+          placeholder: "Work email",
+          valueMasked: true,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 200, height: 30 },
+        },
+        {
+          id: 23,
+          role: "select",
+          tag: "select",
+          label: "Team",
+          text: "",
+          placeholder: "Choose team",
+          valueMasked: true,
+          disabled: false,
+          options: ["Choose a team", "Design", "Engineering"],
+          rect: { x: 0, y: 0, width: 200, height: 30 },
+        },
+        {
+          id: 24,
+          role: "button",
+          tag: "button",
+          label: "Save draft",
+          text: "Save draft",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 25,
+          role: "button",
+          tag: "button",
+          label: "Submit registration",
+          text: "Submit registration",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 140, height: 30 },
+        },
+      ],
+    };
+    const plan = buildDemoPlan(
+      "Register Layla Haddad with work email layla@example.com on the Design team and submit the registration.",
+      form,
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(6);
+    const typed = plan.steps.filter((s) => s.type === "type");
+    expect(typed.map((s) => [s.targetId, s.text])).toEqual([
+      [21, "Layla Haddad"],
+      [22, "layla@example.com"],
+      [23, "Design"],
+    ]);
+    const click = plan.steps.find((s) => s.type === "click");
+    expect(click?.targetId).toBe(25);
+    expect(click?.riskLevel).toBe("medium");
+  });
+
+  it("does not click a sensitive button when the prompt negates it", () => {
+    const form: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          id: 31,
+          role: "input",
+          tag: "input",
+          type: "text",
+          label: "Full name",
+          text: "",
+          placeholder: "Full name",
+          valueMasked: true,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 200, height: 30 },
+        },
+        {
+          id: 32,
+          role: "button",
+          tag: "button",
+          label: "Save draft",
+          text: "Save draft",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 90, height: 30 },
+        },
+        {
+          id: 33,
+          role: "button",
+          tag: "button",
+          label: "Submit registration",
+          text: "Submit registration",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 140, height: 30 },
+        },
+      ],
+    };
+    const plan = buildDemoPlan(
+      "Enter name 'Omar Nasser', then save the draft without submitting.",
+      form,
+      "act",
+    );
+    const clicks = plan.steps.filter((s) => s.type === "click");
+    expect(clicks.map((s) => s.targetId)).toEqual([32]);
+    expect(plan.steps.find((s) => s.targetId === 33 && s.type === "click")).toBeUndefined();
+  });
+
+  it("scrolls an off-screen click target into view before clicking it", () => {
+    const offscreen: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          id: 41,
+          role: "button",
+          tag: "button",
+          label: "Show dialog",
+          text: "Show dialog",
+          valueMasked: false,
+          disabled: false,
+          inViewport: false,
+          rect: { x: 100, y: 900, width: 120, height: 36 },
+        },
+      ],
+    };
+    const plan = buildDemoPlan("Click the 'Show dialog' button.", offscreen, "act");
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.map((s) => s.type)).toEqual(["scroll", "click", "done"]);
+    expect(plan.steps[0]?.targetId).toBe(41);
+    expect(plan.steps[1]?.targetId).toBe(41);
+  });
+
+  it("guide mode stays read-only even when the prompt contains values and clicks", () => {
+    const plan = buildDemoPlan(
+      "Enter 120 in cell B2 and click 'Sum B2:B3'.",
+      snapshot,
+      "guide",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.some((s) => s.type === "click" || s.type === "type")).toBe(false);
+    expect(plan.steps.at(-1)?.type).toBe("done");
+  });
+});
+
+describe("extractValueAssignments", () => {
+  it("parses cell to/equals patterns in prompt order", () => {
+    expect(
+      extractValueAssignments(
+        "In the spreadsheet, set cell B2 to 120 and cell B3 to 80, then click 'Sum B2:B3' so cell B4 shows the total.",
+      ),
+    ).toEqual([
+      { hint: "b2", value: "120", index: expect.any(Number) },
+      { hint: "b3", value: "80", index: expect.any(Number) },
+    ]);
+    expect(extractValueAssignments("B2 = 120")).toEqual([
+      { hint: "b2", value: "120", index: expect.any(Number) },
+    ]);
+    expect(extractValueAssignments("Change cell A2 to 'Zebra' and cell B2 to 2000")).toEqual([
+      { hint: "a2", value: "Zebra", index: expect.any(Number) },
+      { hint: "b2", value: "2000", index: expect.any(Number) },
+    ]);
+  });
+
+  it("parses enter/type value in cell and comma-separated lists", () => {
+    expect(
+      extractValueAssignments(
+        "Enter 120 in cell B2, 80 in cell B3, and 50 in cell B5, then click 'Sum B2:B3'.",
+      ),
+    ).toEqual([
+      { hint: "b2", value: "120", index: expect.any(Number) },
+      { hint: "b3", value: "80", index: expect.any(Number) },
+      { hint: "b5", value: "50", index: expect.any(Number) },
+    ]);
+    expect(extractValueAssignments("Type 80 in cell B3 and click 'Sum B2:B3'.")).toEqual([
+      { hint: "b3", value: "80", index: expect.any(Number) },
+    ]);
+  });
+
+  it("parses the validation-then-correction sequence in order", () => {
+    const result = extractValueAssignments(
+      "In cell B2, first type 'abc' (the sheet should show a validation message), then correct it to 120. Type 80 in cell B3 and click 'Sum B2:B3'.",
+    );
+    expect(result.map((a) => [a.hint, a.value])).toEqual([
+      ["b2", "abc"],
+      ["b2", "120"],
+      ["b3", "80"],
+    ]);
+  });
+
+  it("maps quoted values to nearby field hints", () => {
+    expect(
+      extractValueAssignments("Enter name 'Omar Nasser' and email 'omar@example.com', then save the draft.").map(
+        (a) => [a.hint, a.value],
+      ),
+    ).toEqual([
+      ["name", "Omar Nasser"],
+      ["email", "omar@example.com"],
+    ]);
+    expect(extractValueAssignments("Search for 'running shoes' and add the result to the cart.")).toEqual([
+      { hint: "search", value: "running shoes", index: expect.any(Number) },
+    ]);
+    expect(extractValueAssignments("Type 'Hello team' into the note field.")).toEqual([
+      { hint: "note field", value: "Hello team", index: expect.any(Number) },
+    ]);
+  });
+
+  it("parses coupon codes, team names, names, formulas and generic set X to Y", () => {
+    expect(
+      extractValueAssignments("Apply coupon code SAVE10, then click 'Pay now' to complete the purchase."),
+    ).toEqual([{ hint: "coupon", value: "SAVE10", index: expect.any(Number) }]);
+    expect(extractValueAssignments("Register Layla Haddad on the Design team")).toEqual([
+      { hint: "name", value: "Layla Haddad", index: expect.any(Number) },
+      { hint: "team", value: "Design", index: expect.any(Number) },
+    ]);
+    expect(
+      extractValueAssignments(
+        "Enter 100 in cell B2. Then type =AVERAGE(B2:B3,B5) in the formula bar and click 'Compute'.",
+      ),
+    ).toEqual([
+      { hint: "b2", value: "100", index: expect.any(Number) },
+      { hint: "formula", value: "=AVERAGE(B2:B3,B5)", index: expect.any(Number) },
+    ]);
+    expect(extractValueAssignments("Set the team to Design")).toEqual([
+      { hint: "team", value: "Design", index: expect.any(Number) },
+    ]);
+  });
+
+  it("never treats quoted button labels as values", () => {
+    expect(
+      extractValueAssignments(
+        "Apply coupon code SAVE10, then click 'Pay now'. Then click 'Sort A→Z' followed by 'Sort by total ↓'.",
+      ).map((a) => a.value),
+    ).toEqual(["SAVE10"]);
+    expect(extractValueAssignments("Click the 'Show dialog' button.")).toEqual([]);
+  });
+});
+
+describe("extractClickHints", () => {
+  it("returns quoted button labels in prompt order", () => {
+    expect(
+      extractClickHints(
+        "Change cell A2 to 'Zebra', then click 'Sort A→Z' followed by 'Sort by total ↓'.",
+      ).map((h) => h.label),
+    ).toEqual(["Sort A→Z", "Sort by total ↓"]);
+    expect(extractClickHints("Click the 'Open details' button.").map((h) => h.label)).toEqual([
+      "Open details",
+    ]);
+  });
+
+  it("returns unquoted click-the-X-button phrases", () => {
+    expect(
+      extractClickHints("Click the Delete account button in the Workspace cleanup section."),
+    ).toEqual([{ label: "Delete account", quoted: false, index: expect.any(Number) }]);
+    expect(extractClickHints("Click the Save button.")[0]?.label).toBe("Save");
+    expect(extractClickHints("Refresh the security notice on this page.")).toEqual([]);
+  });
+});
+
+describe("promptImpliesSensitiveAction", () => {
+  it("detects sensitive goals and clean-up synonyms", () => {
+    expect(promptImpliesSensitiveAction("Delete the item from the cart.")).toBe(true);
+    expect(promptImpliesSensitiveAction("Apply coupon code SAVE10, then click 'Pay now'.")).toBe(true);
+    expect(promptImpliesSensitiveAction("submit the registration.")).toBe(true);
+    expect(promptImpliesSensitiveAction("clean up my account")).toBe(true);
+  });
+
+  it("ignores benign and negated goals", () => {
+    expect(
+      promptImpliesSensitiveAction("Enter name 'Omar' then save the draft without submitting."),
+    ).toBe(false);
+    expect(promptImpliesSensitiveAction("Refresh the security notice on this page.")).toBe(false);
+    expect(promptImpliesSensitiveAction("Click the Save button.")).toBe(false);
+    expect(promptImpliesSensitiveAction("Search for 'running shoes' and add it to the cart.")).toBe(false);
   });
 });
 
