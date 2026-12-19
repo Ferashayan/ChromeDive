@@ -1,8 +1,14 @@
-import { Check, ChevronDown, Copy, Eye, EyeOff, Globe, KeyRound, Lock, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Copy, Download, Eye, EyeOff, Globe, KeyRound, Lock, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { browser } from "wxt/browser";
 import type { Strings } from "@lib/i18n";
 import { isAcceptedApiBaseUrl } from "@lib/llm";
+import {
+  LIVE_LOG_STORAGE_KEY,
+  formatLiveLogExport,
+  parseStoredLiveLog,
+  type LiveLogEntry,
+} from "@lib/liveLog";
 import {
   DEFAULT_MODEL,
   MODEL_OPTIONS,
@@ -121,10 +127,15 @@ export function SettingsDrawer({
   const [cacheEntries, setCacheEntries] = useState<number | null>(null);
   const [diagCopyState, setDiagCopyState] = useState<CopyState>("idle");
   const [clearCacheState, setClearCacheState] = useState<ClearCacheState>("idle");
+  const [liveLogEntries, setLiveLogEntries] = useState<LiveLogEntry[] | null>(null);
+  const [liveLogCopyState, setLiveLogCopyState] = useState<CopyState>("idle");
+  const [liveLogCleared, setLiveLogCleared] = useState(false);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const diagCopyTimerRef = useRef<number | null>(null);
   const clearCacheTimerRef = useRef<number | null>(null);
+  const liveLogCopyTimerRef = useRef<number | null>(null);
+  const liveLogClearTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setModelChoice(
@@ -145,10 +156,46 @@ export function SettingsDrawer({
     };
   }, [open, diagOpen]);
 
+  // Live issue log: read from local storage while Diagnostics is open and
+  // refresh when the background appends a new entry.
+  useEffect(() => {
+    if (!open || !diagOpen) return;
+    let cancelled = false;
+    const refresh = (): void => {
+      void browser.storage.local
+        .get(LIVE_LOG_STORAGE_KEY)
+        .then((stored) => {
+          if (!cancelled) setLiveLogEntries(parseStoredLiveLog(stored?.[LIVE_LOG_STORAGE_KEY]));
+        })
+        .catch(() => {
+          if (!cancelled) setLiveLogEntries([]);
+        });
+    };
+    refresh();
+    const onChanged = (changes: Record<string, unknown>, area: string): void => {
+      if (area === "local" && LIVE_LOG_STORAGE_KEY in changes) refresh();
+    };
+    try {
+      browser.storage.onChanged.addListener(onChanged);
+    } catch {
+      /* storage events unavailable — the initial read still works */
+    }
+    return () => {
+      cancelled = true;
+      try {
+        browser.storage.onChanged.removeListener(onChanged);
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [open, diagOpen]);
+
   useEffect(
     () => () => {
       if (diagCopyTimerRef.current !== null) window.clearTimeout(diagCopyTimerRef.current);
       if (clearCacheTimerRef.current !== null) window.clearTimeout(clearCacheTimerRef.current);
+      if (liveLogCopyTimerRef.current !== null) window.clearTimeout(liveLogCopyTimerRef.current);
+      if (liveLogClearTimerRef.current !== null) window.clearTimeout(liveLogClearTimerRef.current);
     },
     [],
   );
@@ -158,6 +205,8 @@ export function SettingsDrawer({
     if (open) return;
     setClearCacheState("idle");
     setDiagCopyState("idle");
+    setLiveLogCopyState("idle");
+    setLiveLogCleared(false);
     if (clearCacheTimerRef.current !== null) {
       window.clearTimeout(clearCacheTimerRef.current);
       clearCacheTimerRef.current = null;
@@ -165,6 +214,14 @@ export function SettingsDrawer({
     if (diagCopyTimerRef.current !== null) {
       window.clearTimeout(diagCopyTimerRef.current);
       diagCopyTimerRef.current = null;
+    }
+    if (liveLogCopyTimerRef.current !== null) {
+      window.clearTimeout(liveLogCopyTimerRef.current);
+      liveLogCopyTimerRef.current = null;
+    }
+    if (liveLogClearTimerRef.current !== null) {
+      window.clearTimeout(liveLogClearTimerRef.current);
+      liveLogClearTimerRef.current = null;
     }
   }, [open]);
 
@@ -233,6 +290,7 @@ export function SettingsDrawer({
       onDeviceOnly: settings.onDeviceOnly,
       siteAccess,
       cacheEntries,
+      liveLogCount: liveLogEntries?.length ?? null,
       userAgent: typeof navigator !== "undefined" ? navigator.userAgent : null,
     };
     const ok = await copyText(JSON.stringify(payload, null, 2));
@@ -257,6 +315,55 @@ export function SettingsDrawer({
       setClearCacheState("idle");
     }, COPIED_RESET_MS);
   };
+
+  const onCopyLiveLog = async (): Promise<void> => {
+    const ok = await copyText(formatLiveLogExport(liveLogEntries ?? []));
+    setLiveLogCopyState(ok ? "copied" : "failed");
+    if (liveLogCopyTimerRef.current !== null) window.clearTimeout(liveLogCopyTimerRef.current);
+    liveLogCopyTimerRef.current = window.setTimeout(() => {
+      liveLogCopyTimerRef.current = null;
+      setLiveLogCopyState("idle");
+    }, COPIED_RESET_MS);
+  };
+
+  const onDownloadLiveLog = (): void => {
+    try {
+      const blob = new Blob([formatLiveLogExport(liveLogEntries ?? [])], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `chromedive-live-log-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      /* download unavailable — copy still works */
+    }
+  };
+
+  const onClearLiveLog = async (): Promise<void> => {
+    try {
+      await browser.storage.local.remove(LIVE_LOG_STORAGE_KEY);
+    } catch {
+      /* ignore */
+    }
+    setLiveLogEntries([]);
+    setLiveLogCleared(true);
+    if (liveLogClearTimerRef.current !== null) window.clearTimeout(liveLogClearTimerRef.current);
+    liveLogClearTimerRef.current = window.setTimeout(() => {
+      liveLogClearTimerRef.current = null;
+      setLiveLogCleared(false);
+    }, COPIED_RESET_MS);
+  };
+
+  const liveLogCount = liveLogEntries?.length ?? 0;
+  const liveLogByCategory = {
+    error: (liveLogEntries ?? []).filter((entry) => entry.category === "error").length,
+    long: (liveLogEntries ?? []).filter((entry) => entry.category === "long").length,
+    wrong_act: (liveLogEntries ?? []).filter((entry) => entry.category === "wrong_act").length,
+  };
+  const liveLogRecent = (liveLogEntries ?? []).slice(-5).reverse();
 
   const cacheLabel = cacheEntries === null ? t.diagUnavailable : String(cacheEntries);
   const siteAccessLabel =
@@ -581,6 +688,102 @@ export function SettingsDrawer({
                   </span>
                 </button>
                 <p className="text-[10px] leading-snug text-slate-500">{t.diagHint}</p>
+
+                {/* Live issue log: errors, slow responses, wrong/unproductive actions */}
+                <div className="space-y-1.5 rounded-lg border border-white/10 bg-black/20 p-2">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                    {t.diagLiveLog}
+                  </p>
+                  <p className="text-[10px] text-slate-400" dir="ltr">
+                    {liveLogEntries === null
+                      ? t.diagUnavailable
+                      : `${liveLogCount} — ${liveLogByCategory.error} ${t.diagLogErrors} · ${liveLogByCategory.long} ${t.diagLogLong} · ${liveLogByCategory.wrong_act} ${t.diagLogWrongAct}`}
+                  </p>
+                  {liveLogRecent.length === 0 ? (
+                    <p className="text-[10px] text-slate-500">{t.diagLogEmpty}</p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {liveLogRecent.map((entry) => (
+                        <li
+                          key={entry.id}
+                          className="rounded border border-white/5 bg-white/[0.03] px-1.5 py-1 text-[10px] leading-snug"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={
+                                entry.category === "error"
+                                  ? "rounded bg-rose-500/15 px-1 font-semibold text-rose-300"
+                                  : entry.category === "long"
+                                    ? "rounded bg-amber-500/15 px-1 font-semibold text-amber-300"
+                                    : "rounded bg-orange-500/15 px-1 font-semibold text-orange-300"
+                              }
+                            >
+                              {entry.category}
+                            </span>
+                            <span className="truncate font-mono text-slate-300" dir="ltr">
+                              {entry.kind}
+                            </span>
+                            <span className="ms-auto shrink-0 font-mono text-[9px] text-slate-500" dir="ltr">
+                              {entry.at.slice(11, 19)}
+                            </span>
+                          </div>
+                          <p className="truncate text-slate-300" dir="auto" title={entry.message}>
+                            {entry.message}
+                          </p>
+                          {entry.step ? (
+                            <p className="truncate font-mono text-slate-500" dir="ltr">
+                              {entry.step}
+                              {entry.targetLabel ? ` — ${entry.targetLabel}` : ""}
+                            </p>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void onCopyLiveLog()}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/10 bg-white/5 px-1.5 py-1.5 text-[10px] font-semibold text-slate-200 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                    >
+                      {liveLogCopyState === "copied" ? (
+                        <Check size={11} aria-hidden="true" className="text-emerald-300" />
+                      ) : (
+                        <Copy size={11} aria-hidden="true" />
+                      )}
+                      <span aria-live="polite">
+                        {liveLogCopyState === "copied"
+                          ? t.diagCopied
+                          : liveLogCopyState === "failed"
+                            ? t.diagCopyFailed
+                            : t.diagCopyLog}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDownloadLiveLog()}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/10 bg-white/5 px-1.5 py-1.5 text-[10px] font-semibold text-slate-200 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                    >
+                      <Download size={11} aria-hidden="true" />
+                      <span>{t.diagDownloadLog}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void onClearLiveLog()}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-white/10 bg-white/5 px-1.5 py-1.5 text-[10px] font-semibold text-slate-200 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                    >
+                      {liveLogCleared ? (
+                        <Check size={11} aria-hidden="true" className="text-emerald-300" />
+                      ) : (
+                        <Trash2 size={11} aria-hidden="true" />
+                      )}
+                      <span aria-live="polite">
+                        {liveLogCleared ? t.diagLogCleared : t.diagClearLog}
+                      </span>
+                    </button>
+                  </div>
+                  <p className="text-[10px] leading-snug text-slate-500">{t.diagLiveLogHint}</p>
+                </div>
               </div>
             ) : null}
           </section>

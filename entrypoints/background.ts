@@ -19,6 +19,16 @@ import {
 import { PlanCacheStore } from "@lib/planCacheStore";
 import { isFreshPrewarm, PREWARM_TTL_MS, type PrewarmRecord } from "@lib/prewarm";
 import {
+  LiveLogStore,
+  describeStepForLog,
+  isSlowFirstAction,
+  isSlowPlan,
+  isSlowRun,
+  sanitizePageForLog,
+  summarizeStepsForLog,
+  type LiveLogCategory,
+} from "@lib/liveLog";
+import {
   confirmTargetLabel,
   evaluateApprovedRegate,
   evaluateSafetyGate,
@@ -116,6 +126,12 @@ interface Session {
   targetOrigin: string | null;
   /** Origin captured when the current plan started; not overwritten by tab switches. */
   runOrigin: string | null;
+  /** Prompt of the current/last run (for the live issue log). */
+  prompt: string;
+  /** performance.now() at runPrompt start; null when idle (for the live issue log). */
+  runStartedAt: number | null;
+  /** Origin + pathname of the run's tab (query/hash stripped; live issue log only). */
+  pageUrl: string | null;
 }
 
 function createEmptySession(): Session {
@@ -134,6 +150,9 @@ function createEmptySession(): Session {
     siteAccess: "granted",
     targetOrigin: null,
     runOrigin: null,
+    prompt: "",
+    runStartedAt: null,
+    pageUrl: null,
   };
 }
 
@@ -187,6 +206,51 @@ function addTraceMs(field: "executeMs" | "verifyMs", startedAt: number): void {
   const delta = elapsedMs(startedAt);
   const current = session.trace[field] ?? 0;
   session.trace = { ...session.trace, [field]: Math.max(0, current + delta) };
+}
+
+/**
+ * Live issue log (round-25 follow-up): persistent, local-only ring buffer of
+ * errors, slow responses and wrong/unproductive actions, visible in Settings →
+ * Diagnostics (copy / download / clear). Never includes the API key and is
+ * never sent anywhere. Writes are fire-and-forget; failures are ignored.
+ */
+const liveLog = new LiveLogStore({
+  get: (key) => browser.storage.local.get(key),
+  set: (items) => browser.storage.local.set(items),
+  remove: (key) => browser.storage.local.remove(key),
+});
+
+function logLiveIssue(partial: {
+  category: LiveLogCategory;
+  kind: string;
+  code: string;
+  message: string;
+  detail?: string | null;
+  stepIndex?: number | null;
+  step?: ActionStep | null;
+  targetLabel?: string | null;
+}): void {
+  const trace = session.trace;
+  const totalMs = session.runStartedAt !== null ? elapsedMs(session.runStartedAt) : null;
+  void liveLog.append({
+    category: partial.category,
+    kind: partial.kind,
+    code: partial.code,
+    message: partial.message,
+    prompt: session.prompt,
+    mode: session.mode,
+    model: trace?.model ?? null,
+    page: session.pageUrl,
+    stepIndex: partial.stepIndex ?? null,
+    step: describeStepForLog(partial.step ?? null),
+    targetLabel: partial.targetLabel ?? null,
+    planLatencyMs: trace?.latencyMs ?? null,
+    firstActionMs: trace?.firstActionMs ?? null,
+    totalMs,
+    detail: partial.detail ?? null,
+    stepsSummary: summarizeStepsForLog(session.steps, session.plan),
+    rawPlanJson: trace?.rawPlanJson ?? null,
+  });
 }
 
 function snapshot(): BgStateSnapshot {
@@ -655,6 +719,13 @@ function fail(code: string, detail?: string): void {
   session.state = "ERROR";
   session.pendingConfirm = null;
   session.error = errorInfo(code, detail);
+  logLiveIssue({
+    category: "error",
+    kind: "run_error",
+    code,
+    message: detail ? `${code}: ${detail}` : code,
+    detail: detail ?? null,
+  });
   broadcast();
 }
 
@@ -754,6 +825,9 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   // port) used by the ORIGIN_CHANGED re-gate.
   session.targetOrigin = originForUrl(tab.url);
   session.runOrigin = webOriginForUrl(tab.url);
+  session.prompt = prompt;
+  session.runStartedAt = perceiveStart;
+  session.pageUrl = sanitizePageForLog(tab.url);
   // Settings loading, the permissions check and content-script attach are
   // independent round trips — start them together and await only what the
   // next step needs. Restricted URLs never get a content-script injection.
@@ -1096,6 +1170,37 @@ async function advance(token: number): Promise<void> {
 
 async function finish(): Promise<void> {
   session.pendingConfirm = null;
+  // Live issue log: flag slow model responses / slow first action / slow runs.
+  const latencyMs = session.trace?.latencyMs ?? null;
+  const firstActionMs = session.trace?.firstActionMs ?? null;
+  const totalMs = session.runStartedAt !== null ? elapsedMs(session.runStartedAt) : null;
+  if (isSlowPlan(latencyMs)) {
+    logLiveIssue({
+      category: "long",
+      kind: "slow_plan",
+      code: "SLOW_PLAN",
+      message: `Plan response took ${latencyMs} ms (model ${session.trace?.model ?? "unknown"}).`,
+      detail: `latencyMs=${latencyMs} firstActionMs=${firstActionMs ?? "n/a"} totalMs=${totalMs ?? "n/a"}`,
+    });
+  }
+  if (isSlowFirstAction(firstActionMs)) {
+    logLiveIssue({
+      category: "long",
+      kind: "slow_first_action",
+      code: "SLOW_FIRST_ACTION",
+      message: `First action started after ${firstActionMs} ms.`,
+      detail: `firstActionMs=${firstActionMs} latencyMs=${latencyMs ?? "n/a"} totalMs=${totalMs ?? "n/a"}`,
+    });
+  }
+  if (isSlowRun(totalMs)) {
+    logLiveIssue({
+      category: "long",
+      kind: "slow_run",
+      code: "SLOW_RUN",
+      message: `Run took ${totalMs} ms in total.`,
+      detail: `totalMs=${totalMs} planMs=${latencyMs ?? "n/a"} firstActionMs=${firstActionMs ?? "n/a"} steps=${session.steps.length}`,
+    });
+  }
   await stopTracking(session.tabId);
   setState("DONE");
 }
@@ -1172,6 +1277,15 @@ async function processCurrentStep(token: number): Promise<void> {
   if (presence) {
     markStep(index, "blocked", presence.reasonCode);
     session.notice = noticeFor(presence);
+    logLiveIssue({
+      category: "wrong_act",
+      kind: presence.reasonCode.toLowerCase(),
+      code: presence.reasonCode,
+      message: presence.reasonEn,
+      stepIndex: index,
+      step,
+      targetLabel: null,
+    });
     broadcast();
     await advance(token);
     return;
@@ -1265,6 +1379,15 @@ async function executeCurrentStep(
         messageEn: "The page changed and the target disappeared — step skipped safely.",
         messageAr: "تغيّرت الصفحة واختفى العنصر الهدف — تم تخطي الخطوة بأمان.",
       };
+      logLiveIssue({
+        category: "wrong_act",
+        kind: "target_changed",
+        code: "TARGET_CHANGED",
+        message: "The page changed and the target disappeared — step skipped safely.",
+        stepIndex: index,
+        step,
+        targetLabel: null,
+      });
       await stopTracking(tabId);
       setState("IDLE");
       return;
@@ -1343,6 +1466,15 @@ async function executeCurrentStep(
   if (res === EXECUTE_TIMED_OUT) {
     addTraceMs("executeMs", executeStart);
     markStep(index, "error", "PAGE_DIALOG_BLOCKED");
+    logLiveIssue({
+      category: "error",
+      kind: "step_error",
+      code: "PAGE_DIALOG_BLOCKED",
+      message: "The page opened a blocking dialog (alert/confirm); the step could not complete.",
+      stepIndex: index,
+      step,
+      targetLabel: null,
+    });
     session.notice = {
       code: "PAGE_DIALOG_BLOCKED",
       messageEn:
@@ -1360,6 +1492,16 @@ async function executeCurrentStep(
     const code = result?.error ?? "EXECUTION_FAILED";
     addTraceMs("executeMs", executeStart);
     markStep(index, "error", code);
+    logLiveIssue({
+      category: "error",
+      kind: "step_error",
+      code,
+      message: `Step could not be executed (${code}).`,
+      detail: result?.error ?? null,
+      stepIndex: index,
+      step,
+      targetLabel: null,
+    });
     session.notice = {
       code,
       messageEn: `Step could not be executed (${code}).`,
@@ -1420,17 +1562,29 @@ async function executeCurrentStep(
       // an existing notice/error (e.g. injection suspicion or a step error).
       if (
         preActionHash !== null &&
-        hashSnapshotSignatures(verified.data.elements) === preActionHash &&
-        session.notice === null &&
-        session.injectionNotice === null &&
-        session.error === null
+        hashSnapshotSignatures(verified.data.elements) === preActionHash
       ) {
-        session.notice = {
+        logLiveIssue({
+          category: "wrong_act",
+          kind: "no_visible_change",
           code: "NO_VISIBLE_CHANGE",
-          messageEn:
-            "The last action did not visibly change the page — the step may not have worked.",
-          messageAr: "لم يُحدث الإجراء الأخير تغييراً مرئياً في الصفحة — قد لا تكون الخطوة قد نجحت.",
-        };
+          message: "The last action did not visibly change the page — the step may not have worked.",
+          stepIndex: index,
+          step,
+          targetLabel: null,
+        });
+        if (
+          session.notice === null &&
+          session.injectionNotice === null &&
+          session.error === null
+        ) {
+          session.notice = {
+            code: "NO_VISIBLE_CHANGE",
+            messageEn:
+              "The last action did not visibly change the page — the step may not have worked.",
+            messageAr: "لم يُحدث الإجراء الأخير تغييراً مرئياً في الصفحة — قد لا تكون الخطوة قد نجحت.",
+          };
+        }
       }
     }
     broadcast();

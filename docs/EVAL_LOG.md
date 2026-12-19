@@ -1302,3 +1302,32 @@ conflicts, and re-evaluated the merged tree.
 - Rejected/deferred: none of the kept lane commits were dropped; live-only
   verifications (prompt robustness rules, voice on real mic, live latency) remain
   open and need a valid key + real Chrome session.
+
+## Iteration 26 — live issue log (errors, slow responses, wrong actions)
+
+Added for live testing: `src/lib/liveLog.ts` (`LiveLogStore` over
+`chrome.storage.local`, key `chromedive_live_log_v1`, ring buffer of the last
+100 entries, bounded fields, serialized writes, never includes the API key and
+is never sent anywhere) + hooks in `entrypoints/background.ts`:
+
+- **error** — `fail()` run errors (planning, permission/URL, origin change,
+  etc.) and step errors (`PAGE_DIALOG_BLOCKED`, `EXECUTION_FAILED`, …).
+- **long** — plan latency ≥ 5000 ms (`slow_plan`), time-to-first-action
+  ≥ 4000 ms (`slow_first_action`), whole run ≥ 8000 ms (`slow_run`), recorded at
+  `finish()`.
+- **wrong_act** — executed click/type with no visible DOM change
+  (`NO_VISIBLE_CHANGE`), target missing/detached (`TARGET_MISSING` /
+  `TARGET_DETACHED`), target changed after approval (`TARGET_CHANGED`).
+
+Every entry carries context for diagnosis: prompt, mode, model, page
+(origin + pathname only), step description, target label, plan latency, first
+action time, total time, step-status summary and the raw plan JSON (truncated).
+Each entry is also mirrored to the console as `[ChromeDive live-log] …`.
+
+Surfaced in Settings → Diagnostics → **Live issue log**: count by category,
+the 5 most recent entries, Copy JSON, Download JSON, Clear. Diagnostics copy now
+includes `liveLogCount`.
+
+Verified: `pnpm typecheck` clean, `pnpm test` **823/823** (+14 live-log tests),
+both builds OK, mock-API sanity 6/6 both models, and the stored entry was
+confirmed in the eval profile's `chrome.storage.local` LevelDB.
