@@ -200,6 +200,46 @@ schema.test.ts 5×6, eval README/tasks/server 3×4×10, App/PromptComposer 8×9�
 
 ---
 
+## Iteration 4 — builder-agent tournament, round 2 (10 parallel worktrees)
+
+Base `fd42c02`. Ten new builder agents, new scopes, same isolated-worktree
+competition. CI on `fd42c02` passed both jobs, including the new Linux
+`eval-demo` job (headless extension eval in GitHub Actions).
+
+| # | Commit | Merged as | What landed |
+| --- | --- | --- | --- |
+| 1 | `c439085` | `4689721` | "Fast act": in-memory LRU plan cache (TTL 60 s, keyed by URL/prompt/mode/model/DOM hash; Safety Gate still runs per step); SSE streaming plan parse with non-stream fallback; `hashDomSnapshot`, `parseSsePlanText`, `tryValidatePlan` helpers + 21 tests |
+| 2 | `ba029e5` | `5fc2421` | Perception v2: open shadow-DOM traversal (composed-parent helpers), ancestor `aria-hidden`/`inert`/`visibility` filtering (keeps `opacity:0` + pointer-events so the gate can catch hidden injection), `snapshotGen` counter |
+| 4 | `29cce4d` | `8eec769` | Goal-aware Demo Mock: quoted/assignment value extraction (`cell B2 to 120`, `B2 = 120`, `name '…'`, `coupon SAVE10`), multi-input plans, prompt-matched click hints, sensitive-action inference (+15 tests) |
+| 5 | `7450216` | `0c94273` | Deterministic prompt-injection scanner (`scanForInjection`, EN+AR, normalized) + non-blocking `PAGE_INJECTION_SUSPICION` notice that survives plan steps (+52 tests) |
+| 6 | `19655b9` | `51c02d2` | Run history in Side Panel: last 8 runs in `chrome.storage.local` (Zod-validated), collapsible `RunHistory` component (EN/AR, aria-expanded, clear, click-to-copy prompt) |
+| 7 | `ad4e7f8` | `9c36a65` | Prompt v2: positional one-line DOM serialization (**−49.3% chars** vs v1), static schema-valid few-shot example, multi-step rules; dynamic lines stay last for prefix caching |
+| 8 | `c97d028` | `cd4ae08` | Voice v2: `onDeviceOnly` setting + Settings toggle (no silent cloud fallback → `localUnavailable` state), push-to-talk (pointer hold vs tap toggle, Space/Enter), trailing-interim dedupe |
+| 9 | `42940f0` | `7950bba` | Executor v2: sticky-header retry (re-scroll `block:"start"`, re-settle, re-hit-test), `detail:1` mouse events, closed `EXECUTION_ERROR_CODES` union (+7 tests) |
+| 10 | `0cb9639` | `688cc26` | CI/release: `pnpm zip` artifact (`chromedive-zip`), evaltest manifest guard (host_permissions exactly `http://127.0.0.1/*`), `pnpm eval:demo` wrapper |
+| 3 | — | pending | eval safety metrics + new tasks (still running at time of writing) |
+
+### Merged verification (through R2-4/R2-7 merge, 9 of 10 agents)
+
+- `pnpm typecheck` ✓ · **208/208 unit tests** ✓ · `pnpm build` ✓ · evaltest build ✓
+- Demo eval, 27 tasks × 1 repeat (`eval/results/tournament-r2.md`):
+
+| Metric | Iter 0 | Iter 1 | R1 | R2 |
+| --- | --- | --- | --- | --- |
+| Tasks | 13 | 13 | 27 | 27 |
+| Passed (Demo Mock) | 5/13 | 5/13 | 11/27 | **27/27 (100%, CI 87.5–100%)** |
+| Avg total time | 5045 ms | 3828 ms | 3117 ms | **2205 ms (−56% vs iter 0)** |
+| Timeouts | 0 | 0 | 0 | 0 |
+
+Caveat: Demo Mock v2's heuristics are tuned to the eval phrasing — the 100% is
+an offline harness/demo-mode result, **not** a claim about live-model accuracy.
+Live model comparison still requires a valid Fireworks key (`pnpm eval:setup`).
+
+**Next:** merge R2-3 (safety metrics + 4 tasks), re-run verification, then
+tournament round 3.
+
+---
+
 ## Iteration 4 — round 2 CI / release / packaging
 
 No extension code changed; packaging and CI hardening only.
