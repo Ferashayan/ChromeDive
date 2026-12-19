@@ -41,16 +41,26 @@ export const MAX_STEPS = MAX_PLAN_STEPS;
  */
 export const LOCAL_MOCK_API_KEY = "local-mock";
 
+/** Hosts allowed to use plain `http://` (local mock servers only). */
+const LOCAL_HTTP_HOSTS: ReadonlySet<string> = new Set([
+  "127.0.0.1",
+  "localhost",
+  "[::1]",
+]);
+
 /**
  * Parse and validate an optional user-supplied API base URL. Only:
- *  - `https://<host>…` (any host), or
- *  - `http://127.0.0.1…` / `http://localhost…` (local mock servers)
- * are accepted. Everything else (other schemes, remote plain-HTTP hosts,
- * embedded credentials, unparseable strings) is rejected (returns null).
+ *  - `https://<host>…` (any host, no embedded credentials), or
+ *  - `http://127.0.0.1…` / `http://localhost…` / `http://[::1]…` (local mock)
+ * are accepted, and only when the URL has no query string or hash fragment.
+ * Everything else (other schemes, remote plain-HTTP hosts, embedded
+ * credentials, query/hash, unparseable strings) is rejected (returns null).
  */
 function parseAllowedApiBaseUrl(apiBaseUrl: string): URL | null {
   const raw = apiBaseUrl.trim();
   if (raw.length === 0) return null;
+  // Reject query strings / fragments outright (including bare trailing "?" or "#").
+  if (raw.includes("?") || raw.includes("#")) return null;
   let url: URL;
   try {
     url = new URL(raw);
@@ -58,22 +68,30 @@ function parseAllowedApiBaseUrl(apiBaseUrl: string): URL | null {
     return null;
   }
   if (url.username.length > 0 || url.password.length > 0) return null;
+  if (url.search.length > 0 || url.hash.length > 0) return null;
   if (url.protocol === "https:") {
     return url.hostname.length > 0 ? url : null;
   }
-  if (
-    url.protocol === "http:" &&
-    (url.hostname === "127.0.0.1" || url.hostname === "localhost")
-  ) {
+  if (url.protocol === "http:" && LOCAL_HTTP_HOSTS.has(url.hostname)) {
     return url;
   }
   return null;
 }
 
 /**
- * True when `apiBaseUrl` is an accepted LOCAL mock/proxy URL (`http://127.0.0.1…`
- * or `http://localhost…`). Local mock runs may leave the API key empty; the
- * client then sends the dummy `Bearer local-mock` token.
+ * True when `apiBaseUrl` is an accepted override (`https://…` for any host, or
+ * plain `http://` for localhost / 127.0.0.1 / [::1], without query/hash or
+ * embedded credentials). Used by the UI to warn when a non-empty value would
+ * be ignored and fall back to the default Fireworks endpoint.
+ */
+export function isAcceptedApiBaseUrl(apiBaseUrl: string): boolean {
+  return parseAllowedApiBaseUrl(apiBaseUrl) !== null;
+}
+
+/**
+ * True when `apiBaseUrl` is an accepted LOCAL mock/proxy URL (`http://127.0.0.1…`,
+ * `http://localhost…` or `http://[::1]…`). Local mock runs may leave the API key
+ * empty; the client then sends the dummy `Bearer local-mock` token.
  */
 export function isLocalMockBaseUrl(apiBaseUrl: string): boolean {
   const url = parseAllowedApiBaseUrl(apiBaseUrl);
@@ -82,15 +100,16 @@ export function isLocalMockBaseUrl(apiBaseUrl: string): boolean {
 
 /**
  * Pure endpoint resolver. Empty or invalid `apiBaseUrl` → the real Fireworks
- * endpoint. A valid override is used INSTEAD of Fireworks; if it is a base URL
- * (e.g. `http://127.0.0.1:8787/v1` or `https://proxy.example.com/v1`) the
- * `/chat/completions` suffix is appended; a URL already ending in
- * `/chat/completions` is used as-is. Hash fragments are dropped.
+ * endpoint. A valid override is used INSTEAD of Fireworks; trailing slashes
+ * are stripped from the path and, if it does not already end with
+ * `/chat/completions`, that suffix is appended (e.g.
+ * `http://127.0.0.1:9999/v1` → `http://127.0.0.1:9999/v1/chat/completions`;
+ * `https://proxy.example.com/v1/chat/completions` is unchanged). URLs with a
+ * query string or hash fragment are rejected (fall back to Fireworks).
  */
 export function resolveFireworksEndpoint(apiBaseUrl: string): string {
   const url = parseAllowedApiBaseUrl(apiBaseUrl);
   if (!url) return FIREWORKS_ENDPOINT;
-  url.hash = "";
   const trimmedPath = url.pathname.replace(/\/+$/, "");
   url.pathname = trimmedPath.endsWith("/chat/completions")
     ? trimmedPath

@@ -2,6 +2,7 @@ import { Check, ChevronDown, Copy, Eye, EyeOff, Globe, KeyRound, Lock, Trash2, X
 import { useEffect, useRef, useState } from "react";
 import { browser } from "wxt/browser";
 import type { Strings } from "@lib/i18n";
+import { isAcceptedApiBaseUrl } from "@lib/llm";
 import {
   DEFAULT_MODEL,
   MODEL_OPTIONS,
@@ -258,6 +259,10 @@ export function SettingsDrawer({
   };
 
   const cacheLabel = cacheEntries === null ? t.diagUnavailable : String(cacheEntries);
+  // Non-empty override that `resolveFireworksEndpoint` would ignore (falls back
+  // to the real Fireworks endpoint): surface a small inline hint.
+  const apiBaseUrlInvalid =
+    settings.apiBaseUrl.trim().length > 0 && !isAcceptedApiBaseUrl(settings.apiBaseUrl);
 
   const languageButton = (lang: Language, label: string) => (
     <button
@@ -357,6 +362,11 @@ export function SettingsDrawer({
               <Globe size={11} className="mt-0.5 shrink-0" />
               {t.apiBaseUrlNote}
             </p>
+            {apiBaseUrlInvalid ? (
+              <p role="status" className="text-[10px] leading-snug text-amber-300/90">
+                {t.apiBaseUrlInvalid}
+              </p>
+            ) : null}
           </div>
 
           {/* Model */}

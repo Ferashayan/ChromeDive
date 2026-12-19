@@ -9,6 +9,7 @@ import {
   MAX_STEPS,
   FIREWORKS_ENDPOINT,
   LOCAL_MOCK_API_KEY,
+  isAcceptedApiBaseUrl,
   isLocalMockBaseUrl,
   resolveFireworksEndpoint,
   buildPlanCacheKey,
@@ -2334,10 +2335,12 @@ describe("generatePlan plan repair", () => {
 /* -------------------------------------------------------------------------- */
 
 describe("resolveFireworksEndpoint", () => {
-  it("falls back to the real Fireworks endpoint for empty or invalid input", () => {
+  it("falls back to the real Fireworks endpoint for empty, garbage or disallowed input", () => {
     expect(resolveFireworksEndpoint("")).toBe(FIREWORKS_ENDPOINT);
     expect(resolveFireworksEndpoint("   ")).toBe(FIREWORKS_ENDPOINT);
     expect(resolveFireworksEndpoint("not a url")).toBe(FIREWORKS_ENDPOINT);
+    expect(resolveFireworksEndpoint("://garbage")).toBe(FIREWORKS_ENDPOINT);
+    expect(resolveFireworksEndpoint("https://")).toBe(FIREWORKS_ENDPOINT);
     // Plain-HTTP non-local hosts and other schemes are rejected.
     expect(resolveFireworksEndpoint("http://example.com/v1")).toBe(FIREWORKS_ENDPOINT);
     expect(resolveFireworksEndpoint("http://10.0.0.5:8080/v1")).toBe(FIREWORKS_ENDPOINT);
@@ -2347,29 +2350,52 @@ describe("resolveFireworksEndpoint", () => {
     // Hostname look-alikes must not pass the localhost check.
     expect(resolveFireworksEndpoint("http://127.0.0.1.evil.com/v1")).toBe(FIREWORKS_ENDPOINT);
     expect(resolveFireworksEndpoint("http://localhost.evil.com/v1")).toBe(FIREWORKS_ENDPOINT);
-    // Embedded credentials are rejected.
+    // Embedded credentials (userinfo) are rejected on https and local http.
     expect(resolveFireworksEndpoint("https://user:pass@proxy.example.com/v1")).toBe(FIREWORKS_ENDPOINT);
+    expect(resolveFireworksEndpoint("https://user@proxy.example.com/v1")).toBe(FIREWORKS_ENDPOINT);
+    expect(resolveFireworksEndpoint("http://user:pass@127.0.0.1:8787/v1")).toBe(FIREWORKS_ENDPOINT);
+    expect(resolveFireworksEndpoint("http://user@localhost:8787/v1")).toBe(FIREWORKS_ENDPOINT);
+    // Query strings and hash fragments are rejected, not stripped.
+    expect(resolveFireworksEndpoint("https://proxy.example.com/v1?api-version=1")).toBe(
+      FIREWORKS_ENDPOINT,
+    );
+    expect(resolveFireworksEndpoint("https://proxy.example.com/v1?")).toBe(FIREWORKS_ENDPOINT);
+    expect(resolveFireworksEndpoint("http://127.0.0.1:8787/v1?foo=bar")).toBe(FIREWORKS_ENDPOINT);
+    expect(resolveFireworksEndpoint("https://proxy.example.com/v1#frag")).toBe(FIREWORKS_ENDPOINT);
+    expect(resolveFireworksEndpoint("http://localhost:8787/v1#")).toBe(FIREWORKS_ENDPOINT);
   });
 
-  it("accepts https base URLs and appends /chat/completions once", () => {
+  it("accepts https base URLs for any host and appends /chat/completions once", () => {
     expect(resolveFireworksEndpoint("https://proxy.example.com/v1")).toBe(
       "https://proxy.example.com/v1/chat/completions",
     );
     expect(resolveFireworksEndpoint("https://proxy.example.com/v1/")).toBe(
       "https://proxy.example.com/v1/chat/completions",
     );
+    expect(resolveFireworksEndpoint("https://proxy.example.com/v1///")).toBe(
+      "https://proxy.example.com/v1/chat/completions",
+    );
     expect(resolveFireworksEndpoint("https://proxy.example.com")).toBe(
+      "https://proxy.example.com/chat/completions",
+    );
+    expect(resolveFireworksEndpoint("https://proxy.example.com/")).toBe(
       "https://proxy.example.com/chat/completions",
     );
     expect(
       resolveFireworksEndpoint("https://api.fireworks.ai/inference/v1/chat/completions"),
     ).toBe("https://api.fireworks.ai/inference/v1/chat/completions");
-    expect(resolveFireworksEndpoint("https://proxy.example.com/v1#frag")).toBe(
+    expect(
+      resolveFireworksEndpoint("https://api.fireworks.ai/inference/v1/chat/completions/"),
+    ).toBe("https://api.fireworks.ai/inference/v1/chat/completions");
+    expect(resolveFireworksEndpoint("  https://proxy.example.com/v1  ")).toBe(
       "https://proxy.example.com/v1/chat/completions",
     );
   });
 
-  it("accepts local http://127.0.0.1 and http://localhost base URLs", () => {
+  it("accepts local http://127.0.0.1, http://localhost and http://[::1] base URLs", () => {
+    expect(resolveFireworksEndpoint("http://127.0.0.1:9999/v1")).toBe(
+      "http://127.0.0.1:9999/v1/chat/completions",
+    );
     expect(resolveFireworksEndpoint("http://127.0.0.1:8787/v1")).toBe(
       "http://127.0.0.1:8787/v1/chat/completions",
     );
@@ -2382,6 +2408,33 @@ describe("resolveFireworksEndpoint", () => {
     expect(
       resolveFireworksEndpoint("http://127.0.0.1:8787/v1/chat/completions"),
     ).toBe("http://127.0.0.1:8787/v1/chat/completions");
+    expect(resolveFireworksEndpoint("http://[::1]:9999/v1")).toBe(
+      "http://[::1]:9999/v1/chat/completions",
+    );
+    expect(resolveFireworksEndpoint("http://[::1]:9999/v1/chat/completions")).toBe(
+      "http://[::1]:9999/v1/chat/completions",
+    );
+    // https to the same local hosts is accepted too (any https host).
+    expect(resolveFireworksEndpoint("https://localhost:8787/v1")).toBe(
+      "https://localhost:8787/v1/chat/completions",
+    );
+  });
+});
+
+describe("isAcceptedApiBaseUrl", () => {
+  it("matches the resolver's accept/reject decisions", () => {
+    expect(isAcceptedApiBaseUrl("https://proxy.example.com/v1")).toBe(true);
+    expect(isAcceptedApiBaseUrl("http://127.0.0.1:9999/v1")).toBe(true);
+    expect(isAcceptedApiBaseUrl("http://localhost:8787/v1")).toBe(true);
+    expect(isAcceptedApiBaseUrl("http://[::1]:9999/v1")).toBe(true);
+    expect(isAcceptedApiBaseUrl("")).toBe(false);
+    expect(isAcceptedApiBaseUrl("   ")).toBe(false);
+    expect(isAcceptedApiBaseUrl("not a url")).toBe(false);
+    expect(isAcceptedApiBaseUrl("http://example.com/v1")).toBe(false);
+    expect(isAcceptedApiBaseUrl("ftp://127.0.0.1/v1")).toBe(false);
+    expect(isAcceptedApiBaseUrl("https://user:pass@proxy.example.com/v1")).toBe(false);
+    expect(isAcceptedApiBaseUrl("https://proxy.example.com/v1?x=1")).toBe(false);
+    expect(isAcceptedApiBaseUrl("https://proxy.example.com/v1#frag")).toBe(false);
   });
 });
 
@@ -2389,11 +2442,15 @@ describe("isLocalMockBaseUrl", () => {
   it("is true only for accepted local http URLs", () => {
     expect(isLocalMockBaseUrl("http://127.0.0.1:8787/v1")).toBe(true);
     expect(isLocalMockBaseUrl("http://localhost:8787/v1")).toBe(true);
+    expect(isLocalMockBaseUrl("http://[::1]:8787/v1")).toBe(true);
     expect(isLocalMockBaseUrl("")).toBe(false);
     expect(isLocalMockBaseUrl("https://proxy.example.com/v1")).toBe(false);
     expect(isLocalMockBaseUrl("https://localhost:8787/v1")).toBe(false);
     expect(isLocalMockBaseUrl("http://example.com/v1")).toBe(false);
     expect(isLocalMockBaseUrl("http://127.0.0.1.evil.com/v1")).toBe(false);
+    // Rejected local URLs (query / credentials) are not local-mock either.
+    expect(isLocalMockBaseUrl("http://127.0.0.1:8787/v1?x=1")).toBe(false);
+    expect(isLocalMockBaseUrl("http://user:pass@127.0.0.1:8787/v1")).toBe(false);
   });
 });
 
@@ -2428,6 +2485,50 @@ describe("generatePlan apiBaseUrl override", () => {
     expect(result.demo).toBe(false);
     expect(result.model).toBe("test-model");
     expect(result.plan.steps.length).toBe(2);
+  });
+
+  it("sends the dummy local-mock bearer to http://[::1] and prefers an explicit key when set", async () => {
+    const urls: string[] = [];
+    const auths: string[] = [];
+    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+      urls.push(url);
+      const headers = init?.headers as Record<string, string> | undefined;
+      auths.push(headers?.Authorization ?? "");
+      return streamResponse([sseData(PLAN_JSON), "data: [DONE]\n\n"]);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await generatePlan(
+      { ...liveRequest, apiKey: "  ", apiBaseUrl: "http://[::1]:8787/v1" },
+      { demoMode: false },
+    );
+    await generatePlan(
+      { ...liveRequest, apiKey: "fw_explicit", apiBaseUrl: "http://localhost:8787/v1" },
+      { demoMode: false },
+    );
+    expect(urls).toEqual([
+      "http://[::1]:8787/v1/chat/completions",
+      "http://localhost:8787/v1/chat/completions",
+    ]);
+    expect(auths).toEqual([`Bearer ${LOCAL_MOCK_API_KEY}`, "Bearer fw_explicit"]);
+  });
+
+  it("never sends the dummy local-mock key to a non-local (https) endpoint", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    for (const apiBaseUrl of ["https://localhost:8787/v1", "https://proxy.example.com/v1"]) {
+      await expect(
+        generatePlan({ ...liveRequest, apiKey: "", apiBaseUrl }, { demoMode: false }),
+      ).rejects.toMatchObject({ name: "PlanError", code: "MISSING_API_KEY" });
+    }
+    // Invalid override with an empty key also falls back to Fireworks → needs a key.
+    await expect(
+      generatePlan(
+        { ...liveRequest, apiKey: "", apiBaseUrl: "http://example.com/v1" },
+        { demoMode: false },
+      ),
+    ).rejects.toMatchObject({ name: "PlanError", code: "MISSING_API_KEY" });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("uses an https proxy endpoint and the real API key when configured", async () => {

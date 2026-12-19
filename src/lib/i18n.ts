@@ -51,6 +51,7 @@ export const EN = {
   apiBaseUrlPlaceholder: "http://127.0.0.1:8787/v1",
   apiBaseUrlNote:
     "Only https:// or local http://127.0.0.1 / http://localhost URLs are accepted — anything else falls back to Fireworks. A local mock server may leave the API key empty (a dummy local-mock bearer is sent).",
+  apiBaseUrlInvalid: "Invalid URL — using the default Fireworks endpoint.",
   showKey: "Show",
   hideKey: "Hide",
   model: "Model",
@@ -228,6 +229,7 @@ export const AR: Record<UiKey, string> = {
   apiBaseUrlPlaceholder: "http://127.0.0.1:8787/v1",
   apiBaseUrlNote:
     "تُقبل فقط عناوين https:// أو http://127.0.0.1 / http://localhost — أي عنوان آخر يعود إلى Fireworks. يمكن ترك مفتاح API فارغاً مع الخادم المحلي (يُرسل رمز local-mock وهمي).",
+  apiBaseUrlInvalid: "عنوان غير صالح — سيتم استخدام نقطة نهاية Fireworks الافتراضية.",
   showKey: "إظهار",
   hideKey: "إخفاء",
   model: "النموذج",
