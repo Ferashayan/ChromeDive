@@ -153,6 +153,20 @@ describe("request-body prompt invariants", () => {
     expect(system).not.toContain('"additionalProperties":false');
   });
 
+  it("reuses one identical strict response_format schema across requests", async () => {
+    const raws = await captureRequestBodies([
+      { mode: "act", language: "en" },
+      { mode: "guide", language: "ar" },
+    ]);
+    const first = JSON.parse(raws[0]!) as CapturedBody;
+    const second = JSON.parse(raws[1]!) as CapturedBody;
+    const schemaJson = JSON.stringify(getAgentPlanJsonSchema());
+    // The memoized response_format block is byte-identical across requests and
+    // still equals a freshly generated schema (nothing was mutated).
+    expect(JSON.stringify(first.response_format)).toBe(JSON.stringify(second.response_format));
+    expect(JSON.stringify(first.response_format?.json_schema?.schema)).toBe(schemaJson);
+  });
+
   it("keeps the AgentPlan property order steps-first (early streaming act)", async () => {
     const raw = (await captureRequestBodies([{ mode: "act", language: "en" }]))[0]!;
     const body = JSON.parse(raw) as CapturedBody;

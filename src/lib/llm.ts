@@ -2374,15 +2374,33 @@ const TRUNCATED_MESSAGE =
  */
 export const REPAIR_RAW_MAX_CHARS = 1500;
 
+let cachedStrictResponseFormat: Record<string, unknown> | null = null;
+
+/**
+ * The `response_format` block is identical for every request, and building it
+ * (`z.toJSONSchema` + `structuredClone` inside `getAgentPlanJsonSchema`) costs
+ * ~0.75 ms per call on the request path. Build it once and reuse it; the
+ * nested objects are frozen so no caller can mutate the shared cache.
+ */
 function strictResponseFormat(): Record<string, unknown> {
-  return {
-    type: "json_schema",
-    json_schema: {
-      name: "agent_plan",
-      strict: true,
-      schema: getAgentPlanJsonSchema(),
-    },
-  };
+  if (!cachedStrictResponseFormat) {
+    const schema = getAgentPlanJsonSchema();
+    const deepFreeze = (value: unknown): void => {
+      if (typeof value !== "object" || value === null) return;
+      for (const child of Object.values(value)) deepFreeze(child);
+      Object.freeze(value);
+    };
+    deepFreeze(schema);
+    cachedStrictResponseFormat = Object.freeze({
+      type: "json_schema",
+      json_schema: Object.freeze({
+        name: "agent_plan",
+        strict: true,
+        schema,
+      }),
+    });
+  }
+  return cachedStrictResponseFormat;
 }
 
 function buildUserMessage(req: PlanRequest, useVision: boolean): FireworksMessage {
