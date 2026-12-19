@@ -17,6 +17,7 @@ interface SettingsDrawerProps {
   t: Strings;
   onClose: () => void;
   onChange: (patch: Partial<Settings>) => void;
+  canGrant: boolean;
   onGrant: () => void;
 }
 
@@ -29,6 +30,7 @@ export function SettingsDrawer({
   t,
   onClose,
   onChange,
+  canGrant,
   onGrant,
 }: SettingsDrawerProps) {
   const [showKey, setShowKey] = useState(false);
@@ -187,14 +189,20 @@ export function SettingsDrawer({
               <SiteAccessPill siteAccess={siteAccess} t={t} />
             </div>
             {siteAccess === "needs_permission" ? (
-              <button
-                type="button"
-                onClick={onGrant}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-300/50 bg-cyan-400/15 px-3 py-2 text-[12px] font-bold text-cyan-100 transition hover:bg-cyan-400/25"
-              >
-                <Globe size={14} />
-                {t.grantAccess}
-              </button>
+              canGrant ? (
+                <button
+                  type="button"
+                  onClick={onGrant}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-300/50 bg-cyan-400/15 px-3 py-2 text-[12px] font-bold text-cyan-100 transition hover:bg-cyan-400/25"
+                >
+                  <Globe size={14} />
+                  {t.grantAccess}
+                </button>
+              ) : (
+                <p className="text-[11px] leading-snug text-amber-200/90" dir={settings.language === "ar" ? "rtl" : "ltr"}>
+                  {t.grantHint}
+                </p>
+              )
             ) : null}
           </div>
 

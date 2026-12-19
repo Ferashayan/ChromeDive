@@ -7,11 +7,13 @@ interface ErrorBannerProps {
   siteAccess: SiteAccess;
   language: Language;
   t: Strings;
+  /** True when the background knows which http(s) origin to request (URL visible via activeTab/host access). */
+  canGrant: boolean;
   onGrant: () => void;
   onDismiss: () => void;
 }
 
-export function ErrorBanner({ error, siteAccess, language, t, onGrant, onDismiss }: ErrorBannerProps) {
+export function ErrorBanner({ error, siteAccess, language, t, canGrant, onGrant, onDismiss }: ErrorBannerProps) {
   if (!error) return null;
   const primary = language === "ar" ? error.messageAr : error.messageEn;
   const secondary = language === "ar" ? error.messageEn : error.messageAr;
@@ -54,14 +56,23 @@ export function ErrorBanner({ error, siteAccess, language, t, onGrant, onDismiss
         </button>
       </div>
       {needsGrant && siteAccess !== "restricted" ? (
-        <button
-          type="button"
-          onClick={onGrant}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-300/50 bg-cyan-400/15 px-3 py-2 text-[12px] font-bold text-cyan-100 transition hover:bg-cyan-400/25"
-        >
-          <Globe size={14} />
-          {t.grantAccess}
-        </button>
+        canGrant ? (
+          <button
+            type="button"
+            onClick={onGrant}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-300/50 bg-cyan-400/15 px-3 py-2 text-[12px] font-bold text-cyan-100 transition hover:bg-cyan-400/25"
+          >
+            <Globe size={14} />
+            {t.grantAccess}
+          </button>
+        ) : (
+          <p
+            className="rounded-lg border border-amber-300/40 bg-amber-400/10 px-3 py-2 text-[11px] leading-snug text-amber-100"
+            dir={language === "ar" ? "rtl" : "ltr"}
+          >
+            {t.grantHint}
+          </p>
+        )
       ) : null}
     </section>
   );

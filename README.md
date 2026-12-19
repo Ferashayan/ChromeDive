@@ -25,7 +25,9 @@ pnpm build            # outputs .output/chrome-mv3
 5. **Demo Mock Mode is ON by default** — type a goal (e.g. *"Find the search box and type running shoes"*) and press **Plan it** to preview the full `Guide Me → Act for Me → Safety Gate` flow with **no API key**.
 6. For live plans: open the ⚙️ Settings drawer, paste your **Fireworks API key** (stored only in `chrome.storage.local`), and turn **Demo Mock Mode** OFF.
 
-> Tip: On some sites the Side Panel will offer **Grant access to this site** (`chrome.permissions.request`). Granting it adds a persistent optional host permission for that origin so ChromeDive can inject on subsequent navigations without needing a fresh user gesture. Without it, `activeTab` still covers the action that opened the panel.
+> Tip: Clicking the toolbar icon opens the Side Panel (`sidePanel.open`) and grants `activeTab` for that tab. While `activeTab` is live the Side Panel shows **Grant access to this site** (`chrome.permissions.request`). Granting it adds a persistent optional host permission for that origin so ChromeDive can inject on subsequent navigations and other tabs of that site without needing a fresh user gesture. Without it, `activeTab` still covers the action that opened the panel.
+>
+> Because the manifest intentionally has no `tabs` permission, Chrome only reveals the active tab's URL while `activeTab` or a host permission is live. If ChromeDive cannot see the URL, it shows a hint to click the toolbar icon first instead of a non-working Grant button. Host patterns are built from protocol + hostname only (Chrome match patterns do not accept ports), so `http://127.0.0.1/*` covers every port on that host.
 
 ---
 

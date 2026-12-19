@@ -261,6 +261,8 @@ export const BgStateSnapshotSchema = z.strictObject({
   notice: NoticeSchema.nullable(),
   trace: TraceSchema.nullable(),
   siteAccess: SiteAccessSchema,
+  /** Origin (e.g. "https://example.com") of the tab the current/last run targeted, if http(s). */
+  targetOrigin: z.string().max(300).nullable(),
 });
 export type BgStateSnapshot = z.infer<typeof BgStateSnapshotSchema>;
 

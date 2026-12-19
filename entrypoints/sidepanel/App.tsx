@@ -189,17 +189,24 @@ export default function App() {
 
   const grantAccess = useCallback(async () => {
     try {
-      const tabs = await browser.tabs.query({ active: true, currentWindow: true });
-      const url = tabs[0]?.url;
-      if (!url) return;
-      const origin = new URL(url).origin;
-      if (!origin.startsWith("http://") && !origin.startsWith("https://")) return;
+      // Prefer the origin the background recorded for the failed run; only fall
+      // back to the active tab when no run has targeted an http(s) origin yet.
+      let origin: string | null = snapshot?.targetOrigin ?? null;
+      if (!origin) {
+        const tabs = await browser.tabs.query({ active: true, currentWindow: true });
+        const url = tabs[0]?.url;
+        if (!url) return;
+        const parsed = new URL(url);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+        // No port: Chrome match patterns reject ports and match all ports anyway.
+        origin = `${parsed.protocol}//${parsed.hostname}`;
+      }
       const granted = await browser.permissions.request({ origins: [`${origin}/*`] });
       if (granted) await sendToBg({ type: "CHECK_SITE_ACCESS" });
     } catch {
       /* user dismissed the permission prompt or URL unavailable */
     }
-  }, []);
+  }, [snapshot?.targetOrigin]);
 
   /* ------------------------------- derived ------------------------------- */
   const error = snapshot?.error ?? null;
@@ -213,6 +220,8 @@ export default function App() {
   const pendingConfirm = snapshot?.pendingConfirm ?? null;
   const plan = snapshot?.plan ?? null;
   const steps = snapshot?.steps ?? [];
+  /** Chrome only exposes the active tab's URL while activeTab / host access is live. */
+  const canGrant = Boolean(snapshot?.targetOrigin);
 
   return (
     <div dir={dir} className="min-h-screen bg-[#070b14] text-slate-100 selection:bg-cyan-400/30">
@@ -250,15 +259,19 @@ export default function App() {
         {siteAccess === "needs_permission" && !visibleError && agentState !== "AWAITING_CONFIRM" ? (
           <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-500/[0.06] px-3 py-2">
             <Globe size={13} className="shrink-0 text-amber-300" />
-            <p className="min-w-0 flex-1 text-[11px] leading-snug text-amber-100/85">{t.accessNeeds}</p>
-            <button
-              type="button"
-              onClick={() => void grantAccess()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/50 bg-amber-400/15 px-2.5 py-1.5 text-[11px] font-bold text-amber-50 transition hover:bg-amber-400/25"
-            >
-              <Globe size={12} />
-              {t.grantAccess}
-            </button>
+            <p className="min-w-0 flex-1 text-[11px] leading-snug text-amber-100/85">
+              {canGrant ? t.accessNeeds : t.grantHint}
+            </p>
+            {canGrant ? (
+              <button
+                type="button"
+                onClick={() => void grantAccess()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/50 bg-amber-400/15 px-2.5 py-1.5 text-[11px] font-bold text-amber-50 transition hover:bg-amber-400/25"
+              >
+                <Globe size={12} />
+                {t.grantAccess}
+              </button>
+            ) : null}
           </div>
         ) : null}
 
@@ -268,6 +281,7 @@ export default function App() {
             siteAccess={siteAccess}
             language={language}
             t={t}
+            canGrant={canGrant}
             onGrant={() => void grantAccess()}
             onDismiss={() => setDismissedError(errorKey)}
           />
@@ -318,6 +332,7 @@ export default function App() {
         t={t}
         onClose={() => setSettingsOpen(false)}
         onChange={updateSettings}
+        canGrant={canGrant}
         onGrant={() => void grantAccess()}
       />
     </div>

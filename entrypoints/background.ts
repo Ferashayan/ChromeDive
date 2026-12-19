@@ -65,6 +65,7 @@ interface Session {
   notice: Notice | null;
   trace: Trace | null;
   siteAccess: SiteAccess;
+  targetOrigin: string | null;
 }
 
 function createEmptySession(): Session {
@@ -80,6 +81,7 @@ function createEmptySession(): Session {
     notice: null,
     trace: null,
     siteAccess: "granted",
+    targetOrigin: null,
   };
 }
 
@@ -104,6 +106,7 @@ function snapshot(): BgStateSnapshot {
     notice: session.notice,
     trace: session.trace,
     siteAccess: session.siteAccess,
+    targetOrigin: session.targetOrigin,
   });
 }
 
@@ -244,14 +247,25 @@ function isRestrictedUrl(url: string): boolean {
   return false;
 }
 
+/**
+ * Chrome match patterns do NOT allow port numbers ("http://127.0.0.1:8080/*" is
+ * rejected by chrome.permissions), and a host pattern without a port matches
+ * every port on that host. So always build patterns from protocol + hostname.
+ */
 function originPatternFor(url: string): string | null {
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return `${parsed.origin}/*`;
+    return `${parsed.protocol}//${parsed.hostname}/*`;
   } catch {
     return null;
   }
+}
+
+function originForUrl(url: string | undefined): string | null {
+  if (!url) return null;
+  const pattern = originPatternFor(url);
+  return pattern ? pattern.slice(0, -2) : null;
 }
 
 async function computeSiteAccess(url: string | undefined): Promise<SiteAccess> {
@@ -407,6 +421,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   }
 
   session = { ...createEmptySession(), tabId: tab.id, mode, state: "PERCEIVING" };
+  session.targetOrigin = originForUrl(tab.url);
   session.siteAccess = await computeSiteAccess(tab.url);
   broadcast();
 
@@ -760,6 +775,8 @@ async function handleSidepanelMessage(
     case "GET_STATE": {
       const tab = await getActiveTab();
       if (tab) {
+        // URL is visible only while activeTab / host access is live; clear it otherwise.
+        session.targetOrigin = originForUrl(tab.url);
         session.siteAccess = await computeSiteAccess(tab.url);
       }
       broadcast();
@@ -785,8 +802,23 @@ async function handleSidepanelMessage(
       });
       return { ok: true };
     case "CHECK_SITE_ACCESS": {
+      if (session.targetOrigin) {
+        // Re-check the origin the last run actually targeted (not whatever tab is active now).
+        try {
+          const granted = await browser.permissions.contains({
+            origins: [`${session.targetOrigin}/*`],
+          });
+          session.siteAccess = granted ? "granted" : "needs_permission";
+        } catch {
+          session.siteAccess = "needs_permission";
+        }
+        broadcast();
+        return { ok: true, siteAccess: session.siteAccess };
+      }
       const tab = await getActiveTab();
       if (tab) {
+        const origin = originForUrl(tab.url);
+        if (origin) session.targetOrigin = origin;
         session.siteAccess = await computeSiteAccess(tab.url);
         if (session.tabId === null) session.tabId = tab.id;
         broadcast();
@@ -800,16 +832,59 @@ async function handleSidepanelMessage(
 /*  Background entry                                                          */
 /* -------------------------------------------------------------------------- */
 
+const BUSY_STATES: ReadonlySet<AgentState> = new Set([
+  "PERCEIVING",
+  "PLANNING",
+  "AWAITING_CONFIRM",
+  "EXECUTING",
+  "VERIFYING",
+]);
+
+/**
+ * Refresh site-access info for the active tab (on tab switch, navigation, or
+ * toolbar-icon click). The tab URL is only visible while activeTab or a host
+ * permission is live, so targetOrigin is cleared when it is not.
+ */
+async function refreshActiveTabState(): Promise<void> {
+  if (BUSY_STATES.has(session.state)) return;
+  const tab = await getActiveTab();
+  if (!tab) return;
+  session.targetOrigin = originForUrl(tab.url);
+  session.siteAccess = await computeSiteAccess(tab.url);
+  broadcast();
+}
+
 export default defineBackground(() => {
-  const openPanelOnAction = (): void => {
+  // Open the Side Panel ourselves on icon click (instead of setPanelBehavior)
+  // so we also learn the clicked tab and refresh its access state immediately.
+  const configurePanelBehavior = (): void => {
     void browser.sidePanel
-      .setPanelBehavior({ openPanelOnActionClick: true })
+      .setPanelBehavior({ openPanelOnActionClick: false })
       .catch(() => {
         /* older Chromium without sidePanel.setPanelBehavior */
       });
   };
-  openPanelOnAction();
-  browser.runtime.onInstalled.addListener(openPanelOnAction);
+  configurePanelBehavior();
+  browser.runtime.onInstalled.addListener(configurePanelBehavior);
+
+  browser.action.onClicked.addListener((tab) => {
+    if (tab.id !== undefined) {
+      void browser.sidePanel.open({ tabId: tab.id }).catch(() => {
+        /* older Chromium without sidePanel.open */
+      });
+    }
+    void refreshActiveTabState();
+  });
+
+  browser.tabs.onActivated.addListener(() => {
+    void refreshActiveTabState();
+  });
+
+  browser.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+    if (changeInfo.status === "complete" || typeof changeInfo.url === "string") {
+      void refreshActiveTabState();
+    }
+  });
 
   browser.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
     const sideMsg = parseSidepanelToBg(rawMessage);

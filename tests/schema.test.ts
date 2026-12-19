@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AgentPlanSchema,
+  BgStateSnapshotSchema,
   BgToContentMessageSchema,
   ContentToBgMessageSchema,
   DEFAULT_SETTINGS,
@@ -151,6 +152,28 @@ describe("message contracts", () => {
       demoMode: false,
     });
     expect(parseSettings("not-an-object")).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it("state snapshot carries the recorded targetOrigin (nullable, bounded)", () => {
+    const base = {
+      tabId: 7,
+      state: "ERROR",
+      mode: "act",
+      plan: null,
+      steps: [],
+      currentStepIndex: null,
+      pendingConfirm: null,
+      error: null,
+      notice: null,
+      trace: null,
+      siteAccess: "needs_permission",
+      targetOrigin: "https://example.com",
+    };
+    expect(BgStateSnapshotSchema.safeParse(base).success).toBe(true);
+    expect(BgStateSnapshotSchema.safeParse({ ...base, targetOrigin: null }).success).toBe(true);
+    expect(BgStateSnapshotSchema.safeParse({ ...base, targetOrigin: "https://x.test/" + "a".repeat(300) }).success).toBe(false);
+    const { targetOrigin: _omit, ...withoutOrigin } = base;
+    expect(BgStateSnapshotSchema.safeParse(withoutOrigin).success).toBe(false);
   });
 
   it("validates DOM snapshot payloads", () => {
