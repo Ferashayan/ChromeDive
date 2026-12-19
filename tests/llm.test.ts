@@ -1840,9 +1840,9 @@ describe("buildPlanCacheKey", () => {
     const v4 = buildPlanCacheKey({ ...base, promptVersion: "p4" });
     expect(v3).not.toBe(v4);
     // Omitting promptVersion uses the current PROMPT_VERSION constant.
-    expect(PROMPT_VERSION).toBe("p3");
-    expect(buildPlanCacheKey({ ...base })).toBe(v3);
-    expect(buildPlanCacheKey({ ...base, promptVersion: PROMPT_VERSION })).toBe(v3);
+    expect(PROMPT_VERSION).toBe("p4");
+    expect(buildPlanCacheKey({ ...base })).toBe(v4);
+    expect(buildPlanCacheKey({ ...base, promptVersion: PROMPT_VERSION })).toBe(v4);
     // Different language + different version both change the key.
     expect(buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p4" })).not.toBe(
       buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p3" }),
@@ -1869,7 +1869,7 @@ describe("buildPlanCacheKey", () => {
     const cache = new PlanCache({ now: () => 1_000 });
     const enKey = buildPlanCacheKey({ ...base, language: "en" });
     const arKey = buildPlanCacheKey({ ...base, language: "ar" });
-    const nextVersionKey = buildPlanCacheKey({ ...base, promptVersion: "p4" });
+    const nextVersionKey = buildPlanCacheKey({ ...base, promptVersion: "p5" });
     cache.set(enKey, value);
     expect(cache.get(enKey)).not.toBeNull();
     expect(cache.get(arKey)).toBeNull();

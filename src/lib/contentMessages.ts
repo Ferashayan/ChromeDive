@@ -40,12 +40,17 @@ export type OverlayTone = z.infer<typeof OverlayToneSchema>;
 /* -------------------------------------------------------------------------- */
 
 export const ActionStepSchema = z.strictObject({
+  // Field order is deliberate: the Safety Gate + executor read `type`,
+  // `targetId`, `text` and `riskLevel`; `instructionAr`/`instructionEn` are
+  // display-only. The exported JSON Schema preserves this order, so a model
+  // emits the safety-relevant fields first and streaming early-act can start a
+  // step before its (long) instruction strings finish streaming.
   type: ActionStepTypeSchema,
   targetId: z.number().int().positive().nullable(),
   text: z.string().max(400).nullable(),
+  riskLevel: RiskLevelSchema,
   instructionAr: z.string().min(1).max(180),
   instructionEn: z.string().min(1).max(180),
-  riskLevel: RiskLevelSchema,
 });
 export type ActionStep = z.infer<typeof ActionStepSchema>;
 

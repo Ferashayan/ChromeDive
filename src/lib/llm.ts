@@ -216,7 +216,7 @@ export function hashDomSnapshot(snapshot: DomSnapshotPayload): string {
  * whenever those builders change in a way that could alter model output, so
  * cached plans from the previous prompt are never reused by a new build.
  */
-export const PROMPT_VERSION = "p3";
+export const PROMPT_VERSION = "p4";
 
 export interface PlanCacheKeyInput {
   url: string;
@@ -561,7 +561,7 @@ export function serializeDomForPrompt(snapshot: DomSnapshotPayload): string {
 
 /** Static few-shot example — kept in the cacheable prefix and schema-valid. */
 const EXAMPLE_PLAN_JSON =
-  '{"steps":[{"type":"type","targetId":1,"text":"running shoes","instructionAr":"اكتب running shoes في حقل البحث","instructionEn":"Type running shoes into the search field","riskLevel":"low"},{"type":"click","targetId":2,"text":null,"instructionAr":"انقر على زر البحث","instructionEn":"Click the Search button","riskLevel":"low"},{"type":"done","targetId":null,"text":null,"instructionAr":"تم عرض نتائج البحث","instructionEn":"Search results are shown","riskLevel":"low"}],"mode":"act","summary":"Search for running shoes"}';
+  '{"steps":[{"type":"type","targetId":1,"text":"running shoes","riskLevel":"low","instructionAr":"اكتب running shoes في حقل البحث","instructionEn":"Type running shoes into the search field"},{"type":"click","targetId":2,"text":null,"riskLevel":"low","instructionAr":"انقر على زر البحث","instructionEn":"Click the Search button"},{"type":"done","targetId":null,"text":null,"riskLevel":"low","instructionAr":"تم عرض نتائج البحث","instructionEn":"Search results are shown"}],"mode":"act","summary":"Search for running shoes"}';
 
 export const EXAMPLE_PLAN_PREFIX = "Example plan (format only; obey the active mode below): ";
 
@@ -572,7 +572,7 @@ export const EXAMPLE_PLAN_PREFIX = "Example plan (format only; obey the active m
  * static prefix and schema-valid.
  */
 const EXAMPLE_PLAN_JSON_2 =
-  '{"steps":[{"type":"type","targetId":4,"text":"layla@example.com","instructionAr":"اكتب البريد الإلكتروني layla@example.com في حقل البريد الإلكتروني","instructionEn":"Type layla@example.com into the Email field","riskLevel":"low"},{"type":"click","targetId":5,"text":null,"instructionAr":"انقر على زر الاشتراك","instructionEn":"Click the Subscribe button","riskLevel":"low"},{"type":"done","targetId":null,"text":null,"instructionAr":"تم الاشتراك في النشرة البريدية","instructionEn":"Newsletter subscription is complete","riskLevel":"low"}],"mode":"act","summary":"Subscribe an email address to the newsletter"}';
+  '{"steps":[{"type":"type","targetId":4,"text":"layla@example.com","riskLevel":"low","instructionAr":"اكتب البريد الإلكتروني layla@example.com في حقل البريد الإلكتروني","instructionEn":"Type layla@example.com into the Email field"},{"type":"click","targetId":5,"text":null,"riskLevel":"low","instructionAr":"انقر على زر الاشتراك","instructionEn":"Click the Subscribe button"},{"type":"done","targetId":null,"text":null,"riskLevel":"low","instructionAr":"تم الاشتراك في النشرة البريدية","instructionEn":"Newsletter subscription is complete"}],"mode":"act","summary":"Subscribe an email address to the newsletter"}';
 
 export const EXAMPLE_PLAN_PREFIX_2 =
   "Second example plan (bilingual type+click flow, format only; obey the active mode below): ";
@@ -589,6 +589,7 @@ export function buildSystemPrompt(mode: AgentMode, language: Language): string {
     "- Use ONLY targetId values that appear in the provided DOM snapshot. Use null when no element applies.",
     "- NEVER output JavaScript, HTML, CSS, selectors, URLs to inject, or element coordinates. Only structured steps.",
     "- Output the JSON object with keys in this exact order: \"steps\" first, then \"mode\", then \"summary\" (actions start sooner when steps arrive first).",
+    "- Inside every step object, output keys in this exact order: \"type\", \"targetId\", \"text\", \"riskLevel\", then \"instructionAr\", \"instructionEn\" (the action fields first, the descriptions last).",
     `- Produce between 1 and ${MAX_STEPS} steps. Finish with a step of type "done".`,
     "- Step types: \"highlight\" (point at an element), \"scroll\" (bring an element into view), \"click\", \"type\" (put the exact text in \"text\"), \"ask_confirm\" (pause for the human), \"done\".",
     "- In \"guide\" mode you MUST NOT output \"click\" or \"type\" steps — only highlight/scroll/ask_confirm/done.",
