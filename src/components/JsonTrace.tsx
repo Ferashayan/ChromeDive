@@ -1,5 +1,5 @@
-import { ChevronDown, ChevronRight, Terminal } from "lucide-react";
-import { useState } from "react";
+import { Check, ChevronDown, ChevronRight, Copy, Download, Terminal } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import type { Strings } from "@lib/i18n";
 import type { Trace } from "@lib/schema";
 
@@ -17,10 +17,104 @@ function prettyJson(raw: string | null): string {
   }
 }
 
+/**
+ * Full trace payload for export: metadata plus the parsed plan (falls back to
+ * the raw string when it is not valid JSON). Rendered as text only.
+ */
+function buildExportJson(trace: Trace): string {
+  let rawPlan: unknown = trace.rawPlanJson;
+  if (trace.rawPlanJson) {
+    try {
+      rawPlan = JSON.parse(trace.rawPlanJson);
+    } catch {
+      rawPlan = trace.rawPlanJson;
+    }
+  }
+  return JSON.stringify({ ...trace, rawPlanJson: rawPlan }, null, 2);
+}
+
+function traceFilename(): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  return `chromedive-trace-${stamp}.json`;
+}
+
+/** Clipboard API with a legacy textarea fallback for unfocused/older contexts. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall through to the legacy path */
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand("copy");
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+type CopyState = "idle" | "copied" | "failed";
+
 export function JsonTrace({ trace, t }: JsonTraceProps) {
   const [open, setOpen] = useState(false);
+  const [copyState, setCopyState] = useState<CopyState>("idle");
+  const resetTimerRef = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+    },
+    [],
+  );
+
   if (!trace) return null;
   const latencyLabel = trace.latencyMs === null ? "—" : `${trace.latencyMs} ms`;
+
+  const onCopy = async (): Promise<void> => {
+    const ok = await copyText(buildExportJson(trace));
+    setCopyState(ok ? "copied" : "failed");
+    if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
+    resetTimerRef.current = window.setTimeout(() => {
+      resetTimerRef.current = null;
+      setCopyState("idle");
+    }, 1800);
+  };
+
+  const onDownload = (): void => {
+    let url: string | null = null;
+    try {
+      const blob = new Blob([buildExportJson(trace)], { type: "application/json" });
+      url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = traceFilename();
+      link.rel = "noopener";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    } catch {
+      /* download unavailable in this context */
+    } finally {
+      if (url !== null) {
+        const objectUrl = url;
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+      }
+    }
+  };
+
+  const copyLabel =
+    copyState === "copied" ? t.traceCopied : copyState === "failed" ? t.traceCopyFailed : t.traceCopy;
 
   return (
     <section className="rounded-xl border border-white/10 bg-slate-900/50">
@@ -29,7 +123,7 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
         aria-controls="cd-trace-panel"
-        className="flex w-full items-center gap-2 px-3 py-2.5 text-start"
+        className="flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
       >
         {open ? (
           <ChevronDown size={14} className="shrink-0 text-slate-400" />
@@ -87,9 +181,30 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
             </div>
           </dl>
           <div>
-            <p className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              {t.traceRaw}
-            </p>
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                {t.traceRaw}
+              </p>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void onCopy()}
+                  aria-live="polite"
+                  className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-slate-200 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                >
+                  {copyState === "copied" ? <Check size={11} className="text-emerald-300" /> : <Copy size={11} />}
+                  {copyLabel}
+                </button>
+                <button
+                  type="button"
+                  onClick={onDownload}
+                  className="inline-flex items-center gap-1 rounded-md border border-white/10 bg-white/5 px-2 py-1 text-[10px] font-semibold text-slate-200 transition hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                >
+                  <Download size={11} />
+                  {t.traceDownload}
+                </button>
+              </div>
+            </div>
             <pre
               dir="ltr"
               className="max-h-56 overflow-auto rounded-lg border border-white/10 bg-slate-950/80 p-2.5 font-mono text-[10px] leading-relaxed text-cyan-100"

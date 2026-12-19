@@ -1,4 +1,4 @@
-import { Globe, Lock } from "lucide-react";
+import { Globe, Keyboard, Lock, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { browser } from "wxt/browser";
 import { ConfirmCard } from "@components/ConfirmCard";
@@ -87,6 +87,7 @@ async function sendToBg(message: SidepanelToBgMessage): Promise<Record<string, u
 export default function App() {
   const [settings, setSettings] = useState<Settings>({ ...DEFAULT_SETTINGS });
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<BgStateSnapshot | null>(null);
   const [mode, setMode] = useState<AgentMode>("guide");
   const [prompt, setPrompt] = useState("");
@@ -108,6 +109,7 @@ export default function App() {
   const basePromptRef = useRef("");
   const prevStateRef = useRef<AgentState | null>(null);
   const settingsTriggerRef = useRef<HTMLElement | null>(null);
+  const shortcutsTriggerRef = useRef<HTMLButtonElement | null>(null);
   /** Text committed by previous recognition sessions (base prompt + finals). */
   const committedRef = useRef("");
   /** Latest unfinalized words, shown muted/italic and committed on session end. */
@@ -585,6 +587,12 @@ export default function App() {
         closeSettings();
         return;
       }
+      if (shortcutsOpen) {
+        event.preventDefault();
+        setShortcutsOpen(false);
+        shortcutsTriggerRef.current?.focus();
+        return;
+      }
       if (busy || agentState === "AWAITING_CONFIRM") {
         event.preventDefault();
         cancelPlan();
@@ -592,7 +600,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [agentState, busy, cancelPlan, closeSettings, settingsOpen]);
+  }, [agentState, busy, cancelPlan, closeSettings, settingsOpen, shortcutsOpen]);
 
   const approveStep = useCallback(() => {
     void sendToBg({ type: "APPROVE_STEP" });
@@ -752,9 +760,77 @@ export default function App() {
 
         <JsonTrace trace={snapshot?.trace ?? null} t={t} />
 
-        <footer className="mt-auto flex items-center justify-center gap-1.5 pt-1 text-[10px] text-slate-500">
-          <Lock size={10} />
-          {t.privacyNote}
+        {shortcutsOpen ? (
+          <section
+            id="cd-shortcuts-panel"
+            role="region"
+            aria-label={t.shortcutsTitle}
+            className="rounded-xl border border-white/10 bg-slate-900/70 px-3 py-2.5"
+          >
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <h2 className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+                <Keyboard size={12} className="text-cyan-300" />
+                {t.shortcutsTitle}
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setShortcutsOpen(false);
+                  shortcutsTriggerRef.current?.focus();
+                }}
+                aria-label={t.shortcutsClose}
+                className="rounded-md p-0.5 text-slate-400 transition hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+              >
+                <X size={12} />
+              </button>
+            </div>
+            <ul className="space-y-1 text-[11px] text-slate-300">
+              <li className="flex items-center justify-between gap-2">
+                <kbd
+                  dir="ltr"
+                  className="shrink-0 rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-cyan-100"
+                >
+                  {t.shortcutPlanKey}
+                </kbd>
+                <span>{t.shortcutPlan}</span>
+              </li>
+              <li className="flex items-center justify-between gap-2">
+                <kbd
+                  dir="ltr"
+                  className="shrink-0 rounded border border-white/15 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-cyan-100"
+                >
+                  {t.shortcutEscKey}
+                </kbd>
+                <span>{t.shortcutEsc}</span>
+              </li>
+              <li className="flex items-center justify-between gap-2">
+                <span className="shrink-0 text-slate-400">{t.shortcutMicHold}</span>
+                <span>{t.shortcutMicHoldDesc}</span>
+              </li>
+              <li className="flex items-center justify-between gap-2">
+                <span className="shrink-0 text-slate-400">{t.shortcutMicClick}</span>
+                <span>{t.shortcutMicClickDesc}</span>
+              </li>
+            </ul>
+          </section>
+        ) : null}
+
+        <footer className="mt-auto flex items-center justify-center gap-2 pt-1 text-[10px] text-slate-500">
+          <span className="inline-flex items-center gap-1.5">
+            <Lock size={10} />
+            {t.privacyNote}
+          </span>
+          <button
+            ref={shortcutsTriggerRef}
+            type="button"
+            onClick={() => setShortcutsOpen((value) => !value)}
+            aria-expanded={shortcutsOpen}
+            aria-controls="cd-shortcuts-panel"
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 text-[10px] font-medium text-slate-300 transition hover:bg-white/10 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+          >
+            <Keyboard size={10} />
+            {t.shortcuts}
+          </button>
         </footer>
       </div>
 
