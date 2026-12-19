@@ -5,6 +5,7 @@ import { ErrorBanner, NoticeBanner } from "@components/ErrorBanner";
 import { Header } from "@components/Header";
 import { JsonTrace } from "@components/JsonTrace";
 import { ModeSwitcher } from "@components/ModeSwitcher";
+import { PlanSummary } from "@components/PlanSummary";
 import { PromptComposer, type VoiceState } from "@components/PromptComposer";
 import {
   HISTORY_LIMIT,
@@ -880,6 +881,10 @@ export default function App() {
               onCancel={cancelPlan}
             />
           </Suspense>
+        ) : null}
+
+        {plan ? (
+          <PlanSummary plan={plan} trace={snapshot?.trace ?? null} language={language} t={t} />
         ) : null}
 
         <StepsTimeline
