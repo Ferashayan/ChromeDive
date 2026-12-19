@@ -211,6 +211,8 @@ export default function App() {
       }),
     [],
   );
+  /** Latest speculative-prewarm hook (keeps a long dictation's attach fresh). */
+  const prewarmRef = useRef<(force?: boolean) => void>(() => {});
   /** True while the user wants live voice to resume listening after each run. */
   const liveLoopRef = useRef(false);
   const startFreshListeningRef = useRef<() => void>(() => {});
@@ -410,6 +412,9 @@ export default function App() {
       // The textarea shows finalized text only; interim words render muted and
       // italic in the live preview until the engine finalizes them.
       setPrompt(merged.prompt);
+      // Long dictations can outlive the prewarm TTL — refresh the speculative
+      // content-script attach while the user is still speaking (throttled).
+      prewarmRef.current();
       // Live voice ("act while speaking"): after a short pause, run the plan
       // from the stabilized transcript — no need to stop the mic. The pure
       // PauseActController owns the debounce (shorter on engine-final results
@@ -677,6 +682,20 @@ export default function App() {
     void browser.tabs.create({ url: browser.runtime.getURL("/permission.html") });
   }, []);
 
+  // Speculative prep: ask the background to attach the content script to the
+  // active tab while the user is still composing (focus / typing / dictating),
+  // so submit skips the ~100 ms injection round trip. Focus/mic events always
+  // send (`force`); typing is throttled. Harmless if the background is busy or
+  // the tab changes — the background re-validates tab + URL and dedupes.
+  const lastPrewarmAtRef = useRef(0);
+  const prewarmActiveTab = useCallback((force = false) => {
+    if (busyRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastPrewarmAtRef.current < 2000) return;
+    lastPrewarmAtRef.current = now;
+    void sendToBg({ type: "PREWARM" });
+  }, []);
+
   /* ------------------------------- actions ------------------------------- */
   /** Submit a specific prompt text with the current mode (used by Plan it, Retry, voice auto-run). */
   const submitPrompt = useCallback(
@@ -696,7 +715,8 @@ export default function App() {
   useEffect(() => {
     busyRef.current = busy;
     submitPromptRef.current = submitPrompt;
-  }, [busy, submitPrompt]);
+    prewarmRef.current = prewarmActiveTab;
+  }, [busy, submitPrompt, prewarmActiveTab]);
 
   // Live voice loop: when a voice-started run finishes, resume listening for
   // the next command (until the user taps the mic to stop or cancels).
@@ -999,6 +1019,7 @@ export default function App() {
           onStartVoice={startVoiceUser}
           onStopVoice={stopVoiceUser}
           onOpenMicPage={openMicPage}
+          onPrewarm={prewarmActiveTab}
         />
 
         {siteAccess === "needs_permission" && !visibleError && agentState !== "AWAITING_CONFIRM" ? (

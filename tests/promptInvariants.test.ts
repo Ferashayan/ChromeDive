@@ -216,11 +216,9 @@ describe("request-body prompt invariants", () => {
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
       raws.push(String(init?.body));
       if (raws.length === 1) {
-        // Streamed final content is schema-invalid -> fall back to non-stream.
+        // Streamed final content is cleanly finished but schema-invalid ->
+        // earlyact direct-repair path: the repair request is the second call.
         return sseResponse('{"summary":"bad","mode":"act","steps":[]}');
-      }
-      if (raws.length === 2) {
-        return jsonPlanResponse('{"summary":"bad","mode":"act","steps":[]}');
       }
       return jsonPlanResponse(PLAN_JSON);
     });
@@ -238,7 +236,8 @@ describe("request-body prompt invariants", () => {
       { demoMode: false },
     );
     expect(result.repaired).toBe(true);
-    const repair = JSON.parse(raws[2]!) as CapturedBody;
+    expect(raws).toHaveLength(2);
+    const repair = JSON.parse(raws[1]!) as CapturedBody;
     expect(repair.messages.map((m) => m.role)).toEqual([
       "system",
       "user",
@@ -257,7 +256,7 @@ describe("request-body prompt invariants", () => {
     // The DOM still travels inside the untrusted wrapper.
     expect(String(repair.messages[1]?.content)).toContain("<untrusted_page_dom>");
     // Whole repair request stays under budget (schema once + 4 messages).
-    expect(raws[2]!.length).toBeLessThan(10_000);
+    expect(raws[1]!.length).toBeLessThan(10_000);
   });
 
   it("keeps the core safety and mode rules in the static system prompt", async () => {

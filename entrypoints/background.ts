@@ -16,6 +16,8 @@ import {
   serializePlanCache,
   type PlanResult,
 } from "@lib/llm";
+import { PlanCacheStore } from "@lib/planCacheStore";
+import { isFreshPrewarm, PREWARM_TTL_MS, type PrewarmRecord } from "@lib/prewarm";
 import {
   confirmTargetLabel,
   evaluateApprovedRegate,
@@ -151,45 +153,14 @@ let planReadyPromise: Promise<PlanResult | null> | null = null;
  * Vision runs (captured screenshot) are never cached.
  */
 const planCache = new PlanCache();
-const PLAN_CACHE_SAVE_DEBOUNCE_MS = 250;
-let planCacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
-
-/** Hydrate the in-memory cache from session storage; expired entries are dropped. */
-async function hydratePlanCache(): Promise<void> {
-  try {
-    const stored = await browser.storage.session.get(PLAN_CACHE_STORAGE_KEY);
-    const entries = deserializePlanCache(stored[PLAN_CACHE_STORAGE_KEY]);
-    if (entries.length > 0) planCache.hydrate(entries);
-  } catch {
-    /* session storage unavailable — start with an empty in-memory cache */
-  }
-}
-const planCacheReady: Promise<void> = hydratePlanCache();
-
-/** Write the current live cache snapshot to session storage (capped at 8). */
-async function persistPlanCacheNow(): Promise<void> {
-  if (planCacheSaveTimer !== null) {
-    clearTimeout(planCacheSaveTimer);
-    planCacheSaveTimer = null;
-  }
-  try {
-    const entries = planCache.exportEntries();
-    if (entries.length === 0) return;
-    await browser.storage.session.set({
-      [PLAN_CACHE_STORAGE_KEY]: serializePlanCache(entries),
-    });
-  } catch {
-    /* session storage unavailable or quota — cache still works in memory */
-  }
-}
-
-function schedulePlanCachePersist(): void {
-  if (planCacheSaveTimer !== null) clearTimeout(planCacheSaveTimer);
-  planCacheSaveTimer = setTimeout(() => {
-    planCacheSaveTimer = null;
-    void persistPlanCacheNow();
-  }, PLAN_CACHE_SAVE_DEBOUNCE_MS);
-}
+/**
+ * Session-storage mirror of the cache (debounced, serialized writes; hydration
+ * starts immediately at module scope and lookups await `planCacheReady`).
+ */
+const planCacheStore = new PlanCacheStore({ cache: planCache, storage: browser.storage.session });
+const planCacheReady: Promise<void> = planCacheStore.ready();
+const schedulePlanCachePersist = (): void => planCacheStore.schedulePersist();
+const persistPlanCacheNow = (): Promise<void> => planCacheStore.persistNow();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -540,6 +511,86 @@ async function ensureContentScript(tabId: number): Promise<InjectionResult> {
   return { ok: false, code: "INJECTION_FAILED", detail: "no PING response" };
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Speculative prewarm (content-script attach before submit)                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Last completed speculative attach for the active tab. Only the content
+ * script is attached early — no DOM data is extracted or cached, and nothing
+ * runs until the user actually submits. `isFreshPrewarm` bounds it to the same
+ * tab + URL within {@link PREWARM_TTL_MS}; any miss falls back to the normal
+ * attach path (and a stale attach that fails EXTRACT_DOM is re-attached once).
+ */
+let prewarmed: PrewarmRecord | null = null;
+/** In-flight speculative attach, so a fast submit joins it instead of injecting twice. */
+let prewarmTask: {
+  tabId: number;
+  url: string;
+  startedAt: number;
+  promise: Promise<InjectionResult>;
+} | null = null;
+/** Repeated PREWARM pings (focus + typing) within this window are no-ops. */
+const PREWARM_DEDUPE_MS = 2_000;
+
+async function prewarmActiveTab(): Promise<boolean> {
+  if (BUSY_STATES.has(session.state)) return false;
+  const tab = await getActiveTab();
+  if (!tab || !tab.url || isRestrictedUrl(tab.url)) return false;
+  const now = Date.now();
+  if (
+    prewarmed &&
+    isFreshPrewarm(prewarmed, tab.id, tab.url, now) &&
+    now - prewarmed.at < PREWARM_DEDUPE_MS
+  ) {
+    return true;
+  }
+  if (
+    prewarmTask &&
+    prewarmTask.tabId === tab.id &&
+    prewarmTask.url === tab.url &&
+    now - prewarmTask.startedAt <= PREWARM_TTL_MS
+  ) {
+    return (await prewarmTask.promise).ok;
+  }
+  const task = { tabId: tab.id, url: tab.url, startedAt: now, promise: ensureContentScript(tab.id) };
+  prewarmTask = task;
+  const result = await task.promise;
+  if (prewarmTask === task) prewarmTask = null;
+  if (result.ok) {
+    prewarmed = { tabId: tab.id, url: tab.url, at: Date.now() };
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Consume a fresh prewarm (or join an in-flight one) for this run. Returns
+ * null when the run must attach normally.
+ */
+function takePrewarmedInjection(
+  tabId: number,
+  url: string | undefined,
+): Promise<InjectionResult> | null {
+  const now = Date.now();
+  if (isFreshPrewarm(prewarmed, tabId, url, now)) {
+    prewarmed = null;
+    return Promise.resolve({ ok: true });
+  }
+  if (
+    prewarmTask &&
+    prewarmTask.tabId === tabId &&
+    prewarmTask.url === url &&
+    url !== undefined &&
+    now - prewarmTask.startedAt <= PREWARM_TTL_MS
+  ) {
+    const task = prewarmTask;
+    prewarmed = null;
+    return task.promise;
+  }
+  return null;
+}
+
 async function resolveTarget(
   tabId: number,
   targetId: number,
@@ -602,8 +653,18 @@ function noticeFor(decision: { reasonCode: string; reasonEn: string; reasonAr: s
   };
 }
 
+/**
+ * Resolves once a fire-and-forget `SET_DELTA_TRACKING {enabled:true}` arm has
+ * been delivered, so the disable message in `stopTracking` can never overtake
+ * it (which would leave tracking enabled after a very short run).
+ */
+let deltaTrackingArmPromise: Promise<unknown> | null = null;
+
 async function stopTracking(tabId: number | null): Promise<void> {
   if (tabId === null) return;
+  const arm = deltaTrackingArmPromise;
+  deltaTrackingArmPromise = null;
+  if (arm) await arm;
   // Independent content-script messages — send them together instead of
   // paying two sequential round trips before DONE/CANCEL/ERROR is broadcast.
   await Promise.all([
@@ -680,19 +741,26 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   // port) used by the ORIGIN_CHANGED re-gate.
   session.targetOrigin = originForUrl(tab.url);
   session.runOrigin = webOriginForUrl(tab.url);
-  session.siteAccess = await computeSiteAccess(tab.url);
+  // Settings loading, the permissions check and content-script attach are
+  // independent round trips — start them together and await only what the
+  // next step needs. Restricted URLs never get a content-script injection.
+  const siteAccessPromise = computeSiteAccess(tab.url);
+  const settingsPromise = loadSettings();
+  const restricted = Boolean(tab.url && isRestrictedUrl(tab.url));
+  // A fresh speculative attach (prompt focus / dictation) replaces the
+  // injection round trip; otherwise attach normally.
+  const prewarmedInjection = restricted ? null : takePrewarmedInjection(tab.id, tab.url);
+  const injectionPromise = restricted ? null : (prewarmedInjection ?? ensureContentScript(tab.id));
+  session.siteAccess = await siteAccessPromise;
   broadcast();
 
-  if (tab.url && isRestrictedUrl(tab.url)) {
+  if (restricted) {
     fail("RESTRICTED_URL");
     return;
   }
 
   // --- PERCEIVING ---------------------------------------------------------
-  // Settings loading is independent of injection/perception — start it now
-  // and await it alongside the DOM snapshot to shave a storage round-trip.
-  const settingsPromise = loadSettings();
-  const injection = await ensureContentScript(tab.id);
+  const injection = await injectionPromise!;
   if (token !== runToken) return;
   if (!injection.ok) {
     if (injection.code === "NEEDS_HOST_PERMISSION") session.siteAccess = "needs_permission";
@@ -701,15 +769,30 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     return;
   }
 
-  const [domRes, settings] = await Promise.all([
+  const extractDom = () =>
     sendToContent<{ ok?: boolean; payload?: unknown }>(tab.id, {
       type: "EXTRACT_DOM",
       requestId: crypto.randomUUID(),
-    }),
-    settingsPromise,
-  ]);
+    });
+  const [firstDomRes, settings] = await Promise.all([extractDom(), settingsPromise]);
   if (token !== runToken) return;
-  const snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  let domRes = firstDomRes;
+  let snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  if (!snapshotResult.success && prewarmedInjection !== null) {
+    // The speculative attach was stale (e.g. the content script went away) —
+    // re-attach through the normal path and retry EXTRACT_DOM once.
+    const reinject = await ensureContentScript(tab.id);
+    if (token !== runToken) return;
+    if (!reinject.ok) {
+      if (reinject.code === "NEEDS_HOST_PERMISSION") session.siteAccess = "needs_permission";
+      if (reinject.code === "RESTRICTED_URL") session.siteAccess = "restricted";
+      fail(reinject.code, reinject.detail);
+      return;
+    }
+    domRes = await extractDom();
+    if (token !== runToken) return;
+    snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  }
   if (!snapshotResult.success) {
     fail("PERCEPTION_FAILED");
     return;
@@ -729,9 +812,6 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   ]);
 
   // --- PLANNING -----------------------------------------------------------
-  session.state = "PLANNING";
-  broadcast();
-
   // A local mock base URL may run live without an API key (dummy bearer token).
   const liveApi =
     !settings.demoMode &&
@@ -764,6 +844,10 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       : null;
   const cached = cacheKey !== null ? planCache.get(cacheKey) : null;
   const cacheHit = cached !== null;
+  // A cache hit already has the plan; skip the transient PLANNING broadcast
+  // (the plan broadcast follows immediately).
+  session.state = "PLANNING";
+  if (!cacheHit) broadcast();
 
   let planResult: PlanResult;
   if (cached) {
@@ -971,7 +1055,15 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   session.currentStepIndex = 0;
   broadcast();
 
-  await sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+  // Delta tracking only matters for the TARGET_CHANGED guard while a
+  // confirmation is pending, so on a cache hit it is armed fire-and-forget:
+  // the first step starts without waiting for an extra content round trip.
+  const trackingArm = sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+  if (cacheHit) {
+    deltaTrackingArmPromise = trackingArm;
+  } else {
+    await trackingArm;
+  }
   await processCurrentStep(token);
 }
 
@@ -1485,19 +1577,13 @@ async function handleSidepanelMessage(
       });
       return { ok: true };
     case "CLEAR_PLAN_CACHE": {
-      // Drop the debounced write first so a pending timer can never race the
-      // clear, then wipe the in-memory cache and the session-storage snapshot.
-      if (planCacheSaveTimer !== null) {
-        clearTimeout(planCacheSaveTimer);
-        planCacheSaveTimer = null;
-      }
-      planCache.clear();
-      try {
-        await browser.storage.session.remove(PLAN_CACHE_STORAGE_KEY);
-      } catch {
-        /* session storage unavailable — the in-memory cache is still cleared */
-      }
+      // Cancels the pending debounce, wipes memory and the session snapshot,
+      // and queues behind any in-flight write so it can never resurrect entries.
+      await planCacheStore.clear();
       return { ok: true };
+    }
+    case "PREWARM": {
+      return { ok: await prewarmActiveTab() };
     }
     case "CHECK_SITE_ACCESS": {
       if (session.targetOrigin) {
@@ -1577,6 +1663,9 @@ async function ensureVoiceTab(): Promise<boolean> {
 
 /** Orb click: toggle listening in the voice-engine tab, creating it on first use. */
 async function toggleVoice(): Promise<void> {
+  // The user is about to dictate a goal on the active page — attach the
+  // content script now so submission skips the injection round trip.
+  void prewarmActiveTab();
   if (await voiceTabAlive()) {
     void browser.runtime.sendMessage({ type: "CD_VOICE_TOGGLE" }).catch(() => {});
     return;
@@ -1614,6 +1703,8 @@ export default defineBackground(() => {
 
   browser.tabs.onRemoved.addListener((tabId) => {
     if (tabId === voiceTabId) voiceTabId = null;
+    if (prewarmed?.tabId === tabId) prewarmed = null;
+    if (prewarmTask?.tabId === tabId) prewarmTask = null;
   });
 
   browser.action.onClicked.addListener((tab) => {

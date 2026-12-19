@@ -410,6 +410,12 @@ export const SidepanelToBgMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("CLEAR_OVERLAY") }),
   z.strictObject({ type: z.literal("CHECK_SITE_ACCESS") }),
   z.strictObject({ type: z.literal("CLEAR_PLAN_CACHE") }),
+  /**
+   * Speculative prep: attach the content script to the active tab before the
+   * user submits (sent on prompt focus / while dictating). Never acts, never
+   * reads the DOM — it only moves the injection cost off the submit path.
+   */
+  z.strictObject({ type: z.literal("PREWARM") }),
 ]);
 export type SidepanelToBgMessage = z.infer<typeof SidepanelToBgMessageSchema>;
 
