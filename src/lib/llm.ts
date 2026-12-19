@@ -509,6 +509,33 @@ function token(value: string): string {
   return NEEDS_QUOTE.test(value) ? quoted(value) : value;
 }
 
+/**
+ * Character budget for a `<select>`'s serialized option list in the prompt.
+ * A select can carry up to 16 options × 60 chars (~1k chars each); repeating
+ * every option of every select on a form-heavy page is a large token sink.
+ * Options are kept in order until the budget is reached, then a single `…`
+ * marks the truncation. The model can still type any option label it knows
+ * from the goal (the executor matches labels/values directly), and the
+ * extractor's snapshot / `compactDomForPrompt` keep the full list.
+ */
+export const MAX_OPTIONS_PROMPT_CHARS = 240;
+
+/** Pure: cap an option list to {@link MAX_OPTIONS_PROMPT_CHARS} rendered chars, ending with `…` when truncated. */
+export function capOptionsForPrompt(options: readonly string[]): string[] {
+  const out: string[] = [];
+  let used = 0;
+  for (const option of options) {
+    const cost = token(option).length + (out.length > 0 ? 1 : 0);
+    if (out.length > 0 && used + cost > MAX_OPTIONS_PROMPT_CHARS) {
+      out.push("…");
+      break;
+    }
+    out.push(option);
+    used += cost;
+  }
+  return out;
+}
+
 /** Compact boolean flags: M=valueMasked, D=disabled, V=inViewport, C=checked, U=unchecked, G=inDialog. */
 function elementFlags(el: DomElementSnapshot): string {
   let flags = "";
@@ -564,7 +591,7 @@ export function serializeDomForPrompt(snapshot: DomSnapshotPayload): string {
       fields.push(`ac=${token(el.autocomplete)}`);
     }
     if (el.options) {
-      fields.push(`o=[${el.options.map((option) => token(option)).join(",")}]`);
+      fields.push(`o=[${capOptionsForPrompt(el.options).map((option) => token(option)).join(",")}]`);
     }
     if (el.selectedOption) fields.push(`s=${token(el.selectedOption)}`);
     if (el.context) fields.push(`ctx=${token(el.context)}`);

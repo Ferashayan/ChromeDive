@@ -23,6 +23,8 @@ import {
   buildRepairMessages,
   REPAIR_RAW_MAX_CHARS,
   buildDemoPlan,
+  capOptionsForPrompt,
+  MAX_OPTIONS_PROMPT_CHARS,
   compactDomForPrompt,
   escapePromptText,
   extractActionHints,
@@ -377,6 +379,44 @@ describe("prompt construction", () => {
 
     // The system prompt documents the `=` elision.
     expect(buildSystemPrompt("act", "en")).toContain("same as role/label");
+  });
+
+  it("caps long select option lists in the prompt with an ellipsis marker", () => {
+    // Short lists are untouched.
+    expect(capOptionsForPrompt(["Design", "Engineering"])).toEqual(["Design", "Engineering"]);
+    expect(capOptionsForPrompt([])).toEqual([]);
+    // A long list is truncated at the budget and ends with a single `…`.
+    const long = Array.from({ length: 16 }, (_, i) => `Country Option Name Number ${i} Extended Label`);
+    const capped = capOptionsForPrompt(long);
+    expect(capped.length).toBeLessThan(long.length);
+    expect(capped[capped.length - 1]).toBe("…");
+    expect(capped.filter((o) => o === "…").length).toBe(1);
+    const renderedChars = capped
+      .slice(0, -1)
+      .reduce((n, o, i) => n + o.length + 2 + (i > 0 ? 1 : 0), 0);
+    expect(renderedChars).toBeLessThanOrEqual(MAX_OPTIONS_PROMPT_CHARS);
+    // The serialized line carries the ellipsis marker, while the compact
+    // snapshot (and thus the cache key / delta signature) keeps the full list.
+    const withSelect: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          id: 9,
+          role: "select",
+          tag: "select",
+          label: "Country",
+          text: "",
+          valueMasked: true,
+          disabled: false,
+          options: long,
+          rect: { x: 0, y: 0, width: 10, height: 10 },
+        },
+      ],
+    };
+    const line = serializeDomForPrompt(withSelect).split("\n")[2]!;
+    expect(line).toContain(",…]");
+    expect(line.length).toBeLessThan(400);
+    expect(compactDomForPrompt(withSelect).elements[0]!.options).toEqual(long);
   });
 
   it("round-trips hostile page text through the positional encoding", () => {
