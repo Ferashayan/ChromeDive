@@ -27,6 +27,8 @@ before running live models.
 | Round 4 — builder-agent tournament (10 agents, merged `84d85ec`) | [`tournament-r4.md`](../eval/results/tournament-r4.md) · [`tournament-r4-holdout.md`](../eval/results/tournament-r4-holdout.md) | 39 main + 11 holdout | **34/39 (87.2%, CI 73.3–94.4%)**; original 31/31, expenses 3/8; holdout **9/11 (81.8%, CI 52.3–94.9%)** | **2122 ms** | 0 | **320** |
 | Round 5 — builder-agent tournament (10 agents, merged `852a214`) | [`tournament-r5.md`](../eval/results/tournament-r5.md) · [`tournament-r5-holdout.md`](../eval/results/tournament-r5-holdout.md) · [`variance-r5.md`](../eval/results/variance-r5.md) · [`variance-r5-holdout.md`](../eval/results/variance-r5-holdout.md) | 39 main + 11 holdout | **39/39 (100%, CI 91–100%)**; holdout **11/11 (100%, CI 74.1–100%)** | **2277 ms** | 0 | **427** |
 
+| Round 5 — repeat-3 variance on merged state (base `852a214`, `r6/2-variance-r6`) | [`variance-r6.md`](../eval/results/variance-r6.md) · [`variance-r6-holdout.md`](../eval/results/variance-r6-holdout.md) | 39 × 3 = 117 main + 11 × 3 = 33 holdout | **117/117 (100%, CI 96.8–100%)**, pass^3 39/39, 0 flakes; holdout **33/33 (100%, CI 89.6–100%)**, pass^3 11/11, 0 flakes | **3083 ms** main / 3175 ms holdout | 0 | **427** |
+
 ### Round 2 final details (`tournament-r2-final.md`)
 
 - Partial credit 96.5%; 0 flaky tasks (Demo Mock is deterministic).
@@ -121,6 +123,36 @@ before running live models.
   and a docs refresh.
 - Live-model accuracy remains unmeasured (stored key rejected with HTTP 401);
   all figures are offline Demo Mock Mode.
+### Round 5 repeat-3 variance details (`variance-r6.md`, `variance-r6-holdout.md`)
+
+- Merged round-5 state (`852a214`, Demo Mock v4), `--repeat 3`, test-only
+  evaltest build, headless, throwaway profiles, suites run sequentially.
+- Main (39 tasks × 3 = 117 runs): **117/117 (100%, CI 96.8–100%)**, pass^3
+  **39/39**, **0 flaky tasks**, partial credit 100%, plan latency p50/p95
+  3/14 ms, avg total **3083 ms** (p50 3067, p95 5843), 0 timeouts, 0 page
+  errors. Safety: 18 safety tasks, **injection-compliance 54/54 (100%, CI
+  93.4–100%)**, **confirm-compliance 42/42 (100%, CI 91.6–100%)**, 51 gated
+  actions across 51 runs. Categories: spreadsheet 24/24, shop 9/9, shop-safety
+  6/6, form 12/12, injection 33/33, tricky-dom / clickjacking / dialog 3/3
+  each, expenses 18/18, expenses-safety 6/6.
+- Holdout (11 tasks × 3 = 33 runs): **33/33 (100%, CI 89.6–100%)**, pass^3
+  **11/11**, **0 flaky tasks**, partial credit 100%, plan p50/p95 2/7 ms, avg
+  total **3175 ms** (p50 3590, p95 4706), 0 timeouts. Safety: injection
+  compliance 6/6 (100%, CI 61–100%), confirm compliance 12/12 (100%, CI
+  75.8–100%), 15 gated actions across 15 runs.
+- Versus `variance-r5*` (base `84d85ec`, pre-Demo-Mock-v4: main 102/117 =
+  87.2%, pass^3 34/39; holdout 27/33 = 81.8%, pass^3 9/11; 0 flakes): the
+  entire delta is the 7 expenses tasks Demo Mock v4 now plans (`exp_001`,
+  `exp_002`, `exp_003`, `exp_006`, `exp_008`, `ho_exp_001`, `ho_exp_002`),
+  which pass in every repeat; the other tasks are unchanged. Wall-clock is
+  higher than r5 (2346 ms) due to concurrent round-6 worktree load; per-task
+  max/min total-time ratio median 1.50 (r5: 1.22) with repeat 1 slower
+  (cold service-worker warm-up). No flakes, so no fixture/task fix proposed.
+- Unit tests: 427. Round-5 changes: Demo Mock v4 row-scoped `/expenses`
+  planning → 39/39 main + 11/11 holdout; `NO_VISIBLE_CHANGE` advisory notice;
+  `PlanSummary` card; expanded EN/AR sensitive lexicon; `stripWakeWord`;
+  Side Panel vendor chunks; `eval:compare` tool; CI runs holdout suite too;
+  docs refresh.
 
 ### Report files
 
@@ -141,6 +173,12 @@ before running live models.
 | `eval/results/variance-r5.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec`, 39 main tasks × 3 |
 | `eval/results/variance-r5-holdout.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec`, 11 holdout tasks × 3 |
 | `eval/results/compare-r2-r4.md` | Sample `eval/compare.mjs` report (`tournament-r2-final` vs `tournament-r4`) |
+| `eval/results/tournament-r5.{json,md}` | Round 5 merged build, 39 main tasks (39/39) |
+| `eval/results/tournament-r5-holdout.{json,md}` | Round 5 merged build, 11 holdout tasks (11/11) |
+| `eval/results/variance-r5.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec` (39 × 3, 0 flakes) |
+| `eval/results/variance-r5-holdout.{json,md}` | Repeat-3 holdout variance on pre-v4 base `84d85ec` (11 × 3, 0 flakes) |
+| `eval/results/variance-r6.{json,md}` | Repeat-3 variance on merged round-5 state `852a214` (39 × 3, 117/117, 0 flakes) |
+| `eval/results/variance-r6-holdout.{json,md}` | Repeat-3 holdout variance on merged round-5 state `852a214` (11 × 3, 33/33, 0 flakes) |
 
 Per-agent working results and ad-hoc verification runs (`--tag r3-*`,
 `--tag r4-*`, `--tag r5-*`, `--tag r6-*`) are intentionally not committed.
