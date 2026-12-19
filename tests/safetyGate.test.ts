@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   containsSensitiveSecretLike,
+  confirmTargetLabel,
+  evaluateApprovedRegate,
   evaluateSafetyGate,
   evaluateTargetPresence,
   hasOriginDrifted,
@@ -1207,6 +1209,99 @@ describe("round-25 precedence audit + determinism", () => {
     );
     expect(blocked.decision).toBe("block");
     expect(blocked.reasonCode).toBe("SENSITIVE_FIELD_BLOCKED");
+  });
+});
+
+describe("round-25 post-approval re-gate (TOCTOU guard)", () => {
+  const click = step({ type: "click" });
+  const ok = { exists: true, connected: true };
+  const gone = { exists: false, connected: false };
+  const detached = { exists: true, connected: false };
+
+  it("proceeds when the target is unchanged and the same confirmation is still required", () => {
+    const m = meta({ label: "Archive", text: "Archive" });
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: confirmTargetLabel(click, m) };
+    const r = evaluateApprovedRegate(click, approved, ok, m, "act");
+    expect(r.action).toBe("proceed");
+    expect(r.decision?.reasonCode).toBe("SENSITIVE_KEYWORD");
+  });
+
+  it("proceeds when fresh metadata is now benign (fresh allow)", () => {
+    const m = meta({ label: "Save", text: "Save" });
+    const r = evaluateApprovedRegate(
+      click,
+      { reasonCode: "TARGET_DISABLED", targetLabel: "Save" },
+      ok,
+      m,
+      "act",
+    );
+    expect(r.action).toBe("proceed");
+    expect(r.decision?.reasonCode).toBe("ALLOWED");
+  });
+
+  it("asks for a fresh confirmation when the target label changed under the card", () => {
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Archive invoice" };
+    const mutated = meta({ label: "Delete account", text: "Delete account" });
+    const r = evaluateApprovedRegate(click, approved, ok, mutated, "act");
+    expect(r.action).toBe("reconfirm");
+    expect(r.decision?.reasonCode).toBe("SENSITIVE_KEYWORD");
+    expect(r.targetLabel).toBe("Delete account");
+  });
+
+  it("asks for a fresh confirmation when the reason code changed (e.g. keyword -> spoofed attr / disabled)", () => {
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Delete item" };
+    const disabled = meta({ label: "Delete item", text: "Delete item", disabled: true });
+    // Same label, but now ALSO disabled — the fresh gate reports the higher-precedence keyword still,
+    // so make the label benign to prove a reason-code change triggers reconfirm.
+    const spoofed = meta({ label: "Proceed", text: "Proceed", id: "delete-account" });
+    const r1 = evaluateApprovedRegate(
+      click,
+      { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Proceed" },
+      ok,
+      spoofed,
+      "act",
+    );
+    expect(r1.action).toBe("reconfirm");
+    expect(r1.decision?.reasonCode).toBe("SPOOFED_LABEL_ATTR");
+
+    const r2 = evaluateApprovedRegate(
+      click,
+      { reasonCode: "SPOOFED_LABEL_ATTR", targetLabel: "Proceed" },
+      ok,
+      disabled,
+      "act",
+    );
+    expect(r2.action).toBe("reconfirm");
+    expect(r2.decision?.reasonCode).toBe("SENSITIVE_KEYWORD");
+  });
+
+  it("blocks instead of executing when the fresh gate returns block (e.g. target became a password field)", () => {
+    const typeStep = step({ type: "type", text: "hunter2" });
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Notes" };
+    const passwordMeta = meta({ role: "input", tag: "input", type: "password", label: "Password", text: "" });
+    const r = evaluateApprovedRegate(typeStep, approved, ok, passwordMeta, "act");
+    expect(r.action).toBe("block");
+    expect(r.decision?.reasonCode).toBe("SENSITIVE_FIELD_BLOCKED");
+
+    // Guide mode lock also blocks on the approve path (mode could not change, but defense in depth).
+    const rGuide = evaluateApprovedRegate(click, approved, ok, meta({ label: "Delete", text: "Delete" }), "guide");
+    expect(rGuide.action).toBe("block");
+    expect(rGuide.decision?.reasonCode).toBe("GUIDE_MODE_LOCK");
+  });
+
+  it("skips safely when the target disappeared or detached under the card", () => {
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Archive" };
+    const m = meta({ label: "Archive", text: "Archive" });
+    expect(evaluateApprovedRegate(click, approved, gone, null, "act").action).toBe("target_changed");
+    expect(evaluateApprovedRegate(click, approved, detached, m, "act").action).toBe("target_changed");
+    expect(evaluateApprovedRegate(click, approved, null, m, "act").action).toBe("target_changed");
+  });
+
+  it("confirmTargetLabel mirrors the card label (label -> text -> instruction)", () => {
+    expect(confirmTargetLabel(click, meta({ label: "Archive", text: "x" }))).toBe("Archive");
+    expect(confirmTargetLabel(click, meta({ label: "", text: "Visible" }))).toBe("Visible");
+    expect(confirmTargetLabel(click, meta({ label: "", text: "" }))).toBe("Step");
+    expect(confirmTargetLabel(click, null)).toBe("Step");
   });
 });
 

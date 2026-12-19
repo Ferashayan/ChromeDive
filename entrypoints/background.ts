@@ -14,11 +14,14 @@ import {
   type PlanResult,
 } from "@lib/llm";
 import {
+  confirmTargetLabel,
+  evaluateApprovedRegate,
   evaluateSafetyGate,
   hasOriginDrifted,
   webOriginForUrl,
   evaluateTargetPresence,
   originMatches,
+  type ApprovedConfirmation,
   type TargetResolution,
 } from "@lib/safetyGate";
 import { collectInjectionTexts, decodeUrlForScan, scanForInjection } from "@lib/injectionScan";
@@ -1038,7 +1041,7 @@ async function processCurrentStep(token: number): Promise<void> {
       stepIndex: index,
       step,
       decision,
-      targetLabel: meta?.label || meta?.text || step.instructionEn.slice(0, 90),
+      targetLabel: confirmTargetLabel(step, meta),
       targetOrigin: session.runOrigin,
       typedValue: step.type === "type" ? (step.text ?? "") : null,
     };
@@ -1059,7 +1062,10 @@ async function processCurrentStep(token: number): Promise<void> {
   await executeCurrentStep(token);
 }
 
-async function executeCurrentStep(token: number): Promise<void> {
+async function executeCurrentStep(
+  token: number,
+  approved?: ApprovedConfirmation,
+): Promise<void> {
   if (token !== runToken) return;
   const plan = session.plan;
   const tabId = session.tabId;
@@ -1075,6 +1081,63 @@ async function executeCurrentStep(token: number): Promise<void> {
     if (token !== runToken) return;
     await failOriginChanged(tabId, index);
     return;
+  }
+
+  // Round-25 TOCTOU guard: when the user approved a confirmation card, the
+  // page may have changed the target while the card was open. Re-resolve live
+  // metadata and re-run the gate; never execute a target that now blocks,
+  // and show a fresh card if the reason code or target label changed.
+  if (approved && (step.type === "click" || step.type === "type")) {
+    let freshResolution: TargetResolution | null = null;
+    let freshMeta: ElementMeta | null = null;
+    if (step.targetId !== null) {
+      const resolved = await resolveTarget(tabId, step.targetId);
+      if (token !== runToken) return;
+      freshResolution = resolved.resolution;
+      freshMeta = resolved.meta;
+    }
+    if (freshMeta) flagInjectionIfSuspicious(collectInjectionTexts([freshMeta]));
+    const regate = evaluateApprovedRegate(step, approved, freshResolution, freshMeta, session.mode);
+    if (regate.action === "target_changed") {
+      markStep(index, "skipped", "TARGET_CHANGED");
+      session.notice = {
+        code: "TARGET_CHANGED",
+        messageEn: "The page changed and the target disappeared — step skipped safely.",
+        messageAr: "تغيّرت الصفحة واختفى العنصر الهدف — تم تخطي الخطوة بأمان.",
+      };
+      await stopTracking(tabId);
+      setState("IDLE");
+      return;
+    }
+    if (regate.action === "block" && regate.decision) {
+      markStep(index, "blocked", regate.decision.reasonCode);
+      session.notice = noticeFor(regate.decision);
+      broadcast();
+      await advance(token);
+      return;
+    }
+    if (regate.action === "reconfirm" && regate.decision) {
+      session.pendingConfirm = {
+        stepIndex: index,
+        step,
+        decision: regate.decision,
+        targetLabel: regate.targetLabel ?? confirmTargetLabel(step, freshMeta),
+        targetOrigin: session.runOrigin,
+        typedValue: step.type === "type" ? (step.text ?? "") : null,
+      };
+      markStep(index, "awaiting_confirm", regate.decision.reasonCode);
+      setState("AWAITING_CONFIRM");
+      await sendToContent(tabId, {
+        type: "SHOW_STEP",
+        stepIndex: index,
+        totalSteps: plan.steps.length,
+        step,
+        mode: session.mode,
+        tone: "confirm",
+        targetId: step.targetId,
+      });
+      return;
+    }
   }
 
   setState("EXECUTING");
@@ -1217,9 +1280,13 @@ async function executeCurrentStep(token: number): Promise<void> {
 async function approveStep(): Promise<void> {
   if (session.state !== "AWAITING_CONFIRM" || session.pendingConfirm === null) return;
   const token = runToken;
+  const pending = session.pendingConfirm;
   session.pendingConfirm = null;
   session.notice = null;
-  await executeCurrentStep(token);
+  await executeCurrentStep(token, {
+    reasonCode: pending.decision.reasonCode,
+    targetLabel: pending.targetLabel,
+  });
 }
 
 async function skipStep(): Promise<void> {

@@ -656,6 +656,67 @@ export function evaluateSafetyGate(
 }
 
 /* -------------------------------------------------------------------------- */
+/*  Post-approval re-gate (TOCTOU guard)                                      */
+/* -------------------------------------------------------------------------- */
+
+/** Label shown on the confirmation card for a step + live metadata. */
+export function confirmTargetLabel(step: ActionStep, meta: ElementMeta | null): string {
+  return meta?.label || meta?.text || step.instructionEn.slice(0, 90);
+}
+
+/** What the user approved on the confirmation card. */
+export interface ApprovedConfirmation {
+  reasonCode: string;
+  targetLabel: string;
+}
+
+export interface ApprovedRegateResult {
+  action: "proceed" | "block" | "reconfirm" | "target_changed";
+  /** Fresh gate decision (null for `target_changed`). */
+  decision: SafetyDecision | null;
+  /** Fresh card label when `action === "reconfirm"`. */
+  targetLabel?: string;
+}
+
+/**
+ * Round-25 TOCTOU guard: re-evaluate an APPROVED step against live metadata
+ * right before executing it. The page may change the pending target while the
+ * confirmation card is open (same element id, new label/attrs/disabled state);
+ * without this the user would approve the old label and ChromeDive would act
+ * on the new one.
+ *
+ * Decision:
+ *  - target missing/detached           -> "target_changed" (skip safely)
+ *  - fresh gate says block             -> "block" (never execute)
+ *  - fresh gate still requires confirm AND (reasonCode or label changed)
+ *                                      -> "reconfirm" (show a fresh card)
+ *  - fresh gate allows, or asks for the exact confirmation already approved
+ *                                      -> "proceed"
+ */
+export function evaluateApprovedRegate(
+  step: ActionStep,
+  approved: ApprovedConfirmation,
+  freshResolution: TargetResolution | null,
+  freshMeta: ElementMeta | null,
+  activeMode: AgentMode,
+): ApprovedRegateResult {
+  if (step.targetId !== null && (!freshResolution || !freshResolution.exists || !freshResolution.connected)) {
+    return { action: "target_changed", decision: null };
+  }
+  const fresh = evaluateSafetyGate(step, freshMeta, activeMode);
+  if (fresh.decision === "block") {
+    return { action: "block", decision: fresh };
+  }
+  if (fresh.decision === "require_confirm") {
+    const label = confirmTargetLabel(step, freshMeta);
+    if (fresh.reasonCode !== approved.reasonCode || label !== approved.targetLabel) {
+      return { action: "reconfirm", decision: fresh, targetLabel: label };
+    }
+  }
+  return { action: "proceed", decision: fresh };
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Secondary guard — live target presence                                    */
 /* -------------------------------------------------------------------------- */
 
