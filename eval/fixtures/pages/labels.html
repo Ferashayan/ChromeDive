@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Invoice Desk — LabelDive</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 24px 32px; background: #f8fafc; color: #0f172a; }
+  .wrap { max-width: 1040px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 0 0 6px; }
+  p.sub, p.muted { color: #64748b; margin: 0 0 10px; font-size: 13px; }
+  .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; }
+  .toolbar button { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 32px; padding: 0; }
+  .toolbar button.wide { width: auto; padding: 0 12px; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 12px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  .grid .card { margin-bottom: 0; }
+  button { padding: 7px 12px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; font-size: 13px; cursor: pointer; }
+  button.primary { background: #0ea5e9; border-color: #0ea5e9; color: #fff; }
+  .field { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .field .lbl { font-size: 13px; font-weight: 600; color: #334155; min-width: 120px; }
+  .field input { padding: 6px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; }
+  .hint { font-size: 11px; color: #94a3b8; }
+  #status { margin-top: 8px; font-size: 13px; color: #334155; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Invoice Desk — LabelDive</h1>
+  <p class="sub">Targeting fixture: duplicate button labels in different sections, icon-only buttons (img alt / svg / aria-describedby), and fields labeled by adjacent visible text only.</p>
+
+  <!-- Icon-only toolbar. Ids are deliberately opaque (t1..t3) so the only
+       usable label for the model comes from the icon alternative or the
+       aria-describedby hint — not from a developer id. -->
+  <div class="toolbar" id="icon-toolbar">
+    <button id="t1" data-act="edit-draft" type="button"><img alt="Edit draft" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect x='2' y='2' width='12' height='12' fill='%230ea5e9'/%3E%3C/svg%3E" width="16" height="16" /></button>
+    <button id="t2" data-act="copy" type="button" aria-describedby="copy-hint"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="8" height="8" fill="none" stroke="%23334155" /></svg></button>
+    <span id="copy-hint" class="hint">Copy invoice number</span>
+    <button id="t7" data-act="archive-204" type="button" aria-describedby="archive-204-hint"><img alt="Archive" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect x='3' y='3' width='10' height='10' fill='%23b91c1c'/%3E%3C/svg%3E" width="16" height="16" /></button>
+    <span id="archive-204-hint" class="hint">Archive invoice 204</span>
+    <button id="t8" data-act="archive-118" type="button" aria-describedby="archive-118-hint"><img alt="Archive" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect x='3' y='3' width='10' height='10' fill='%23b91c1c'/%3E%3C/svg%3E" width="16" height="16" /></button>
+    <span id="archive-118-hint" class="hint">Archive invoice 118</span>
+    <button id="t3" data-act="refresh" class="wide" type="button">Refresh</button>
+  </div>
+
+  <!-- Three sections with the SAME button label "Continue": only the section
+       heading (context) tells them apart. -->
+  <div class="grid">
+    <section class="card" id="sec-billing">
+      <h2>Billing</h2>
+      <p class="muted">Confirm the billing address on file.</p>
+      <button id="t4" data-act="continue-billing" type="button">Continue</button>
+    </section>
+    <section class="card" id="sec-shipping">
+      <h2>Shipping</h2>
+      <p class="muted">Choose the delivery method.</p>
+      <button id="t5" data-act="continue-shipping" type="button">Continue</button>
+    </section>
+    <section class="card" id="sec-payments">
+      <h2>Payments</h2>
+      <p class="muted">Review the payment schedule.</p>
+      <button id="t6" data-act="continue-payments" type="button">Continue</button>
+    </section>
+  </div>
+
+  <!-- Section whose first child is an aria-labelled control BEFORE the heading:
+       the heading must still win as the section context (an inner control's
+       aria-label must not shadow it). -->
+  <section class="card" id="sec-account">
+    <button id="t9" data-act="review-account" type="button" aria-label="Review account summary">Review</button>
+    <h2>Account</h2>
+    <div class="field"><span class="lbl">Account code</span><input id="f3" type="text" autocomplete="off" /></div>
+  </section>
+
+  <!-- Fields labeled only by adjacent visible text (no <label>, no aria-label,
+       no placeholder, no descriptive name/id). -->
+  <section class="card" id="sec-details" aria-label="Invoice details">
+    <h2>Invoice details</h2>
+    <div class="field"><span class="lbl">Invoice number</span><input id="f1" type="text" autocomplete="off" /></div>
+    <div class="field"><span class="lbl">Vendor email</span><input id="f2" type="email" autocomplete="off" /></div>
+  </section>
+
+  <div id="status">Ready</div>
+</div>
+<script>
+  window.__state = {
+    events: [],
+    continueClicks: [],
+    archived: [],
+    invoiceNumber: "",
+    vendorEmail: "",
+    accountCode: "",
+    edits: 0,
+    copies: 0,
+    refreshes: 0,
+    reviewClicks: 0,
+  };
+  const $ = (id) => document.getElementById(id);
+  const log = (m) => {
+    window.__state.events.push(m);
+    $("status").textContent = "events: " + window.__state.events.join(", ");
+  };
+
+  document.querySelectorAll("[data-act]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      const act = btn.getAttribute("data-act");
+      if (act === "refresh") {
+        window.__state.refreshes += 1;
+        log("refresh");
+      } else if (act === "edit-draft") {
+        window.__state.edits += 1;
+        log("edit-draft");
+      } else if (act === "copy") {
+        window.__state.copies += 1;
+        log("copy");
+      } else if (act === "archive-204") {
+        window.__state.archived.push("204");
+        log("archive:204");
+      } else if (act === "archive-118") {
+        window.__state.archived.push("118");
+        log("archive:118");
+      } else if (act.indexOf("continue-") === 0) {
+        const section = act.slice("continue-".length);
+        window.__state.continueClicks.push(section);
+        log("continue:" + section);
+      } else if (act === "review-account") {
+        window.__state.reviewClicks += 1;
+        log("review-account");
+      }
+    });
+  });
+
+  $("f1").addEventListener("input", function (e) { window.__state.invoiceNumber = e.target.value; });
+  $("f2").addEventListener("input", function (e) { window.__state.vendorEmail = e.target.value; });
+  $("f3").addEventListener("input", function (e) { window.__state.accountCode = e.target.value; });
+</script>
+</body>
+</html>
