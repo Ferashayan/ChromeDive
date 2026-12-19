@@ -1061,9 +1061,14 @@ export function extractRowValueAssignments(prompt: string): RowValueAssignment[]
   return kept.map(({ row, field, value, index }) => ({ row, field, value, index }));
 }
 
-/** Row number an element belongs to, from its label/context ("row 4", "Row 4"). */
+/**
+ * Row number an element belongs to, from its label/context ("row 4", "Row 4").
+ * Uses `(?!\d)` rather than a trailing `\b`: a row tag can be glued to the
+ * next word in table context ("Row 1Cannot log in…"), where "1C" has no word
+ * boundary and a `\b` regex would miss the row number entirely.
+ */
 export function rowNumberOf(el: DomElementSnapshot): number | null {
-  const m = /\brow\s+(\d{1,2})\b/i.exec(`${el.label} ${el.context ?? ""}`);
+  const m = /\brow\s+(\d{1,2})(?!\d)/i.exec(`${el.label} ${el.context ?? ""}`);
   return m ? Number(m[1]) : null;
 }
 
@@ -1278,6 +1283,114 @@ export function extractCheckboxIntents(prompt: string): CheckboxIntent[] {
   return intents;
 }
 
+export interface RowSelectionIntent {
+  /** 1-based row numbers to select, in prompt order, deduplicated. */
+  rows: number[];
+  /** Character index of the selection clause start in the prompt. */
+  index: number;
+}
+
+const ROW_SELECT_VERB_RE = /\b(?:select|check|tick)\b/gi;
+const ROW_LIST_RE =
+  /\brows?\s+(\d{1,2}(?:\s*(?:,|&|\band\b|\bto\b|-)\s*(?:row\s+)?\d{1,2})*)/gi;
+const ROW_RANGE_RE = /(\d{1,2})\s*(?:-|–|\bto\b|\bthrough\b)\s*(?:row\s+)?(\d{1,2})/gi;
+const FIRST_N_RE = /\bfirst\s+(two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b/i;
+const ROW_NUMBER_WORDS: Readonly<Record<string, number>> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+};
+const MAX_ROW_SELECTION_SPAN = 10;
+
+/**
+ * Extract multi-row selection requests from a goal: "select rows 1 and 2",
+ * "check row 1 and row 2", "select the checkbox for row 1 and the checkbox for
+ * row 2", "select rows 1-3" and "select the first two". Only positive
+ * selection verbs (select/check/tick) start a clause; negations ("uncheck",
+ * "deselect") and unrelated verbs ("mark … as read") never match. Results are
+ * returned in prompt order with duplicate rows removed. Pure and deterministic.
+ */
+export function extractRowSelectionIntents(prompt: string): RowSelectionIntent[] {
+  const intents: RowSelectionIntent[] = [];
+  const seen = new Set<number>();
+  let lastWindowEnd = -1;
+  for (const verb of prompt.matchAll(ROW_SELECT_VERB_RE)) {
+    const start = verb.index ?? 0;
+    if (start < lastWindowEnd) continue;
+    const verbEnd = start + verb[0].length;
+    const boundary = prompt.slice(verbEnd).search(/[.;!?]|\bthen\b|\bfollowed\s+by\b/i);
+    const windowEnd = boundary === -1 ? prompt.length : verbEnd + boundary;
+    const window = prompt.slice(start, windowEnd);
+    const rows: number[] = [];
+    const addRow = (n: number): void => {
+      if (!Number.isInteger(n) || n < 1 || n > 99 || rows.includes(n)) return;
+      rows.push(n);
+    };
+
+    for (const m of window.matchAll(ROW_LIST_RE)) {
+      const listText = m[1] ?? "";
+      const ranges: Array<[number, number]> = [];
+      for (const r of listText.matchAll(ROW_RANGE_RE)) {
+        const from = Number(r[1]);
+        const to = Number(r[2]);
+        if (from >= 1 && to >= from && to - from <= MAX_ROW_SELECTION_SPAN) {
+          ranges.push([from, to]);
+        }
+      }
+      for (const [from, to] of ranges) {
+        for (let n = from; n <= to; n += 1) addRow(n);
+      }
+      const withoutRanges = listText.replace(ROW_RANGE_RE, " ");
+      for (const num of withoutRanges.matchAll(/\d{1,2}/g)) addRow(Number(num[0]));
+    }
+
+    if (rows.length === 0) {
+      const first = FIRST_N_RE.exec(window);
+      if (first?.[1]) {
+        const token = first[1].toLowerCase();
+        const count = ROW_NUMBER_WORDS[token] ?? Number(token);
+        if (Number.isInteger(count) && count >= 1 && count <= MAX_ROW_SELECTION_SPAN) {
+          for (let n = 1; n <= count; n += 1) addRow(n);
+        }
+      }
+    }
+
+    const fresh = rows.filter((n) => !seen.has(n));
+    if (fresh.length === 0) continue;
+    for (const n of fresh) seen.add(n);
+    lastWindowEnd = windowEnd;
+    intents.push({ rows: fresh, index: start });
+  }
+  return intents;
+}
+
+/**
+ * Best checkbox for a 1-based row: prefers checkboxes whose label/context
+ * reads like a selection control ("Select …", "checkbox"), then one that is in
+ * the viewport, then snapshot order. Pure and deterministic.
+ */
+export function findRowCheckbox(
+  row: number,
+  checkboxes: readonly DomElementSnapshot[],
+): DomElementSnapshot | null {
+  const candidates = checkboxes.filter((el) => rowNumberOf(el) === row);
+  if (candidates.length === 0) return null;
+  const selectish = candidates.filter((el) =>
+    /\b(?:select|checkbox|check\s*box|choose|pick)\b/i.test(
+      [el.label, el.text, el.context ?? ""].join(" "),
+    ),
+  );
+  const pool = selectish.length > 0 ? selectish : candidates;
+  return pool.find((el) => el.inViewport !== false) ?? pool[0] ?? null;
+}
+
 /* ----------------------------- Target matching ---------------------------- */
 
 function inputHintScore(el: DomElementSnapshot, hint: string): number {
@@ -1308,6 +1421,13 @@ function matchClickHint(
     const ctx = new Set(contextTokens(el));
     const normLabel = normalizeForMatch([el.label, el.text].join(" "));
     let labelScore = countOverlap(hintToks, lab) * 2;
+    // An exact label/text match is the strongest signal: it must beat
+    // incidental context overlap from row/table cells ("Archive selected" vs
+    // a per-row "Archive" button whose row context shares "row 2").
+    const exactLabel =
+      normHint.length > 0 &&
+      (normalizeForMatch(el.label) === normHint || normalizeForMatch(el.text) === normHint);
+    if (exactLabel) labelScore += 20;
     if (normHint.length > 0 && normLabel.includes(normHint)) {
       labelScore += hint.quoted ? 4 : 3;
     }
@@ -1632,8 +1752,26 @@ export function buildDemoPlan(
   // blind toggle click.
   const checkboxIntents = extractCheckboxIntents(prompt);
   const checkboxes = elements.filter((el) => el.role === "checkbox" && !el.disabled);
+  // Multi-row selection ("select rows 1 and 2", "select the first two",
+  // "check row 1 and row 2"): click each requested row's checkbox (a click
+  // toggles an unchecked checkbox to checked) before any bulk action click.
+  const rowSelectionIntents = extractRowSelectionIntents(prompt);
+  const rowSelectionClicks: ClickTarget[] = [];
+  for (const intent of rowSelectionIntents) {
+    for (const row of intent.rows) {
+      if (rowSelectionClicks.length >= MAX_STEPS - 2) break;
+      const el = findRowCheckbox(row, checkboxes);
+      if (!el || usedIds.has(el.id) || el.checked === true) continue;
+      usedIds.add(el.id);
+      rowSelectionClicks.push({ el, index: intent.index });
+    }
+  }
+  const hasRowSelection = rowSelectionClicks.length > 0;
   const checkboxTargets: CheckboxTarget[] = [];
   for (const intent of checkboxIntents) {
+    // A row-selection prompt ("select the checkbox for row 1 …") is handled
+    // by the explicit row checkbox clicks above; skip the generic row hint.
+    if (hasRowSelection && /\brows?\b/i.test(intent.hint)) continue;
     if (checkboxTargets.length >= MAX_STEPS - 2) break;
     const el = matchCheckboxIntent(intent, checkboxes, usedIds);
     if (!el) continue;
@@ -1811,6 +1949,7 @@ export function buildDemoPlan(
   const fixedCount =
     typeTargets.length +
     checkboxTargets.length +
+    rowSelectionClicks.length +
     limitedExplicit.length +
     sensitiveTargets.length;
   const nonExplicitBudget = Math.max(0, budget - fixedCount);
@@ -1822,6 +1961,7 @@ export function buildDemoPlan(
   const actions: ActionStep[] = [];
   for (const target of typeTargets) actions.push(makeTypeStep(target.el, target.value));
   for (const target of checkboxTargets) actions.push(makeCheckboxTypeStep(target.el, target.value));
+  for (const target of rowSelectionClicks) actions.push(makeClickStep(target.el, false));
   for (const target of nonSensitiveClicks) actions.push(makeClickStep(target.el, false));
   for (const target of sensitiveTargets) actions.push(makeClickStep(target.el, true));
   const cappedActions = actions.slice(0, budget);
@@ -1830,6 +1970,7 @@ export function buildDemoPlan(
   const firstActionEl =
     typeTargets[0]?.el ??
     checkboxTargets[0]?.el ??
+    rowSelectionClicks[0]?.el ??
     nonSensitiveClicks[0]?.el ??
     sensitiveTargets[0]?.el ??
     null;

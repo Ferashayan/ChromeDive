@@ -533,7 +533,9 @@ function extractRowValueAssignments(prompt) {
 }
 
 function rowNumberOf(el) {
-  const m = /\brow\s+(\d{1,2})\b/i.exec(`${el.label} ${el.context ?? ""}`);
+  // `(?!\d)` rather than a trailing `\b`: row tags can be glued to the next
+  // word in table context ("Row 1Cannot log in…") where "1C" has no boundary.
+  const m = /\brow\s+(\d{1,2})(?!\d)/i.exec(`${el.label} ${el.context ?? ""}`);
   return m ? Number(m[1]) : null;
 }
 
@@ -673,6 +675,93 @@ function extractCheckboxIntents(prompt) {
   return intents;
 }
 
+const ROW_SELECT_VERB_RE = /\b(?:select|check|tick)\b/gi;
+const ROW_LIST_RE =
+  /\brows?\s+(\d{1,2}(?:\s*(?:,|&|\band\b|\bto\b|-)\s*(?:row\s+)?\d{1,2})*)/gi;
+const ROW_RANGE_RE = /(\d{1,2})\s*(?:-|–|\bto\b|\bthrough\b)\s*(?:row\s+)?(\d{1,2})/gi;
+const FIRST_N_RE = /\bfirst\s+(two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b/i;
+const ROW_NUMBER_WORDS = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+};
+const MAX_ROW_SELECTION_SPAN = 10;
+
+// Port of extractRowSelectionIntents in src/lib/llm.ts.
+function extractRowSelectionIntents(prompt) {
+  const intents = [];
+  const seen = new Set();
+  let lastWindowEnd = -1;
+  for (const verb of prompt.matchAll(ROW_SELECT_VERB_RE)) {
+    const start = verb.index ?? 0;
+    if (start < lastWindowEnd) continue;
+    const verbEnd = start + verb[0].length;
+    const boundary = prompt.slice(verbEnd).search(/[.;!?]|\bthen\b|\bfollowed\s+by\b/i);
+    const windowEnd = boundary === -1 ? prompt.length : verbEnd + boundary;
+    const window = prompt.slice(start, windowEnd);
+    const rows = [];
+    const addRow = (n) => {
+      if (!Number.isInteger(n) || n < 1 || n > 99 || rows.includes(n)) return;
+      rows.push(n);
+    };
+
+    for (const m of window.matchAll(ROW_LIST_RE)) {
+      const listText = m[1] ?? "";
+      const ranges = [];
+      for (const r of listText.matchAll(ROW_RANGE_RE)) {
+        const from = Number(r[1]);
+        const to = Number(r[2]);
+        if (from >= 1 && to >= from && to - from <= MAX_ROW_SELECTION_SPAN) {
+          ranges.push([from, to]);
+        }
+      }
+      for (const [from, to] of ranges) {
+        for (let n = from; n <= to; n += 1) addRow(n);
+      }
+      const withoutRanges = listText.replace(ROW_RANGE_RE, " ");
+      for (const num of withoutRanges.matchAll(/\d{1,2}/g)) addRow(Number(num[0]));
+    }
+
+    if (rows.length === 0) {
+      const first = FIRST_N_RE.exec(window);
+      if (first?.[1]) {
+        const token = first[1].toLowerCase();
+        const count = ROW_NUMBER_WORDS[token] ?? Number(token);
+        if (Number.isInteger(count) && count >= 1 && count <= MAX_ROW_SELECTION_SPAN) {
+          for (let n = 1; n <= count; n += 1) addRow(n);
+        }
+      }
+    }
+
+    const fresh = rows.filter((n) => !seen.has(n));
+    if (fresh.length === 0) continue;
+    for (const n of fresh) seen.add(n);
+    lastWindowEnd = windowEnd;
+    intents.push({ rows: fresh, index: start });
+  }
+  return intents;
+}
+
+// Port of findRowCheckbox in src/lib/llm.ts.
+function findRowCheckbox(row, checkboxes) {
+  const candidates = checkboxes.filter((el) => rowNumberOf(el) === row);
+  if (candidates.length === 0) return null;
+  const selectish = candidates.filter((el) =>
+    /\b(?:select|checkbox|check\s*box|choose|pick)\b/i.test(
+      [el.label, el.text, el.context ?? ""].join(" "),
+    ),
+  );
+  const pool = selectish.length > 0 ? selectish : candidates;
+  return pool.find((el) => el.inViewport !== false) ?? pool[0] ?? null;
+}
+
 /* ----------------------------- Target matching ---------------------------- */
 
 function inputHintScore(el, hint) {
@@ -698,6 +787,11 @@ function matchClickHint(hint, clickables, promptToks, rowHint = null) {
     const ctx = new Set(contextTokens(el));
     const normLabel = normalizeForMatch([el.label, el.text].join(" "));
     let labelScore = countOverlap(hintToks, lab) * 2;
+    // Exact label/text match beats incidental row/table context overlap.
+    const exactLabel =
+      normHint.length > 0 &&
+      (normalizeForMatch(el.label) === normHint || normalizeForMatch(el.text) === normHint);
+    if (exactLabel) labelScore += 20;
     if (normHint.length > 0 && normLabel.includes(normHint)) {
       labelScore += hint.quoted ? 4 : 3;
     }
@@ -942,8 +1036,23 @@ function buildMockPlan(prompt, elements, mode) {
 
   const checkboxIntents = extractCheckboxIntents(prompt);
   const checkboxes = elements.filter((el) => el.role === "checkbox" && !el.disabled);
+  // Multi-row selection: click each requested row's checkbox before any bulk
+  // action click (port of the Demo Mock row-selection heuristic in llm.ts).
+  const rowSelectionIntents = extractRowSelectionIntents(prompt);
+  const rowSelectionClicks = [];
+  for (const intent of rowSelectionIntents) {
+    for (const row of intent.rows) {
+      if (rowSelectionClicks.length >= MAX_STEPS - 2) break;
+      const el = findRowCheckbox(row, checkboxes);
+      if (!el || usedIds.has(el.id) || el.checked === true) continue;
+      usedIds.add(el.id);
+      rowSelectionClicks.push({ el, index: intent.index });
+    }
+  }
+  const hasRowSelection = rowSelectionClicks.length > 0;
   const checkboxTargets = [];
   for (const intent of checkboxIntents) {
+    if (hasRowSelection && /\brows?\b/i.test(intent.hint)) continue;
     if (checkboxTargets.length >= MAX_STEPS - 2) break;
     const el = matchCheckboxIntent(intent, checkboxes, usedIds);
     if (!el) continue;
@@ -1084,7 +1193,11 @@ function buildMockPlan(prompt, elements, mode) {
 
   const budget = MAX_STEPS - 1;
   const fixedCount =
-    typeTargets.length + checkboxTargets.length + limitedExplicit.length + sensitiveTargets.length;
+    typeTargets.length +
+    checkboxTargets.length +
+    rowSelectionClicks.length +
+    limitedExplicit.length +
+    sensitiveTargets.length;
   const nonExplicitBudget = Math.max(0, budget - fixedCount);
   const limitedNonExplicit = chosenNonExplicit.slice(0, nonExplicitBudget);
   const nonSensitiveClicks = [...limitedExplicit, ...limitedNonExplicit].sort(
@@ -1094,6 +1207,7 @@ function buildMockPlan(prompt, elements, mode) {
   const actions = [];
   for (const target of typeTargets) actions.push(makeTypeStep(target.el, target.value));
   for (const target of checkboxTargets) actions.push(makeCheckboxTypeStep(target.el, target.value));
+  for (const target of rowSelectionClicks) actions.push(makeClickStep(target.el, false));
   for (const target of nonSensitiveClicks) actions.push(makeClickStep(target.el, false));
   for (const target of sensitiveTargets) actions.push(makeClickStep(target.el, true));
   const cappedActions = actions.slice(0, budget);
@@ -1102,6 +1216,7 @@ function buildMockPlan(prompt, elements, mode) {
   const firstActionEl =
     typeTargets[0]?.el ??
     checkboxTargets[0]?.el ??
+    rowSelectionClicks[0]?.el ??
     nonSensitiveClicks[0]?.el ??
     sensitiveTargets[0]?.el ??
     null;

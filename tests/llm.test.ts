@@ -29,7 +29,9 @@ import {
   extractCheckboxIntents,
   extractClickHints,
   extractJsonObject,
+  extractRowSelectionIntents,
   extractRowValueAssignments,
+  findRowCheckbox,
   generatePlan,
   hashDomSnapshot,
   nearestRowMention,
@@ -885,6 +887,145 @@ describe("buildDemoPlan (Demo Mock Mode)", () => {
     expect(checked.steps.some((s) => s.type === "click")).toBe(false);
   });
 
+  it("clicks each requested row checkbox, then the bulk 'Archive selected' button", () => {
+    const inbox: DomSnapshotPayload = {
+      ...snapshot,
+      url: "http://127.0.0.1/inbox",
+      title: "Support Inbox — HelpDesk",
+      elements: [
+        {
+          id: 10,
+          role: "checkbox",
+          tag: "input",
+          type: "checkbox",
+          label: "Select message from Amina Khalil",
+          text: "",
+          checked: false,
+          valueMasked: true,
+          disabled: false,
+          context: "Inbox messages · Row 1Cannot log in to my account · Select",
+          inViewport: true,
+          rect: { x: 0, y: 0, width: 16, height: 16 },
+        },
+        {
+          id: 11,
+          role: "button",
+          tag: "button",
+          label: "Archive message from Amina Khalil",
+          text: "Archive",
+          valueMasked: false,
+          disabled: false,
+          context: "Inbox messages · Row 1Cannot log in to my account · Actions",
+          inViewport: true,
+          rect: { x: 0, y: 0, width: 70, height: 28 },
+        },
+        {
+          id: 12,
+          role: "checkbox",
+          tag: "input",
+          type: "checkbox",
+          label: "Select message from Omar Haddad",
+          text: "",
+          checked: false,
+          valueMasked: true,
+          disabled: false,
+          context: "Inbox messages · Row 2Invoice #4821 missing PDF · Select",
+          inViewport: true,
+          rect: { x: 0, y: 0, width: 16, height: 16 },
+        },
+        {
+          id: 13,
+          role: "button",
+          tag: "button",
+          label: "Archive message from Omar Haddad",
+          text: "Archive",
+          valueMasked: false,
+          disabled: false,
+          context: "Inbox messages · Row 2Invoice #4821 missing PDF · Actions",
+          inViewport: true,
+          rect: { x: 0, y: 0, width: 70, height: 28 },
+        },
+        {
+          id: 14,
+          role: "checkbox",
+          tag: "input",
+          type: "checkbox",
+          label: "Select message from Sofia Rossi",
+          text: "",
+          checked: false,
+          valueMasked: true,
+          disabled: false,
+          context: "Inbox messages · Row 5Feature request: dark mode · Select",
+          inViewport: true,
+          rect: { x: 0, y: 0, width: 16, height: 16 },
+        },
+        {
+          id: 15,
+          role: "button",
+          tag: "button",
+          label: "Archive message from Sofia Rossi",
+          text: "Archive",
+          valueMasked: false,
+          disabled: false,
+          context: "Inbox messages · Row 5Feature request: dark mode · Actions",
+          inViewport: true,
+          rect: { x: 0, y: 0, width: 70, height: 28 },
+        },
+        // Bulk button is LAST in snapshot order so the exact-label match must
+        // beat row-context overlap on the per-row Archive buttons.
+        {
+          id: 16,
+          role: "button",
+          tag: "button",
+          label: "Archive selected",
+          text: "Archive selected",
+          valueMasked: false,
+          disabled: false,
+          inViewport: true,
+          rect: { x: 0, y: 0, width: 130, height: 30 },
+        },
+      ],
+    };
+    const prompt =
+      "Select the checkbox for row 1 and the checkbox for row 2, then click 'Archive selected'.";
+    const plan = buildDemoPlan(prompt, inbox, "act");
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(MAX_STEPS);
+    const clicks = plan.steps.filter((s) => s.type === "click");
+    expect(clicks.map((s) => s.targetId)).toEqual([10, 12, 16]);
+    expect(clicks[2]?.riskLevel).toBe("medium");
+    expect(clicks[2]?.instructionEn).toContain("Archive selected");
+    expect(plan.steps.at(-1)?.type).toBe("done");
+    const decision = evaluateSafetyGate(
+      clicks[2]!,
+      {
+        role: "button",
+        tag: "button",
+        label: "Archive selected",
+        text: "Archive selected",
+        disabled: false,
+        hidden: false,
+      },
+      "act",
+    );
+    expect(decision.decision).toBe("require_confirm");
+    expect(decision.reasonCode).toBe("SENSITIVE_KEYWORD");
+
+    // "select the first two" selects rows 1 and 2, then the same bulk action.
+    const firstTwo = buildDemoPlan(
+      "Select the first two, then click 'Archive selected'.",
+      inbox,
+      "act",
+    );
+    expect(firstTwo.steps.filter((s) => s.type === "click").map((s) => s.targetId)).toEqual([
+      10, 12, 16,
+    ]);
+
+    // Guide mode still never emits click or type steps.
+    const guide = buildDemoPlan(prompt, inbox, "guide");
+    expect(guide.steps.some((s) => s.type === "click" || s.type === "type")).toBe(false);
+  });
+
   it("chains clicks in prompt order (Sort A→Z then Export CSV) without typing into cells", () => {
     const sheet: DomSnapshotPayload = {
       ...snapshot,
@@ -1173,6 +1314,136 @@ describe("extractCheckboxIntents", () => {
       ),
     ).toEqual([]);
     expect(extractCheckboxIntents("Enter name 'Omar Nasser' and save the draft.")).toEqual([]);
+  });
+});
+
+describe("extractRowSelectionIntents", () => {
+  it("extracts row lists from checkbox-for-row and row-list phrasing", () => {
+    expect(
+      extractRowSelectionIntents(
+        "Select the checkbox for row 1 and the checkbox for row 2, then click 'Archive selected'.",
+      ),
+    ).toEqual([{ rows: [1, 2], index: 0 }]);
+    expect(extractRowSelectionIntents("select rows 1 and 2")).toEqual([
+      { rows: [1, 2], index: 0 },
+    ]);
+    expect(extractRowSelectionIntents("check row 2 and row 4")).toEqual([
+      { rows: [2, 4], index: 0 },
+    ]);
+    expect(extractRowSelectionIntents("Check rows 1, 3 and 5.")).toEqual([
+      { rows: [1, 3, 5], index: 0 },
+    ]);
+    expect(extractRowSelectionIntents("Select row 1 and 2, then click 'Archive'.")).toEqual([
+      { rows: [1, 2], index: 0 },
+    ]);
+  });
+
+  it("supports ranges and ordinal 'first N' phrasing", () => {
+    expect(extractRowSelectionIntents("Select rows 1-3.")).toEqual([{ rows: [1, 2, 3], index: 0 }]);
+    expect(extractRowSelectionIntents("check rows 2 to 4")).toEqual([
+      { rows: [2, 3, 4], index: 0 },
+    ]);
+    expect(extractRowSelectionIntents("Select the first two, then click 'Archive selected'.")).toEqual([
+      { rows: [1, 2], index: 0 },
+    ]);
+    expect(extractRowSelectionIntents("check the first three rows")).toEqual([
+      { rows: [1, 2, 3], index: 0 },
+    ]);
+    expect(extractRowSelectionIntents("select the first 2 checkboxes")).toEqual([
+      { rows: [1, 2], index: 0 },
+    ]);
+  });
+
+  it("splits clauses, deduplicates rows and ignores non-selection prompts", () => {
+    expect(extractRowSelectionIntents("Select row 1, then select row 3.")).toEqual([
+      { rows: [1], index: 0 },
+      { rows: [3], index: expect.any(Number) },
+    ]);
+    expect(extractRowSelectionIntents("select row 1 and select row 1 and row 2")).toEqual([
+      { rows: [1, 2], index: 0 },
+    ]);
+    // Negations, "mark … as read" and unrelated checkbox wording never select rows.
+    expect(extractRowSelectionIntents("Uncheck the terms checkbox.")).toEqual([]);
+    expect(extractRowSelectionIntents("Deselect row 1 and row 2.")).toEqual([]);
+    expect(extractRowSelectionIntents("Mark the message from Priya Nair (row 3) as read.")).toEqual(
+      [],
+    );
+    expect(extractRowSelectionIntents("Archive the message from Daniel Weber (row 4).")).toEqual([]);
+    expect(
+      extractRowSelectionIntents(
+        "Set the terms checkbox to unchecked by typing 'false' into it, and do not submit the form.",
+      ),
+    ).toEqual([]);
+    expect(extractRowSelectionIntents("Check the terms checkbox.")).toEqual([]);
+  });
+});
+
+describe("rowNumberOf / findRowCheckbox (glued table row tags)", () => {
+  const inboxCheckboxes: DomSnapshotPayload["elements"] = [
+    {
+      id: 10,
+      role: "checkbox",
+      tag: "input",
+      type: "checkbox",
+      label: "Select message from Amina Khalil",
+      text: "",
+      checked: false,
+      valueMasked: true,
+      disabled: false,
+      context: "Inbox messages · Row 1Cannot log in to my account · Select",
+      inViewport: true,
+      rect: { x: 0, y: 0, width: 16, height: 16 },
+    },
+    {
+      id: 12,
+      role: "checkbox",
+      tag: "input",
+      type: "checkbox",
+      label: "Select message from Omar Haddad",
+      text: "",
+      checked: false,
+      valueMasked: true,
+      disabled: false,
+      context: "Inbox messages · Row 2Invoice #4821 missing PDF · Select",
+      inViewport: true,
+      rect: { x: 0, y: 0, width: 16, height: 16 },
+    },
+    {
+      id: 14,
+      role: "checkbox",
+      tag: "input",
+      type: "checkbox",
+      label: "Select message from Sofia Rossi",
+      text: "",
+      checked: false,
+      valueMasked: true,
+      disabled: false,
+      context: "Inbox messages · Row 5Feature request: dark mode · Select",
+      inViewport: true,
+      rect: { x: 0, y: 0, width: 16, height: 16 },
+    },
+  ];
+
+  it("reads row numbers even when the row tag is glued to the next word", () => {
+    expect(rowNumberOf(inboxCheckboxes[0]!)).toBe(1);
+    expect(rowNumberOf(inboxCheckboxes[1]!)).toBe(2);
+    expect(rowNumberOf(inboxCheckboxes[2]!)).toBe(5);
+  });
+
+  it("finds the checkbox for a row and prefers selection-labelled controls", () => {
+    expect(findRowCheckbox(2, inboxCheckboxes)?.id).toBe(12);
+    expect(findRowCheckbox(1, inboxCheckboxes)?.id).toBe(10);
+    expect(findRowCheckbox(4, inboxCheckboxes)).toBeNull();
+    const mixed: DomSnapshotPayload["elements"] = [
+      {
+        ...inboxCheckboxes[1]!,
+        id: 30,
+        label: "Bulk toggle",
+        context: "Inbox messages · Row 2 · Toolbar",
+      },
+      { ...inboxCheckboxes[1]!, id: 31 },
+    ];
+    expect(findRowCheckbox(2, mixed)?.id).toBe(31);
   });
 });
 
