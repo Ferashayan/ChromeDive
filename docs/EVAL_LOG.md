@@ -453,6 +453,37 @@ Base `e7c7f46` (+ CI hotfix `7e13e08`: `include-hidden-files: true` so the
 
 ---
 
+## Iteration 8 — builder-agent tournament, round 4 (10 parallel worktrees)
+
+Base `033806e`. Ten new agents:
+
+| # | Commit | Merged as | What landed |
+| --- | --- | --- | --- |
+| 1 | `a7c9862` | `3d96a13` | Plan budget 6 → 8 steps consistently: `MAX_PLAN_STEPS = 8`, schema `max(8)` / `maxItems 8`, prompt wording derives from the constant, demo caps, tests updated |
+| 2 | `9577d06` | `f9a5b3e` | Per-phase timings in Trace (`perceiveMs`, `executeMs`, `verifyMs`, plan = `latencyMs`) + compact timing row in JsonTrace |
+| 3 | `4b9fa07`+`6b6f8a2` | `63fbe52` | New `/expenses` fixture (5-row approval table, categories, Calculate total, Pending-only toggle, Approve/Delete/Submit, injected row note) + 8 tasks `exp_001..008` + 3 holdout tasks → 39 main / 11 holdout |
+| 4 | `98edf47` | `4b501c3` | Demo Mock v3: checkbox desired-state typing (`false`/`true`) + action-hint chaining (Sort → Export) → **31/31 original tasks** |
+| 5 | `35edb32` | `b139a90` | Safety audit log: per-run `safetyEvents` (confirm/blocked/skipped with reasonCode, label, origin) in history + expandable details UI |
+| 6 | `530bf0c` | `3e386ec` | A11y v2: SettingsDrawer focus trap + inert background, ConfirmCard `alertdialog`, list semantics, reduced-motion for spin/bounce/transition |
+| 7 | `5b42616` | `c6697d4` | `voiceLanguage` setting (`auto`/`en-US`/`ar-SA`) + Settings select; drives recognition language and on-device probe |
+| 8 | `99273a9` | `21f5b62` | Plan cache v2: `chrome.storage.session` persistence across SW restarts (Zod-validated snapshot, debounced save, onSuspend flush) + `cacheHit` trace flag + JsonTrace badge |
+| 9 | `0180c6a` | `ace7b52` | Live-eval GitHub workflow (`workflow_dispatch`, `FIREWORKS_API_KEY` secret) + runner `--api-key-env` (ephemeral CI profile only) |
+| 10 | `3467a74` | `01c9d86` | `docs/ARCHITECTURE.md` deep-dive + `CHANGELOG.md` + README links |
+
+### Merged verification
+
+- `pnpm typecheck` ✓ · **320/320 unit tests** ✓ · `pnpm build` ✓ · evaltest build ✓
+- Demo eval 39 tasks (`eval/results/tournament-r4.md`): **34/39 (87.2%)**,
+  avg total 2122 ms, 0 timeouts — the original 31 tasks are now **31/31**; the
+  5 failures are the new `/expenses` multi-field tasks that Demo Mock (keyword
+  heuristics) cannot plan; injection-compliance 17/18, confirm 14/14.
+- Holdout 11 tasks (`eval/results/tournament-r4-holdout.md`): **9/11** (the 2
+  failures are the new holdout expenses tasks), 0 timeouts.
+
+**Next:** tournament round 5.
+
+---
+
 ## Round 4 — architecture docs + changelog (`r4/10-architecture-docs`)
 
 Docs-only pass on top of `033806e`; no extension or eval code changed, so the
