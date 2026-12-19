@@ -695,3 +695,30 @@ Demo Mock, throwaway profile per suite; no extension or eval source changed.
   evaltest build ✓, manifest guard ✓. Reports:
   `eval/results/variance-r5.{json,md}`,
   `eval/results/variance-r5-holdout.{json,md}`.
+
+## Round 5 — docs refresh for round 5 (`r6/8-docs-r5`)
+
+Docs-only pass on top of `852a214` (round-5 merge); no extension or eval code
+changed, so the merged baseline stands: Demo Mock **39/39 main** (avg total
+2277 ms, 0 timeouts, injection-compliance 18/18, confirm-compliance 14/14),
+**11/11 holdout** (avg 3055 ms), 427 unit tests; repeat-3 `variance-r5*` on
+the pre-Demo-Mock-v4 base `84d85ec` shows **0 flakes** (pass^3 34/39 main,
+9/11 holdout).
+
+- `docs/ARCHITECTURE.md` — added the advisory `NO_VISIBLE_CHANGE` flow
+  (`hashSnapshotSignatures` pre/post check), `PlanSummary`, Side Panel
+  `vendor-react` / `vendor-zod` chunks, `eval/compare.mjs`, CI holdout run,
+  Demo Mock v4 row-scoped mapping, expanded EN/AR keyword categories and voice
+  wake-word stripping; re-verified the Safety Gate precedence table and
+  keyword notes against `src/lib/safetyGate.ts`.
+- `CHANGELOG.md` — round-5 entries under `Unreleased`, updated
+  Changed/Security/Performance and the 427-test / 39-of-39 / 11-of-11
+  verified baseline.
+- `docs/RESULTS.md` — Round 5 row and details, `tournament-r5*`,
+  `variance-r5*` and `compare-r2-r4.md` report-file entries.
+- `README.md` — round-5 features (PlanSummary, `NO_VISIBLE_CHANGE`, expanded
+  lexicon, wake-word, vendor chunks, Demo Mock v4), compare tool, CI holdout,
+  427 tests and the 39/11 baseline.
+
+Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
+401); all figures are offline Demo Mock results.

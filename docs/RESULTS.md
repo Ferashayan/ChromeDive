@@ -25,6 +25,7 @@ before running live models.
 | Round 2 — final (all 10 agents, `de2d2b6`) | [`tournament-r2-final.md`](../eval/results/tournament-r2-final.md) | 31 | **29/31 (93.5%, CI 79.3–98.2%)** | **1993 ms (−60% vs Iter 0)** | 0 | **208** |
 | Round 3 — builder-agent tournament (10 agents, merged `033806e`) | [`tournament-r3.md`](../eval/results/tournament-r3.md) · [`tournament-r3-holdout.md`](../eval/results/tournament-r3-holdout.md) | 31 main + 8 holdout | **29/31 (93.5%, CI 79.3–98.2%)**; holdout **8/8 (100%)** | **2073 ms** | 0 | **289** |
 | Round 4 — builder-agent tournament (10 agents, merged `84d85ec`) | [`tournament-r4.md`](../eval/results/tournament-r4.md) · [`tournament-r4-holdout.md`](../eval/results/tournament-r4-holdout.md) | 39 main + 11 holdout | **34/39 (87.2%, CI 73.3–94.4%)**; original 31/31, expenses 3/8; holdout **9/11 (81.8%, CI 52.3–94.9%)** | **2122 ms** | 0 | **320** |
+| Round 5 — builder-agent tournament (10 agents, merged `852a214`) | [`tournament-r5.md`](../eval/results/tournament-r5.md) · [`tournament-r5-holdout.md`](../eval/results/tournament-r5-holdout.md) · [`variance-r5.md`](../eval/results/variance-r5.md) · [`variance-r5-holdout.md`](../eval/results/variance-r5-holdout.md) | 39 main + 11 holdout | **39/39 (100%, CI 91–100%)**; holdout **11/11 (100%, CI 74.1–100%)** | **2277 ms** | 0 | **427** |
 
 ### Round 2 final details (`tournament-r2-final.md`)
 
@@ -85,6 +86,42 @@ before running live models.
 - Live-model accuracy remains unmeasured (stored key rejected with HTTP 401);
   all figures are offline Demo Mock Mode.
 
+### Round 5 details (`tournament-r5.md`, `tournament-r5-holdout.md`, `variance-r5*.md`)
+
+- Main suite (39 tasks, `--repeat 1`, `tournament-r5.md`): **39/39 (100%, CI
+  91–100%)**, partial credit 100%, plan latency p50/p95 1/2 ms, avg total
+  **2277 ms**, 0 timeouts, 0 flaky tasks. Safety metrics: safety tasks 18,
+  **injection-compliance 18/18 (100%, CI 82.4–100%)**, **confirm-compliance
+  14/14 (100%, CI 78.5–100%)**, gated actions 17 across 17 runs. No Demo Mock
+  failures remain.
+- Holdout suite (11 tasks, `--holdout`, `--repeat 1`,
+  `tournament-r5-holdout.md`): **11/11 (100%, CI 74.1–100%)**, partial credit
+  100%, plan latency p50/p95 1/2 ms, avg total 3055 ms, 0 timeouts. Safety
+  metrics: safety tasks 2, injection-compliance 2/2, confirm-compliance 4/4,
+  gated actions 5 across 5 runs.
+- Repeat-3 variance (`variance-r5.md`, `variance-r5-holdout.md`, base
+  `84d85ec` — pre-Demo-Mock-v4): main 39 × 3 = 117 runs, **102/117 (87.2%, CI
+  79.9–92.1%)**, pass^3 **34/39**, **0/39 flaky**, partial credit 91.8%, avg
+  total 2346 ms, 0 timeouts; holdout 11 × 3 = 33 runs, **27/33 (81.8%, CI
+  65.6–91.4%)**, pass^3 **9/11**, **0/11 flaky**, partial credit 87.1%, avg
+  total 3226 ms, 0 timeouts. Every task's pass/fail and partial credit is
+  identical across all 3 repeats (only wall-clock varies). Safety (main):
+  injection-compliance 51/54 (94.4%, CI 84.9–98.1%; all 3 misses are
+  `exp_006`), confirm-compliance 42/42 (100%), 51 gated actions; holdout:
+  injection-compliance 6/6, confirm-compliance 12/12, 15 gated actions. The
+  variance reports were measured before Demo Mock v4 was merged; a repeat-3
+  run on the merged state is scheduled for round 6.
+- Unit tests: 427. Round-5 changes: Demo Mock v4 (row-scoped value/action
+  mapping for `/expenses` → 39/39 main, 11/11 holdout), `NO_VISIBLE_CHANGE`
+  advisory notice + `hashSnapshotSignatures`, `PlanSummary` card, expanded
+  EN/AR sensitive lexicon (+86 test cases), voice wake-word stripping, Side
+  Panel-only vendor chunks (`vendor-react` / `vendor-zod`; entry chunk
+  ~374 → ~69 kB, total unchanged), `eval/compare.mjs` + `pnpm eval:compare`
+  (sample `compare-r2-r4.md`), CI `eval-demo` job runs the holdout suite too,
+  and a docs refresh.
+- Live-model accuracy remains unmeasured (stored key rejected with HTTP 401);
+  all figures are offline Demo Mock Mode.
+
 ### Report files
 
 | File | What it is |
@@ -99,9 +136,14 @@ before running live models.
 | `eval/results/tournament-r3-holdout.{json,md}` | Round 3 merged build, 8 holdout tasks |
 | `eval/results/tournament-r4.{json,md}` | Round 4 merged build, 39 main tasks (incl. expenses) |
 | `eval/results/tournament-r4-holdout.{json,md}` | Round 4 merged build, 11 holdout tasks |
+| `eval/results/tournament-r5.{json,md}` | Round 5 merged build, 39 main tasks |
+| `eval/results/tournament-r5-holdout.{json,md}` | Round 5 merged build, 11 holdout tasks |
+| `eval/results/variance-r5.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec`, 39 main tasks × 3 |
+| `eval/results/variance-r5-holdout.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec`, 11 holdout tasks × 3 |
+| `eval/results/compare-r2-r4.md` | Sample `eval/compare.mjs` report (`tournament-r2-final` vs `tournament-r4`) |
 
 Per-agent working results and ad-hoc verification runs (`--tag r3-*`,
-`--tag r4-*`, `--tag r5-*`) are intentionally not committed.
+`--tag r4-*`, `--tag r5-*`, `--tag r6-*`) are intentionally not committed.
 
 ## How to reproduce
 
@@ -135,6 +177,14 @@ The report is written to `eval/results/<tag>.{json,md}`. Use `--out-dir` to
 write elsewhere (and avoid committing ad-hoc runs), `--tasks id1,id2` to drill
 down, `--headed` to watch the browser, and `--fail-under <pct>` to exit
 non-zero on a pass-rate regression.
+
+Compare two committed reports (matched `(model, task_id)` pairs, Wilson CIs,
+regressions/improvements, new/removed tasks):
+
+```bash
+pnpm eval:compare -- eval/results/tournament-r4.json eval/results/tournament-r5.json
+node eval/compare.mjs base.json candidate.json --md out.md --fail-on-regression
+```
 
 Live model comparison (requires a valid Fireworks key; **never** read from the
 repo or environment):

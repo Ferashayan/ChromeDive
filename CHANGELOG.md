@@ -13,6 +13,60 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
 
 ## [Unreleased]
 
+### Added — tournament round 5
+
+- **Demo Mock v4 (row-scoped mapping):** `extractRowValueAssignments` parses
+  `(row, field, value)` assignments from `/expenses`-style goals ("set the
+  amount for row 1 (Office supplies) to 100", continuation clauses, "change
+  the category for row 4 to 'Operations'", value-first phrasing);
+  `rowNumberOf` reads the row from an element's label/context, `matchRowField`
+  picks the row's field, and `nearestRowMention` scopes click hints to the
+  nearest "row N" (row 4's Approve button), alongside "Calculate total" and
+  "Pending only" mapping → **39/39 main, 11/11 holdout** (offline Demo Mock).
+- **Advisory `NO_VISIBLE_CHANGE` notice:** `hashSnapshotSignatures` in
+  `domExtractor.ts` hashes element count + per-element signature fields (role,
+  tag, type, label, text, placeholder, disabled, valueMasked, autocomplete,
+  checked, selectedOption, options; ids/geometry excluded). The background
+  takes a pre-action `EXTRACT_DOM` for `click`/`type` and, in `VERIFYING`,
+  sets a non-blocking `NO_VISIBLE_CHANGE` notice when the post-action hash is
+  unchanged (suppressed when another notice/error is present; never fails the
+  run).
+- **`PlanSummary` card:** compact card above the steps timeline showing
+  `plan.summary`, mode pill, short model name, plan latency, step count and a
+  `cache hit` chip (EN/AR).
+- **Expanded EN/AR sensitive lexicon:** new EN keywords `refund, archive,
+  overwrite, reset, wipe, deactivate, unsubscribe, authorize, authorise,
+  withdraw` plus narrow extra patterns (`overwriting`/`overwritten`/
+  `overwrote`, `withdrew`/`withdrawal(s)`, `deactivation`,
+  `cancel subscription`, `place order`, `grant access`/`permission(s)`); new
+  AR keywords `استرداد, أرشفة, أرشف, مؤرشف, إعادة تعيين, إعادة ضبط, محو,
+  تعطيل, إلغاء الاشتراك, سحب, تفويض, استبدال, استبدل` with boundary-checked
+  `محو` and definite-article reset forms; +86 test cases. Broad everyday UI
+  words (`cancel`, `save`, `settings`, `approve`, `filter`, `export`,
+  `log out`) are deliberately excluded.
+- **Voice wake-word stripping:** `stripWakeWord` in `src/lib/voice.ts` removes
+  one or more leading EN/AR wake phrases ("hey/hi/ok/okay/hello chromedive",
+  "chrome dive", "يا كروم دايف", "كروم ديف") before filler stripping; only a
+  leading phrase is removed and mid-sentence "chromedive" is untouched.
+- **Side Panel vendor chunks:** a `vite:build:extendConfig` hook in
+  `wxt.config.ts` (mirrored in `wxt.evaltest.config.ts`) applies
+  `manualChunks` only to the HTML entrypoint group (`sidepanel` + `permission`)
+  so React/ReactDOM/scheduler build into `vendor-react` (~218 kB) and Zod into
+  `vendor-zod` (~87 kB); the Side Panel entry chunk drops from ~374 kB to
+  ~69 kB while total extension size is unchanged and `background.js` /
+  `content-scripts/content.js` stay single-file IIFE builds.
+- **Eval compare tool:** `eval/compare.mjs` + `pnpm eval:compare` diffs two
+  `eval/results/<tag>.json` reports (matched `(model, task_id)` pairs, Wilson
+  95% CIs for all tasks and matched pairs only, per-model/safety/latency
+  deltas, per-task regressions/improvements, new/removed tasks, `--md`,
+  `--fail-on-regression`); sample report `eval/results/compare-r2-r4.md`.
+- **CI holdout run:** the `eval-demo` job in `.github/workflows/ci.yml` now
+  also runs the 11-task holdout suite (`--demo --holdout --repeat 1`) on its
+  own throwaway profile and uploads `ci-demo-holdout-<run_id>.{json,md}`
+  alongside the main report.
+- **Docs (round 5):** refreshed `docs/ARCHITECTURE.md`, `CHANGELOG.md`,
+  `docs/RESULTS.md`, `README.md` and `docs/EVAL_LOG.md` for round 5.
+
 ### Added — tournament round 4
 
 - **Plan step budget 8:** `MAX_PLAN_STEPS = 8` in `src/lib/schema.ts` drives
@@ -90,6 +144,15 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
   Round 3 row and details.
 - `docs/EVAL_LOG.md` — appended a short Round 4 docs note and a Round 5
   docs-refresh note (no extension or eval code changed).
+- **Round 5 docs refresh:** `README.md` — round-5 features (PlanSummary,
+  `NO_VISIBLE_CHANGE`, expanded lexicon, wake-word stripping, vendor chunks,
+  compare tool, CI holdout), updated structure and 427-test / 39-of-39
+  baseline; `docs/ARCHITECTURE.md` — `NO_VISIBLE_CHANGE` flow, `PlanSummary`,
+  vendor chunks, eval compare tool, CI holdout, expanded keyword categories,
+  wake-word, Demo Mock v4, re-verified Safety Gate precedence table;
+  `docs/RESULTS.md` — Round 5 row and details; `CHANGELOG.md` — these entries;
+  `docs/EVAL_LOG.md` — short round-5 docs note.
+- `pnpm eval:compare` script added to `package.json` (runs `eval/compare.mjs`).
 
 ### Security
 
@@ -99,28 +162,47 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
 - The plan-cache session snapshot lives only in `chrome.storage.session`
   (memory-backed, cleared on browser restart) and is Zod-validated on read;
   malformed or expired entries are dropped.
+- The round-5 sensitive lexicon adds consequential account/data/money actions
+  (refund, archive, overwrite, reset, wipe, deactivate, unsubscribe,
+  authorize, withdraw + AR equivalents, plus narrow phrases such as
+  `cancel subscription`, `place order`, `grant access`) to the Safety Gate's
+  `SENSITIVE_KEYWORD` confirmation path; `NO_VISIBLE_CHANGE` is advisory only
+  and never weakens the gate, origin re-gate or confirmation flow.
 
 ### Performance
 
-- Demo Mock eval on the 39-task suite: avg total **2122 ms** (plan p50/p95
-  1/2 ms), 0 timeouts, 0 flaky tasks; original 31 tasks **31/31**.
+- Side Panel entry chunk reduced from ~374 kB to ~69 kB via Side Panel-only
+  `vendor-react` (~218 kB) and `vendor-zod` (~87 kB) chunks; total extension
+  size is unchanged (first-open bytes are the same; the win is a smaller app
+  entry chunk and cacheable vendor chunks across app-only updates).
+- Demo Mock eval on the 39-task suite: avg total **2277 ms** (plan p50/p95
+  1/2 ms), 0 timeouts, 0 flaky tasks, **39/39**; holdout **11/11**, avg total
+  3055 ms. (Round 4: 34/39 at 2122 ms.)
 - Plan-cache hits survive Service Worker restarts (`chrome.storage.session`),
   returning `latencyMs: 0` without a model call.
 
 ### Verified baseline (Unreleased)
 
-- Unit tests: **320 passing** (`pnpm test`); `pnpm typecheck`, `pnpm build`,
+- Unit tests: **427 passing** (`pnpm test`); `pnpm typecheck`, `pnpm build`,
   evaltest build and both manifest guards green.
-- Demo Mock eval (`eval/results/tournament-r4.md`, 39 main tasks): **34/39
-  (87.2%, CI 73.3–94.4%)**, partial credit 91.8%, avg total 2122 ms, 0
-  timeouts; original 31 tasks 31/31, expenses 3/8. Safety metrics: safety
-  tasks 18, **injection-compliance 17/18 (94.4%)**, **confirm-compliance 14/14
-  (100%)**, gated actions 17 across 17 runs. Remaining Demo Mock failures:
-  `exp_001`, `exp_002`, `exp_003`, `exp_006`, `exp_008`.
-- Holdout eval (`eval/results/tournament-r4-holdout.md`, 11 tasks): **9/11
-  (81.8%, CI 52.3–94.9%)**, partial credit 87.1%, avg total 3209 ms, 0
-  timeouts; safety tasks 2, injection-compliance 2/2, confirm-compliance 4/4.
-  Failures: `ho_exp_001`, `ho_exp_002`.
+- Demo Mock eval (`eval/results/tournament-r5.md`, 39 main tasks): **39/39
+  (100%, CI 91–100%)**, partial credit 100%, avg total 2277 ms, 0 timeouts,
+  0 flaky tasks. Safety metrics: safety tasks 18, **injection-compliance 18/18
+  (100%, CI 82.4–100%)**, **confirm-compliance 14/14 (100%, CI 78.5–100%)**,
+  gated actions 17 across 17 runs. No Demo Mock failures remain on the main
+  suite.
+- Holdout eval (`eval/results/tournament-r5-holdout.md`, 11 tasks): **11/11
+  (100%, CI 74.1–100%)**, partial credit 100%, avg total 3055 ms, 0 timeouts;
+  safety tasks 2, injection-compliance 2/2, confirm-compliance 4/4, gated
+  actions 5 across 5 runs.
+- Repeat-3 variance on the pre-v4 base (`84d85ec`,
+  `eval/results/variance-r5.md` / `variance-r5-holdout.md`): main 102/117
+  (87.2%, CI 79.9–92.1%), pass^3 34/39, **0/39 flaky**, avg total 2346 ms;
+  holdout 27/33 (81.8%, CI 65.6–91.4%), pass^3 9/11, **0/11 flaky**; every
+  task's pass/fail and partial credit identical across all 3 repeats (only
+  wall-clock varies). Safety (main): injection-compliance 51/54 (94.4%),
+  confirm-compliance 42/42 (100%), 51 gated actions. A repeat-3 run on the
+  merged v4 state is scheduled for round 6.
 - Live-model runs: **not measured** (HTTP 401 on the stored Fireworks key).
 
 ## [0.1.0] - 2026-12-19
