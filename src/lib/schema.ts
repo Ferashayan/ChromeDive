@@ -89,7 +89,13 @@ export const DomElementSnapshotSchema = z.strictObject({
   inDialog: z.boolean().optional(),
   /** Whether the element's rect intersects the viewport at snapshot time. */
   inViewport: z.boolean().optional(),
-  rect: RectSchema,
+  /**
+   * Optional element geometry. The extractor no longer emits it (only
+   * `inViewport` is derived from it; the background never reads rects, and
+   * omitting them shrinks every EXTRACT_DOM payload by ~20%). Kept optional so
+   * older payloads and test fixtures that still carry `rect` stay valid.
+   */
+  rect: RectSchema.optional(),
 });
 export type DomElementSnapshot = z.infer<typeof DomElementSnapshotSchema>;
 

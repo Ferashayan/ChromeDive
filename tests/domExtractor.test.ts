@@ -419,7 +419,7 @@ describe("hashSnapshotSignatures (no-visible-change detection)", () => {
     const moved = snaps().map((s, i) => ({
       ...s,
       id: s.id + 100 + i,
-      rect: { ...s.rect, x: s.rect.x + 40, y: s.rect.y + 40 },
+      ...(s.rect ? { rect: { ...s.rect, x: s.rect.x + 40, y: s.rect.y + 40 } } : {}),
     }));
     expect(hashSnapshotSignatures(moved)).toBe(a);
   });
@@ -565,5 +565,26 @@ describe("DomSnapshotPayloadSchema snapshotGen", () => {
     expect(DomSnapshotPayloadSchema.safeParse({ ...payload, snapshotGen: -1 }).success).toBe(false);
     expect(DomSnapshotPayloadSchema.safeParse({ ...payload, snapshotGen: 1.5 }).success).toBe(false);
     expect(DomSnapshotPayloadSchema.safeParse({ ...payload, snapshotGen: "2" }).success).toBe(false);
+  });
+
+  it("accepts elements with or without rect (rect is optional / no longer emitted)", () => {
+    const element = {
+      id: 1,
+      role: "button",
+      tag: "button",
+      label: "Save",
+      text: "Save",
+      valueMasked: false,
+      disabled: false,
+    };
+    expect(
+      DomSnapshotPayloadSchema.safeParse({ ...payload, elements: [element] }).success,
+    ).toBe(true);
+    expect(
+      DomSnapshotPayloadSchema.safeParse({
+        ...payload,
+        elements: [{ ...element, rect: { x: 0, y: 0, width: 10, height: 10 } }],
+      }).success,
+    ).toBe(true);
   });
 });

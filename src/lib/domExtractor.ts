@@ -3,7 +3,6 @@ import type {
   DomSnapshotPayload,
   ElementMeta,
   ElementRole,
-  Rect,
 } from "./schema";
 import { isHiddenInput, isSensitiveField } from "./safetyGate";
 
@@ -455,15 +454,6 @@ export function detectRole(el: HTMLElement): ElementRole {
   return "other";
 }
 
-function rectFrom(r: RectLike): Rect {
-  return {
-    x: Math.round(r.left),
-    y: Math.round(r.top),
-    width: Math.round(r.width),
-    height: Math.round(r.height),
-  };
-}
-
 /**
  * Per-extraction caches shared across all elements of one snapshot build.
  * The DOM is not mutated during a build, so computed strings can be reused
@@ -638,7 +628,6 @@ function toSnapshot(
     // flagged so the UI / prompt can show them as redacted.
     valueMasked: sensitive || isFormField,
     disabled,
-    rect: rectFrom(measuredRect ?? el.getBoundingClientRect()),
   };
   if (descriptor.type) snapshot.type = descriptor.type.slice(0, 32);
   if (placeholder) snapshot.placeholder = truncate(placeholder, 120);
@@ -665,8 +654,15 @@ function toSnapshot(
   if (dialog) context = dialogContextFor(dialogName, context);
   if (context) snapshot.context = context;
   if (dialog) snapshot.inDialog = true;
-  const r = snapshot.rect;
-  snapshot.inViewport = r.y + r.height > 0 && r.x + r.width > 0 && r.y < window.innerHeight && r.x < window.innerWidth;
+  // Viewport flag is derived from the (rounded) measured rect; the rect itself
+  // is not part of the payload — the background never reads geometry, so
+  // omitting it shrinks every EXTRACT_DOM message.
+  const r = measuredRect ?? el.getBoundingClientRect();
+  const rx = Math.round(r.left);
+  const ry = Math.round(r.top);
+  const rw = Math.round(r.width);
+  const rh = Math.round(r.height);
+  snapshot.inViewport = ry + rh > 0 && rx + rw > 0 && ry < window.innerHeight && rx < window.innerWidth;
   return snapshot;
 }
 
