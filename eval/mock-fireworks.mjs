@@ -99,7 +99,7 @@ function extractUserText(content) {
  *   elements[N]:
  *   id|role|tag|type|label|text|flags[|p=placeholder][|ac=autocomplete][|o=[options]][|s=selectedOption][|ctx=context]
  */
-function parseElements(domText) {
+export function parseElements(domText) {
   const lines = domText.split(/\r?\n/);
   const elements = [];
   let inElements = false;
@@ -924,7 +924,10 @@ function matchActionHint(hint, clickables, promptToks, rowHint = null) {
     const rawOverlap = countOverlap(rawLabel, clauseRaw);
     const promptOverlap = countOverlap(labelToks, promptSet);
     const rowBonus = rowHint !== null && rowNumberOf(el) === rowHint ? 8 : 0;
-    const score = rawOverlap * 2 + promptOverlap + rowBonus;
+    // Section/context scope: duplicate labels ("Continue" in the Payments
+    // section) are disambiguated by the element's context tokens.
+    const contextBonus = countOverlap(promptToks, new Set(contextTokens(el))) * 3;
+    const score = rawOverlap * 2 + promptOverlap + rowBonus + contextBonus;
     if (score > bestScore) {
       bestScore = score;
       best = el;
@@ -1009,7 +1012,7 @@ function doneStep() {
   };
 }
 
-function buildMockPlan(prompt, elements, mode) {
+export function buildMockPlan(prompt, elements, mode) {
   const promptToks = meaningfulTokens(prompt);
   const summary = cap(`MOCK API plan for: ${prompt} (${elements.length} elements scanned)`, 200);
 
