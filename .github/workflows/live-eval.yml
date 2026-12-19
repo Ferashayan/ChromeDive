@@ -1,0 +1,122 @@
+name: Live eval
+
+# Manual-only live model evaluation. Runs the real extension build (evaltest
+# config) against the local fixtures with live Fireworks models, using the
+# FIREWORKS_API_KEY repository secret. The key is seeded by the runner
+# (--api-key-env) into the throwaway profile under $RUNNER_TEMP only; it is
+# never committed, printed, or included in the uploaded reports.
+#
+# Setup: Settings → Secrets and variables → Actions → New repository secret
+#        name: FIREWORKS_API_KEY, value: your Fireworks API key.
+# Trigger: Actions → Live eval → Run workflow (choose models/repeat/tasks).
+
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Comma-separated Fireworks model ids"
+        required: false
+        default: "accounts/fireworks/models/deepseek-v4p1-flash,accounts/fireworks/models/glm-5p3-flash"
+        type: string
+      repeat:
+        description: "Repeats per task"
+        required: false
+        default: "3"
+        type: string
+      tasks_file:
+        description: "Task file(s), comma-separated (e.g. eval/tasks/tasks.json,eval/tasks/holdout.json)"
+        required: false
+        default: "eval/tasks/tasks.json"
+        type: string
+      fail_under:
+        description: "Optional pass-rate threshold (percent, 0-100); leave empty for no gate"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: live-eval-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live-eval:
+    name: Live eval (Fireworks models, headless)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        # Version comes from "packageManager" in package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check FIREWORKS_API_KEY secret
+        # Fail fast with a clear message instead of falling back to Demo Mock.
+        env:
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+        run: |
+          if [ -z "$FIREWORKS_API_KEY" ]; then
+            echo "::error::FIREWORKS_API_KEY repository secret is not set. Add it under Settings → Secrets and variables → Actions → New repository secret, then re-run this workflow."
+            exit 1
+          fi
+
+      - name: Install Chromium for playwright-core
+        # Installs into ~/.cache/ms-playwright, which eval/run.mjs scans on Linux.
+        run: pnpm exec playwright-core install chromium --with-deps
+
+      - name: Build test-only eval extension
+        # wxt.evaltest.config.ts adds host_permissions ["http://127.0.0.1/*"] so
+        # no interactive host-access grant is needed in CI. Never shipped.
+        run: pnpm exec wxt build -c wxt.evaltest.config.ts
+
+      - name: Validate task file(s)
+        env:
+          TASKS_FILE: ${{ inputs.tasks_file }}
+        run: node eval/run.mjs --validate-tasks --tasks-file "$TASKS_FILE"
+
+      - name: Run live eval
+        env:
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          MODELS: ${{ inputs.models }}
+          REPEAT: ${{ inputs.repeat }}
+          TASKS_FILE: ${{ inputs.tasks_file }}
+          FAIL_UNDER: ${{ inputs.fail_under }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/cd-live-profile"
+          EXTRA=()
+          if [ -n "$FAIL_UNDER" ]; then EXTRA+=(--fail-under "$FAIL_UNDER"); fi
+          node eval/run.mjs \
+            --models "$MODELS" \
+            --repeat "$REPEAT" \
+            --tasks-file "$TASKS_FILE" \
+            --ext eval/.output-evaltest/chrome-mv3 \
+            --profile "$RUNNER_TEMP/cd-live-profile" \
+            --api-key-env FIREWORKS_API_KEY \
+            --out-dir eval/results \
+            --tag "live-${{ github.run_id }}" \
+            "${EXTRA[@]}"
+
+      - name: Upload live eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-eval-report-${{ github.run_id }}
+          path: |
+            eval/results/live-${{ github.run_id }}.json
+            eval/results/live-${{ github.run_id }}.md
+          if-no-files-found: warn
+          retention-days: 14

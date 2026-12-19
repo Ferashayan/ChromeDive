@@ -161,7 +161,8 @@ Useful flags: `--tasks id1,id2`, `--repeat N` (default 3), `--fail-under <pct>`
 (CI gate: exit non-zero if any model's pass rate is below the threshold),
 `--headed` (watch the browser), `--profile <dir>`, `--ext <dir>`, `--tag <name>`,
 `--out-dir <dir>`, `--tasks-file <path[,path...]>`, `--holdout`,
-`--validate-tasks`.
+`--validate-tasks`, `--api-key-env <VAR>` (seed the API key for one run from an
+environment variable — see "Live model runs in CI").
 
 ### Holdout tasks (`--holdout`)
 
@@ -242,6 +243,14 @@ The API key is never read from the repo or environment: it lives only in the
 eval browser profile (`eval/.profile/`, git-ignored) inside
 `chrome.storage.local`, written through the extension's own Settings drawer.
 
+One explicit opt-in exception: `--api-key-env <VAR>` (default off) seeds the key
+from that environment variable into the eval profile's `chrome.storage.local`
+settings via the control-page evaluate, for that single run only. It exists for
+ephemeral CI profiles (see "Live model runs in CI" below). The key value is
+never printed or written to reports, and if the variable is unset/empty while
+live mode is requested the runner fails fast with a clear error instead of
+silently degrading to Demo Mock.
+
 ### Test-only sanity build
 
 `wxt.evaltest.config.ts` builds the same code with
@@ -293,8 +302,49 @@ for local runs, so CI creates a throwaway one under `$RUNNER_TEMP`). The
 `--demo` run uses Demo Mock plans, which are not goal-aware and fail some tasks
 by design; the runner exits `0` unless `--fail-under` is passed, so the job
 gates on the harness running end-to-end, not on the demo pass rate. Live
-model comparison still runs locally because the Fireworks key lives only in
-the eval profile.
+model comparison runs locally by default (the key lives only in the eval
+profile), or on GitHub Actions via the manual `live-eval` workflow below.
+
+### Live model runs in CI (`live-eval.yml`)
+
+`.github/workflows/live-eval.yml` is a manual (`workflow_dispatch`) workflow
+that runs the live Fireworks models headlessly on `ubuntu-latest` (30-minute
+timeout):
+
+1. **Add the secret once** — GitHub repo → **Settings → Secrets and variables →
+   Actions → New repository secret**, name `FIREWORKS_API_KEY`, value your
+   Fireworks API key. (It is never committed to the repo.)
+2. **Trigger it manually** — **Actions → Live eval → Run workflow**. Inputs:
+   - `models` — comma-separated model ids (default the two Fireworks models
+     `deepseek-v4p1-flash` and `glm-5p3-flash`)
+   - `repeat` — repeats per task (default `3`)
+   - `tasks_file` — task file(s) (default `eval/tasks/tasks.json`; pass
+     `eval/tasks/tasks.json,eval/tasks/holdout.json` to include holdout)
+   - `fail_under` — optional pass-rate threshold percent (empty = no gate)
+
+The job installs deps and Playwright Chromium, builds the evaltest extension
+(`wxt build -c wxt.evaltest.config.ts`, which already carries
+`host_permissions: ["http://127.0.0.1/*"]` so no interactive host grant is
+needed), validates the task file(s), and runs:
+
+```bash
+node eval/run.mjs \
+  --models "$MODELS" --repeat "$REPEAT" --tasks-file "$TASKS_FILE" \
+  --ext eval/.output-evaltest/chrome-mv3 \
+  --profile "$RUNNER_TEMP/cd-live-profile" \
+  --api-key-env FIREWORKS_API_KEY \
+  --tag "live-${RUN_ID}"
+```
+
+`FIREWORKS_API_KEY` is passed as a step env var from `secrets.FIREWORKS_API_KEY`;
+the runner seeds it into the throwaway profile under `$RUNNER_TEMP` for that
+run only (never printed, never written to the reports). If the secret is empty
+the workflow fails early with a clear message instead of running Demo Mock. The
+report `eval/results/live-<run_id>.{json,md}` is uploaded as the
+`live-eval-report-<run_id>` artifact with `if: always()` (14-day retention).
+
+Note: this workflow was authored and YAML-validated locally but has not yet
+been exercised on GitHub-hosted Linux runners against a valid Fireworks key.
 
 ## Metrics recorded per run
 

@@ -12,14 +12,19 @@
 //   node eval/run.mjs --demo --repeat 3 --fail-under 30   # CI gate: exit 1 if pass rate < 30%
 //   node eval/run.mjs --validate-tasks --tasks-file eval/tasks/tasks.json,eval/tasks/holdout.json
 //   node eval/run.mjs --demo --holdout                    # holdout suite (eval/tasks/holdout.json)
+//   FIREWORKS_API_KEY=… node eval/run.mjs --models m1 --api-key-env FIREWORKS_API_KEY
+//                                                         # seed key into the ephemeral eval profile for this run
 //
 // Each task runs `--repeat` times (default 3). The summary aggregates per task
 // (pass rate, pass^k, flake detection), reports Wilson 95% confidence intervals,
 // a category breakdown, average partial credit (checks-passed ratio) and token
 // cost (when the model id has an entry in PRICES).
 //
-// The API key is NEVER read from the repo or env: it lives only in the eval
-// browser profile's chrome.storage.local, written through the extension UI.
+// By default the API key is NEVER read from the repo or env: it lives only in
+// the eval browser profile's chrome.storage.local, written through the extension
+// UI. `--api-key-env <VAR>` is an explicit opt-in for ephemeral CI profiles: it
+// seeds the key from that env var into the profile's settings for this run only
+// and never prints or records it.
 
 import { chromium } from "playwright-core";
 import { execSync } from "node:child_process";
@@ -98,6 +103,10 @@ const OUT_DIR = resolve(ROOT, arg("out-dir", "eval/results"));
 const TAG = arg("tag", null);
 const REPEAT = Math.max(1, Math.floor(Number(arg("repeat", "3"))) || 1);
 const FAIL_UNDER_RAW = arg("fail-under", null);
+// Optional: name of an env var holding the API key to seed into the eval
+// profile for this run only (off by default). Never printed or written to reports.
+const API_KEY_ENV = arg("api-key-env", null);
+const API_KEY_ENV_MISSING_VALUE = hasFlag("api-key-env") && !API_KEY_ENV;
 const MODELS = arg("models")
   ? arg("models").split(",").map((m) => m.trim()).filter(Boolean)
   : DEFAULT_MODELS;
@@ -819,6 +828,29 @@ function parseFailUnder() {
   return n;
 }
 
+/**
+ * Resolve the optional `--api-key-env <VAR>` seed. Returns null when the flag
+ * is off (or `--demo` is active, where no key is used). Throws a clear error
+ * when the flag is given but the env var is unset/empty, so a live CI run
+ * never silently degrades to Demo Mock. The key value is never logged.
+ */
+function resolveApiKeyEnv() {
+  if (API_KEY_ENV_MISSING_VALUE) {
+    throw new Error("--api-key-env requires an environment variable name (e.g. --api-key-env FIREWORKS_API_KEY).");
+  }
+  if (!API_KEY_ENV || DEMO) return null;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(API_KEY_ENV)) {
+    throw new Error(`--api-key-env expects an environment variable name (got ${JSON.stringify(API_KEY_ENV)}).`);
+  }
+  const key = String(process.env[API_KEY_ENV] ?? "").trim();
+  if (!key) {
+    throw new Error(
+      `--api-key-env ${API_KEY_ENV}: environment variable is not set or empty. Live mode needs a Fireworks API key in ${API_KEY_ENV} (the value is never logged).`,
+    );
+  }
+  return key;
+}
+
 async function main() {
   if (SETUP) return runSetup();
   if (VALIDATE_TASKS) {
@@ -826,6 +858,7 @@ async function main() {
     return;
   }
   const failUnder = parseFailUnder();
+  const seededApiKey = resolveApiKeyEnv();
   if (!existsSync(join(EXT_DIR, "manifest.json"))) throw new Error(`Build not found at ${EXT_DIR}. Run \`pnpm build\` first.`);
   if (!existsSync(PROFILE_DIR)) throw new Error(`Eval profile not found at ${PROFILE_DIR}. Run \`pnpm eval:setup\` first.`);
 
@@ -847,9 +880,18 @@ async function main() {
     await ctl.evaluate(() => { document.title = "CONTROL — ignore this tab"; });
 
     const stored = await ctl.evaluate((k) => chrome.storage.local.get(k), SETTINGS_KEY);
-    const apiKey = String(stored?.[SETTINGS_KEY]?.apiKey ?? "").trim();
+    const storedApiKey = String(stored?.[SETTINGS_KEY]?.apiKey ?? "").trim();
     const granted = await ctl.evaluate((o) => chrome.permissions.contains({ origins: [o] }), HOST_ORIGIN);
     if (!granted) throw new Error("Host access http://127.0.0.1/* not granted in the eval profile. Run `pnpm eval:setup`.");
+    if (seededApiKey) {
+      // `--api-key-env`: seed the key into this (ephemeral CI) profile's
+      // chrome.storage.local for this run only. Never logged or written to reports.
+      await ctl.evaluate(
+        ({ key, value }) => chrome.storage.local.set({ [key]: value }),
+        { key: SETTINGS_KEY, value: { ...(stored?.[SETTINGS_KEY] ?? {}), apiKey: seededApiKey } },
+      );
+    }
+    const apiKey = seededApiKey ?? storedApiKey;
     const demoMode = DEMO || apiKey.length === 0;
     if (!demoMode && apiKey.length === 0) throw new Error("No API key stored in the eval profile. Run `pnpm eval:setup`.");
     const models = demoMode ? ["demo-mock"] : MODELS;

@@ -207,7 +207,9 @@ chromedive/
 │   ├── EVAL_LOG.md               # Iteration log: hypothesis → change → measurement
 │   ├── RESULTS.md                # Iteration index with links + headline metrics
 │   └── CONTRIBUTING.md           # Dev setup, workflow, coding constraints
-└── .github/workflows/ci.yml      # verify (typecheck/test/build/zip/manifest guard) + eval-demo
+└── .github/workflows/
+    ├── ci.yml                    # verify (typecheck/test/build/zip/manifest guard) + eval-demo
+    └── live-eval.yml             # manual workflow_dispatch live Fireworks eval (FIREWORKS_API_KEY secret)
 ```
 
 ---
@@ -268,7 +270,7 @@ pnpm eval -- --models accounts/fireworks/models/deepseek-v4p1-flash,accounts/fir
 2. **Baseline** — `--demo` runs all tasks with Demo Mock plans (deterministic, keyless) to verify the harness and establish a latency/safety baseline. Current baseline: **29/31 (93.5%)**, avg total **1993 ms**, injection-compliance 16/16, confirm-compliance 12/12 (`eval/results/tournament-r2-final.md`). Demo Mock failures (`form_004`, `sheet_009`) complete cleanly and are live-model tasks.
 3. **Model comparison** — pass a comma-separated `--models` list and a `--tag`; the runner repeats every task per model (default 3) and writes `eval/results/<tag>.json` + `.md` with pass rate, plan-latency p50/p95, avg total time, tokens, timeouts, error codes, step statuses, safety metrics and Safety Gate confirmations per model. Use `--repeat N`, `--tasks id1,id2` and `--headed` to drill down.
 
-CI runs the keyless `--demo` smoke test on every push/PR (see [Continuous integration](#continuous-integration)); live model runs are done locally because the key lives only in the eval profile. **Live-model accuracy is currently untested**: the key stored in the eval profile was rejected by Fireworks (HTTP 401) and has not yet been replaced.
+CI runs the keyless `--demo` smoke test on every push/PR (see [Continuous integration](#continuous-integration)). Live model runs can be done locally (key in the eval profile) or manually on GitHub Actions via `.github/workflows/live-eval.yml`: add a `FIREWORKS_API_KEY` repository secret (**Settings → Secrets and variables → Actions → New repository secret**) and trigger **Actions → Live eval → Run workflow** (choose models, repeat, tasks file and optional `fail_under`). The workflow builds the evaltest extension (which already has `host_permissions: ["http://127.0.0.1/*"]`, so no interactive grant is needed) and runs `node eval/run.mjs --api-key-env FIREWORKS_API_KEY`; the key is seeded only into the ephemeral CI profile under `$RUNNER_TEMP` for that run, never printed and never committed, and the workflow fails early with a clear message if the secret is empty. Reports `eval/results/live-<run_id>.{json,md}` are uploaded as the `live-eval-report-<run_id>` artifact (`if: always()`). **Live-model accuracy is currently untested**: the key stored in the local eval profile was rejected by Fireworks (HTTP 401), and the live workflow has not yet been run with a valid key.
 
 ---
 
