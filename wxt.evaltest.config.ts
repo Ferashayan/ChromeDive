@@ -43,6 +43,32 @@ export default defineConfig({
     plugins: [tailwindcss()],
   }),
   hooks: {
+    // Keep in sync with wxt.config.ts: Side Panel-only vendor chunks
+    // (react/react-dom/scheduler + zod) so the eval build exercises the same
+    // chunking as production. Background/content IIFE builds are untouched.
+    "vite:build:extendConfig"(entrypoints, viteConfig) {
+      if (!entrypoints.some((entry) => entry.name === "sidepanel")) return;
+      const manualChunks = (id: string): string | undefined => {
+        if (!id.includes("node_modules")) return undefined;
+        if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+          return "vendor-react";
+        }
+        if (/[\\/]node_modules[\\/]zod[\\/]/.test(id)) {
+          return "vendor-zod";
+        }
+        return undefined;
+      };
+      const rollupOptions = (viteConfig.build ??= {}).rollupOptions;
+      const output = rollupOptions?.output;
+      if (Array.isArray(output)) {
+        for (const options of output) options.manualChunks = manualChunks;
+      } else {
+        viteConfig.build!.rollupOptions = {
+          ...rollupOptions,
+          output: { ...(output ?? {}), manualChunks },
+        };
+      }
+    },
     "build:manifestGenerated"(_wxt, manifest) {
       const war = manifest.web_accessible_resources;
       if (Array.isArray(war) && war.length > 0 && typeof war[0] !== "string") {

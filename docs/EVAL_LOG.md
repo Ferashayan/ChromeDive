@@ -505,3 +505,57 @@ Round 3 baseline stands (31 main tasks, 29/31 Demo Mock, 8/8 holdout, avg
 
 Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
 401); all figures in the docs are offline Demo Mock results.
+
+---
+
+## Iteration 10 (r5/7) vendor chunks (`r5/7-vendor-chunks`)
+
+**Hypothesis:** the Side Panel entry chunk still carries React, ReactDOM,
+scheduler and Zod (~374 kB total). Splitting those libraries into stable
+vendor chunks shrinks the app entry chunk and lets the browser cache the
+vendor chunks across app-only updates.
+
+**Changed (`wxt.config.ts`, `wxt.evaltest.config.ts` — config only):** WXT
+builds entrypoint groups separately: `background` and `content` are
+single-file IIFE lib builds, while HTML pages (`sidepanel` + `permission`) are
+one multi-page ESM build. A WXT `vite:build:extendConfig` hook therefore adds
+a function-form `manualChunks` **only** when the group contains `sidepanel`,
+returning `vendor-react` for `node_modules/{react,react-dom,scheduler}/` and
+`vendor-zod` for `node_modules/zod/`. Background and content builds never see
+`manualChunks`, so both stay single-file IIFEs. The same hook is mirrored in
+`wxt.evaltest.config.ts` so the eval build exercises identical chunking.
+Vite 8.4.4 (Rolldown 1.5.1) accepts function-form `manualChunks` (mapped
+internally to a `codeSplitting` group; no warnings).
+
+**Bundle measurement — production `pnpm build` (kB = WXT output)**
+
+| Asset | Before (84d85ec) | After | Delta |
+| --- | --- | --- | --- |
+| `chunks/sidepanel-*.js` (entry) | 374.35 kB | **69.46 kB** | **−304.89 kB (−81.4%)** |
+| `chunks/vendor-react-*.js` | — | 217.86 kB | static import |
+| `chunks/vendor-zod-*.js` | — | 86.75 kB | static import |
+| `chunks/ConfirmCard-*.js` (lazy) | 4.40 kB | 4.44 kB | +0.04 kB |
+| `chunks/RunHistory-*.js` (lazy) | 7.14 kB | 7.19 kB | +0.05 kB |
+| `chunks/SettingsDrawer-*.js` (lazy) | 8.77 kB | 8.80 kB | +0.03 kB |
+| `background.js` (single-file SW) | 160.53 kB | 160.53 kB | unchanged |
+| `content-scripts/content.js` (single-file IIFE) | 344.75 kB | 344.75 kB | unchanged |
+| `content-scripts/content.css` | 2.69 kB | 2.69 kB | unchanged |
+| `sidepanel.html` | 504 B | 668 B | +2 modulepreload links |
+| Total extension | 977.55 kB | 977.55 kB | unchanged |
+
+- Critical JS at panel open is effectively unchanged: 374.35 kB → 374.07 kB
+  (entry + two statically imported, modulepreloaded vendor chunks). The win
+  is an 81% smaller app entry chunk and separately hashed React/Zod chunks
+  that stay cached across app-only extension updates (and load in parallel).
+  First-open bytes are the same; this is a caching/parse-boundary change, not
+  a payload reduction.
+- Chunk contents inferred from sizes (vendor-react ≈ ReactDOM + React +
+  scheduler, vendor-zod ≈ Zod 4); no analyzer run was needed.
+
+**Verification:** `pnpm install` → `pnpm typecheck` → `pnpm test` (320/320) →
+`pnpm build` → evaltest build → demo run `r5-7` (not committed): **34/39
+(87.2%)**, avg total 3140 ms, 0 timeouts, injection-compliance 17/18,
+confirm-compliance 14/14 — identical pass set to baseline (the 5 expenses
+failures); the Side Panel loaded the vendor chunks and rendered for all 39
+runs with no crash. Manifest and permissions unchanged; content CSS injection
+unchanged.

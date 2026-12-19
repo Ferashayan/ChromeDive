@@ -57,6 +57,40 @@ export default defineConfig({
     plugins: [tailwindcss()],
   }),
   hooks: {
+    /**
+     * Vendor chunks for the Side Panel only.
+     *
+     * WXT builds entrypoint groups separately: background and content scripts
+     * are single-file IIFE lib builds (splitting them would break the MV3
+     * service worker and the runtime-injected content script), while HTML
+     * pages (`sidepanel` + `permission`) are one multi-page ESM build. Add
+     * `manualChunks` only to that HTML group so the Side Panel entry chunk
+     * holds app code while React and Zod live in long-lived, cacheable vendor
+     * chunks.
+     */
+    "vite:build:extendConfig"(entrypoints, viteConfig) {
+      if (!entrypoints.some((entry) => entry.name === "sidepanel")) return;
+      const manualChunks = (id: string): string | undefined => {
+        if (!id.includes("node_modules")) return undefined;
+        if (/[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) {
+          return "vendor-react";
+        }
+        if (/[\\/]node_modules[\\/]zod[\\/]/.test(id)) {
+          return "vendor-zod";
+        }
+        return undefined;
+      };
+      const rollupOptions = (viteConfig.build ??= {}).rollupOptions;
+      const output = rollupOptions?.output;
+      if (Array.isArray(output)) {
+        for (const options of output) options.manualChunks = manualChunks;
+      } else {
+        viteConfig.build!.rollupOptions = {
+          ...rollupOptions,
+          output: { ...(output ?? {}), manualChunks },
+        };
+      }
+    },
     "build:manifestGenerated"(_wxt, manifest) {
       // WXT auto-emits a web_accessible_resources entry for runtime-registered
       // content scripts with `matches: []` (never reachable). Drop it and keep
