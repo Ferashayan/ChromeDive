@@ -13,11 +13,8 @@ import {
 import { executeStep } from "@lib/executor";
 import { OverlayRoot, overlayController } from "@lib/overlay";
 import "@lib/overlay.css";
-import {
-  parseBgToContent,
-  type BgToContentMessage,
-  type ContentToBgMessage,
-} from "@lib/schema";
+import { parseBgToContent, type BgToContentMessage } from "@lib/contentMessages";
+import type { ContentToBgMessage } from "@lib/schema";
 
 declare global {
   // eslint-disable-next-line no-var

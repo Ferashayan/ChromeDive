@@ -908,3 +908,49 @@ mock-server stats (requests, stream/non-stream, repairs, 401/400), and the
 Locally verified on Windows: YAML parses, `--mock-api --repeat 1` completes
 (47/48 main per model, 96 SSE streams, 0 errors). Not yet exercised on
 GitHub-hosted Linux runners.
+
+## Round 8 — content bundle size: split content-script message schemas (`r8/6-content-size`)
+
+**Hypothesis:** `entrypoints/content.ts` imported `parseBgToContent` (and the
+`BgToContentMessage` / `ContentToBgMessage` types) from `@lib/schema`, so the
+single-file content-script IIFE carried every schema in that module
+(AgentPlan, BgStateSnapshot, Settings, `z.toJSONSchema`, ...) in addition to
+the Zod runtime. Moving only the content-script message contract into its own
+module should drop the unused definitions while keeping identical Zod
+validation semantics.
+
+**Changed (`src/lib/contentMessages.ts` [new], `src/lib/schema.ts`,
+`entrypoints/content.ts`):** `contentMessages.ts` now defines the four enums
+the contract uses (`AgentModeSchema`, `RiskLevelSchema`, `ActionStepTypeSchema`,
+`OverlayToneSchema`), `ActionStepSchema`, `BgToContentMessageSchema` and
+`parseBgToContent` — the same Zod v4 `strictObject` / `discriminatedUnion`
+definitions as before. `schema.ts` imports and re-exports all of them (values
++ types), so every other consumer and `tests/schema.test.ts` see the same
+objects; `content.ts` imports the value helper from `@lib/contentMessages` and
+keeps only a type-only import of `ContentToBgMessage` from `@lib/schema`
+(erased at build). No permission, manifest or WXT config change.
+
+**Bundle measurement — production `pnpm build` (kB = WXT output)**
+
+| Asset | Before (fe29310) | After | Delta |
+| --- | --- | --- | --- |
+| `content-scripts/content.js` | 347.21 kB (347,208 B) | **343.66 kB (343,656 B)** | **−3.55 kB (−1.0%)** |
+| `background.js` | 167.97 kB (167,969 B) | 167.97 kB (167,969 B) | unchanged |
+| Total extension | 1,020,478 B (1.02 MB) | 1,016,930 B (1.02 MB) | −3,548 B (−0.35%) |
+
+- Before the split, Rollup/Rolldown did **not** tree-shake the unused schemas
+  out of the content bundle (`targetOrigin` / snapshot-schema strings were
+  present in the pre-split `content.js`); after the split none of `schema.ts`
+  is in `content.js` (`targetOrigin` count 2 → 0).
+- The reduction is modest because the remaining bulk is the Zod v4 runtime
+  itself (still required for the same runtime message validation), React +
+  ReactDOM (`createRoot` for the Shadow DOM overlay) and the
+  overlay/executor/domExtractor code — not schema definitions. A larger win
+  would need replacing Zod in the content script (changes validation
+  semantics; out of scope) or dropping React from the overlay.
+- The evaltest build shows the same 343.66 kB `content.js`; the manifest is
+  unchanged (no `wxt.config.ts` edit).
+
+**Verification:** `pnpm install` → `pnpm typecheck` → `pnpm test` (521/521) →
+`pnpm build` → evaltest build → demo run `r8-6` (not committed): **48/48
+main** (13/13 holdout baseline unchanged), manifest guard green.

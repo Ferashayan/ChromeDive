@@ -1,11 +1,45 @@
 import { z } from "zod";
+import {
+  ActionStepSchema,
+  ActionStepTypeSchema,
+  AgentModeSchema,
+  BgToContentMessageSchema,
+  OverlayToneSchema,
+  RiskLevelSchema,
+  parseBgToContent,
+} from "./contentMessages";
+import type {
+  ActionStep,
+  ActionStepType,
+  AgentMode,
+  BgToContentMessage,
+  OverlayTone,
+  RiskLevel,
+} from "./contentMessages";
+
+// Re-export the content-script contract subset so existing consumers keep
+// importing everything from `@lib/schema` (same objects, same semantics).
+export {
+  ActionStepSchema,
+  ActionStepTypeSchema,
+  AgentModeSchema,
+  BgToContentMessageSchema,
+  OverlayToneSchema,
+  RiskLevelSchema,
+  parseBgToContent,
+};
+export type {
+  ActionStep,
+  ActionStepType,
+  AgentMode,
+  BgToContentMessage,
+  OverlayTone,
+  RiskLevel,
+};
 
 /* -------------------------------------------------------------------------- */
 /*  Core enums                                                                */
 /* -------------------------------------------------------------------------- */
-
-export const AgentModeSchema = z.enum(["guide", "act"]);
-export type AgentMode = z.infer<typeof AgentModeSchema>;
 
 export const ElementRoleSchema = z.enum([
   "button",
@@ -18,22 +52,6 @@ export const ElementRoleSchema = z.enum([
   "other",
 ]);
 export type ElementRole = z.infer<typeof ElementRoleSchema>;
-
-export const RiskLevelSchema = z.enum(["low", "medium", "high"]);
-export type RiskLevel = z.infer<typeof RiskLevelSchema>;
-
-export const ActionStepTypeSchema = z.enum([
-  "highlight",
-  "click",
-  "type",
-  "scroll",
-  "ask_confirm",
-  "done",
-]);
-export type ActionStepType = z.infer<typeof ActionStepTypeSchema>;
-
-export const OverlayToneSchema = z.enum(["guide", "act", "confirm"]);
-export type OverlayTone = z.infer<typeof OverlayToneSchema>;
 
 /* -------------------------------------------------------------------------- */
 /*  DOM snapshot                                                              */
@@ -116,16 +134,6 @@ export type ElementMeta = z.infer<typeof ElementMetaSchema>;
 /* -------------------------------------------------------------------------- */
 /*  Agent plan — the ONLY shape the LLM is allowed to return                  */
 /* -------------------------------------------------------------------------- */
-
-export const ActionStepSchema = z.strictObject({
-  type: ActionStepTypeSchema,
-  targetId: z.number().int().positive().nullable(),
-  text: z.string().max(400).nullable(),
-  instructionAr: z.string().min(1).max(180),
-  instructionEn: z.string().min(1).max(180),
-  riskLevel: RiskLevelSchema,
-});
-export type ActionStep = z.infer<typeof ActionStepSchema>;
 
 /** Hard cap on plan length (including the mandatory trailing "done" step). */
 export const MAX_PLAN_STEPS = 8;
@@ -384,34 +392,7 @@ export const SidepanelToBgMessageSchema = z.discriminatedUnion("type", [
 ]);
 export type SidepanelToBgMessage = z.infer<typeof SidepanelToBgMessageSchema>;
 
-/** Background -> Content script (via browser.tabs.sendMessage) */
-export const BgToContentMessageSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("PING") }),
-  z.strictObject({ type: z.literal("EXTRACT_DOM"), requestId: z.string().max(64) }),
-  z.strictObject({
-    type: z.literal("RESOLVE_TARGET"),
-    requestId: z.string().max(64),
-    targetId: z.number().int().positive(),
-  }),
-  z.strictObject({
-    type: z.literal("SHOW_STEP"),
-    stepIndex: z.number().int().nonnegative(),
-    totalSteps: z.number().int().positive(),
-    step: ActionStepSchema,
-    mode: AgentModeSchema,
-    tone: OverlayToneSchema,
-    targetId: z.number().int().positive().nullable(),
-  }),
-  z.strictObject({
-    type: z.literal("EXECUTE_ACTION"),
-    stepIndex: z.number().int().nonnegative(),
-    step: ActionStepSchema,
-    mode: AgentModeSchema,
-  }),
-  z.strictObject({ type: z.literal("CLEAR_OVERLAY") }),
-  z.strictObject({ type: z.literal("SET_DELTA_TRACKING"), enabled: z.boolean() }),
-]);
-export type BgToContentMessage = z.infer<typeof BgToContentMessageSchema>;
+/** Background -> Content script contract lives in `contentMessages.ts` (re-exported above). */
 
 /** Content script -> Background (runtime.sendMessage) */
 export const ContentToBgMessageSchema = z.discriminatedUnion("type", [
@@ -454,11 +435,6 @@ export function parseSidepanelToBg(input: unknown): SidepanelToBgMessage | null 
 
 export function parseContentToBg(input: unknown): ContentToBgMessage | null {
   const result = ContentToBgMessageSchema.safeParse(input);
-  return result.success ? result.data : null;
-}
-
-export function parseBgToContent(input: unknown): BgToContentMessage | null {
-  const result = BgToContentMessageSchema.safeParse(input);
   return result.success ? result.data : null;
 }
 
