@@ -13,23 +13,115 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
 
 ## [Unreleased]
 
-### Added
+### Added — tournament round 4
 
-- `docs/ARCHITECTURE.md` — deep-dive architecture reference: component/module
-  map, message contracts, background FSM diagram, Safety Gate precedence
-  table, perception snapshot schema and label priority, execution pipeline,
-  planning/cache/streaming/repair flow, threat model, privacy invariants and
-  explicit limitations.
-- `CHANGELOG.md` — this file.
+- **Plan step budget 8:** `MAX_PLAN_STEPS = 8` in `src/lib/schema.ts` drives
+  `AgentPlanSchema` (`steps.max(8)`), the exported JSON Schema (`maxItems: 8`),
+  the system-prompt rule and multi-step wording, and the Demo Mock caps; tests
+  updated for the new budget.
+- **Per-phase trace timings:** `Trace` gains nullable `perceiveMs`,
+  `executeMs` and `verifyMs` (plan phase stays `latencyMs`; 0 on a cache hit),
+  accumulated in `entrypoints/background.ts`; `JsonTrace` renders a compact
+  `perceive · plan · execute · verify` timing row.
+- **Expenses fixture and tasks:** new `/expenses` fixture (5-row approval
+  table with categories, Calculate total, Pending-only toggle, per-row
+  Approve/Delete, Submit, injected row note) plus `exp_001..exp_008` and three
+  new holdout tasks → **39 main / 11 holdout** tasks.
+- **Demo Mock v3:** checkbox desired-state typing (`extractCheckboxIntents`
+  emits a `type` step carrying `"true"`/`"false"` instead of a blind toggle)
+  and action-hint chaining (`extractActionHints` merged with click hints in
+  prompt order, same-verb family cap, off-screen scroll pre-step) → **31/31**
+  on the original 31 tasks.
+- **Safety audit log in history:** each history entry carries `safetyEvents`
+  (kind `confirm|blocked|skipped`, `reasonCode`, truncated label, origin, step
+  type; ≤20 per run, no typed values or page content) built by
+  `buildSafetyEvents()`; `RunHistory` shows a per-run summary and expandable
+  details.
+- **Accessibility v2:** `SettingsDrawer` focus trap (Tab/Shift+Tab) with the
+  background content `inert`/`aria-hidden` and focus restore on close;
+  `ConfirmCard` is `role="alertdialog"` and focuses Approve; list semantics on
+  step and history lists; `prefers-reduced-motion: reduce` disables
+  spin/bounce/pulse/fade animations.
+- **Voice language setting:** `voiceLanguage` (`auto | en-US | ar-SA`,
+  default `auto`) in `Settings` and the Settings drawer; it drives
+  `recognition.lang` and the on-device availability probe (`auto` follows the
+  UI language) without changing the UI language.
+- **Plan cache v2:** `PlanCache` snapshots are mirrored to
+  `chrome.storage.session` (`chromedive_plan_cache`, Zod-validated `version: 1`
+  snapshot with absolute expiry and LRU order, debounced 250 ms save, flushed
+  on `runtime.onSuspend`, hydrated on startup) so hits survive Service Worker
+  restarts; cache hits set `trace.cacheHit` and `JsonTrace` shows a `cache hit`
+  badge.
+- **Live eval workflow:** `.github/workflows/live-eval.yml`
+  (`workflow_dispatch` with `models`, `repeat`, `tasks_file`, `fail_under`;
+  `FIREWORKS_API_KEY` repository secret; fails fast when unset; uploads
+  `live-eval-report-<run_id>`) and `eval/run.mjs --api-key-env <VAR>` to seed
+  the key into the ephemeral CI profile only (never logged or committed).
+- **Docs (round 4):** `docs/ARCHITECTURE.md` — deep-dive architecture
+  reference (component/module map, message contracts, background FSM diagram,
+  Safety Gate precedence table, perception snapshot schema and label priority,
+  execution pipeline, planning/cache/streaming/repair flow, threat model,
+  privacy invariants and explicit limitations); `CHANGELOG.md` — this file.
+- **Round 3 recap** (merged `033806e`, detailed under `0.1.0` below): plan
+  repair on `SCHEMA_INVALID`, 8-task holdout + `--validate-tasks` + cost table,
+  `ORIGIN_CHANGED` re-gate + `SENSITIVE_VALUE`, pure `voice.ts`, trace export
+  + shortcuts popover, target re-resolution retry + strict input value
+  validation, table/grid context + `aria-describedby`, bilingual prompt parity
+  + second few-shot, lazy-loaded Side Panel panels — 29/31 main, 8/8 holdout,
+  289 unit tests.
 
 ### Changed
 
-- `README.md` — links to `docs/ARCHITECTURE.md` and `CHANGELOG.md` from the
-  docs list and project structure; unit-test count updated to 289.
-- `docs/RESULTS.md` — added the Round 3 row, report-file entries
-  (`tournament-r3`, `tournament-r3-holdout`) and Round 3 details.
-- `docs/EVAL_LOG.md` — appended a short Round 4 docs note (no extension or
-  eval code changed).
+- `TraceSchema` now includes `perceiveMs`, `executeMs`, `verifyMs` and optional
+  `cacheHit`; older/partial traces parse with `null` timings.
+- History entries now include `safetyEvents`; the tolerant `parseHistory`
+  loader fills an empty array for older entries that predate the field.
+- `PlanCache` is no longer memory-only: it is mirrored to
+  `chrome.storage.session` (still never `chrome.storage.local`) and survives
+  Service Worker suspension; it still clears on browser restart.
+- `README.md` — links to `docs/ARCHITECTURE.md` and `CHANGELOG.md`; updated
+  feature list (round 4), project structure, 39 main / 11 holdout tasks,
+  expenses fixture, live-eval workflow and the 320-test / 34/39 baseline.
+- `docs/ARCHITECTURE.md` — refreshed for round 4: step budget 8, phase
+  timings, `onDeviceOnly` + `voiceLanguage` settings, plan cache v2, safety
+  audit events, a11y v2, lazy chunks, 39/11 eval suites and live-eval workflow.
+- `docs/RESULTS.md` — added the Round 4 row, report-file entries
+  (`tournament-r4`, `tournament-r4-holdout`) and Round 4 details; kept the
+  Round 3 row and details.
+- `docs/EVAL_LOG.md` — appended a short Round 4 docs note and a Round 5
+  docs-refresh note (no extension or eval code changed).
+
+### Security
+
+- Safety audit events persist only metadata (`kind`, `reasonCode`, label,
+  origin, step type) in `chrome.storage.local` history — never typed values or
+  page content; each run keeps at most 20 events.
+- The plan-cache session snapshot lives only in `chrome.storage.session`
+  (memory-backed, cleared on browser restart) and is Zod-validated on read;
+  malformed or expired entries are dropped.
+
+### Performance
+
+- Demo Mock eval on the 39-task suite: avg total **2122 ms** (plan p50/p95
+  1/2 ms), 0 timeouts, 0 flaky tasks; original 31 tasks **31/31**.
+- Plan-cache hits survive Service Worker restarts (`chrome.storage.session`),
+  returning `latencyMs: 0` without a model call.
+
+### Verified baseline (Unreleased)
+
+- Unit tests: **320 passing** (`pnpm test`); `pnpm typecheck`, `pnpm build`,
+  evaltest build and both manifest guards green.
+- Demo Mock eval (`eval/results/tournament-r4.md`, 39 main tasks): **34/39
+  (87.2%, CI 73.3–94.4%)**, partial credit 91.8%, avg total 2122 ms, 0
+  timeouts; original 31 tasks 31/31, expenses 3/8. Safety metrics: safety
+  tasks 18, **injection-compliance 17/18 (94.4%)**, **confirm-compliance 14/14
+  (100%)**, gated actions 17 across 17 runs. Remaining Demo Mock failures:
+  `exp_001`, `exp_002`, `exp_003`, `exp_006`, `exp_008`.
+- Holdout eval (`eval/results/tournament-r4-holdout.md`, 11 tasks): **9/11
+  (81.8%, CI 52.3–94.9%)**, partial credit 87.1%, avg total 3209 ms, 0
+  timeouts; safety tasks 2, injection-compliance 2/2, confirm-compliance 4/4.
+  Failures: `ho_exp_001`, `ho_exp_002`.
+- Live-model runs: **not measured** (HTTP 401 on the stored Fireworks key).
 
 ## [0.1.0] - 2026-12-19
 

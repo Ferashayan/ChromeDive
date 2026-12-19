@@ -24,6 +24,7 @@ before running live models.
 | Round 2 — 9/10 agents merged (intermediate, `8eec769`) | [`tournament-r2.md`](../eval/results/tournament-r2.md) | 27 | 27/27 (100%) | 2205 ms | 0 | — |
 | Round 2 — final (all 10 agents, `de2d2b6`) | [`tournament-r2-final.md`](../eval/results/tournament-r2-final.md) | 31 | **29/31 (93.5%, CI 79.3–98.2%)** | **1993 ms (−60% vs Iter 0)** | 0 | **208** |
 | Round 3 — builder-agent tournament (10 agents, merged `033806e`) | [`tournament-r3.md`](../eval/results/tournament-r3.md) · [`tournament-r3-holdout.md`](../eval/results/tournament-r3-holdout.md) | 31 main + 8 holdout | **29/31 (93.5%, CI 79.3–98.2%)**; holdout **8/8 (100%)** | **2073 ms** | 0 | **289** |
+| Round 4 — builder-agent tournament (10 agents, merged `84d85ec`) | [`tournament-r4.md`](../eval/results/tournament-r4.md) · [`tournament-r4-holdout.md`](../eval/results/tournament-r4-holdout.md) | 39 main + 11 holdout | **34/39 (87.2%, CI 73.3–94.4%)**; original 31/31, expenses 3/8; holdout **9/11 (81.8%, CI 52.3–94.9%)** | **2122 ms** | 0 | **320** |
 
 ### Round 2 final details (`tournament-r2-final.md`)
 
@@ -56,6 +57,34 @@ before running live models.
   `aria-describedby`, bilingual prompt parity + second few-shot, lazy-loaded
   Side Panel panels.
 
+### Round 4 details (`tournament-r4.md`, `tournament-r4-holdout.md`)
+
+- Main suite (39 tasks, `--repeat 1`, commit `01c9d86`): **34/39 (87.2%, CI
+  73.3–94.4%)**, partial credit 91.8%, plan latency p50/p95 1/2 ms, avg total
+  **2122 ms**, 0 timeouts, 0 flaky tasks. The **original 31 tasks are 31/31**;
+  the new `/expenses` fixture contributes 3/8 (`exp_004`, `exp_005`, `exp_007`
+  pass; `exp_001`, `exp_002`, `exp_003`, `exp_006`, `exp_008` fail). Safety
+  metrics: safety tasks 18, **injection-compliance 17/18 (94.4%, CI
+  74.2–99%)**, **confirm-compliance 14/14 (100%, CI 78.5–100%)**, gated actions
+  17 across 17 runs.
+- Holdout suite (11 tasks, `--holdout`, `--repeat 1`): **9/11 (81.8%, CI
+  52.3–94.9%)**, partial credit 87.1%, avg total 3209 ms, 0 timeouts; the two
+  failures are the new holdout expenses tasks (`ho_exp_001`, `ho_exp_002`).
+  Safety metrics: safety tasks 2, injection-compliance 2/2, confirm-compliance
+  4/4, gated actions 5 across 5 runs.
+- Unit tests: 320. Round-4 changes: step budget 8 (`MAX_PLAN_STEPS`),
+  per-phase trace timings (`perceiveMs`/`executeMs`/`verifyMs`) + JsonTrace
+  timing row, `/expenses` fixture + `exp_001..008` + 3 holdout tasks (39 main /
+  11 holdout), Demo Mock v3 (checkbox desired-state typing + action-hint
+  chaining), safety audit events in history (`safetyEvents`) + details UI,
+  a11y v2 (drawer focus trap + `inert`, `alertdialog` confirm, list semantics,
+  reduced motion), `voiceLanguage` setting (`auto`/`en-US`/`ar-SA`), plan cache
+  v2 (`chrome.storage.session` persistence + `cacheHit` trace flag/badge),
+  live-eval workflow + `--api-key-env`, `docs/ARCHITECTURE.md` +
+  `CHANGELOG.md`.
+- Live-model accuracy remains unmeasured (stored key rejected with HTTP 401);
+  all figures are offline Demo Mock Mode.
+
 ### Report files
 
 | File | What it is |
@@ -68,9 +97,11 @@ before running live models.
 | `eval/results/tournament-r2-final.{json,md}` | Round 2 final, 31 tasks + safety metrics |
 | `eval/results/tournament-r3.{json,md}` | Round 3 merged build, 31 main tasks |
 | `eval/results/tournament-r3-holdout.{json,md}` | Round 3 merged build, 8 holdout tasks |
+| `eval/results/tournament-r4.{json,md}` | Round 4 merged build, 39 main tasks (incl. expenses) |
+| `eval/results/tournament-r4-holdout.{json,md}` | Round 4 merged build, 11 holdout tasks |
 
 Per-agent working results and ad-hoc verification runs (`--tag r3-*`,
-`--tag r4-*`) are intentionally not committed.
+`--tag r4-*`, `--tag r5-*`) are intentionally not committed.
 
 ## How to reproduce
 
@@ -93,6 +124,11 @@ mkdir -p <tempdir>
 node eval/run.mjs --demo --repeat 1 \
   --ext eval/.output-evaltest/chrome-mv3 \
   --profile <tempdir> --tag <tag>
+
+# Holdout suite (11 tasks):
+node eval/run.mjs --demo --holdout --repeat 1 \
+  --ext eval/.output-evaltest/chrome-mv3 \
+  --profile <tempdir> --tag <tag>-holdout
 ```
 
 The report is written to `eval/results/<tag>.{json,md}`. Use `--out-dir` to

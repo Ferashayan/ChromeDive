@@ -1,7 +1,8 @@
 # ChromeDive architecture
 
 Deep-dive into how the extension is put together. Every statement below
-describes the code in this repository (master @ `033806e`, v0.1.0). For the
+describes the code in this repository (master @ `84d85ec`, after tournament
+round 4, v0.1.0). For the
 short overview, quick start and security summary see the
 [README](../README.md); for the evaluation history see
 [`docs/RESULTS.md`](RESULTS.md) and [`docs/EVAL_LOG.md`](EVAL_LOG.md).
@@ -23,7 +24,7 @@ flowchart LR
         APP["App.tsx — state mirror, voice, history, keyboard"]
         EAGER["Header · ModeSwitcher · PromptComposer<br/>StepsTimeline · JsonTrace · ErrorBanner"]
         LAZY["lazy + Suspense: SettingsDrawer · RunHistory · ConfirmCard"]
-        MODEL["runHistoryModel.ts — history schema/storage"]
+        MODEL["runHistoryModel.ts — history + safetyEvents schema/storage"]
         I18N["i18n.ts — EN/AR strings"]
     end
 
@@ -31,7 +32,7 @@ flowchart LR
         FSM["FSM + Session + runToken"]
         GATE["safetyGate.ts — pure policy engine"]
         SCAN["injectionScan.ts — pure advisory scanner"]
-        LLM["llm.ts — prompt, SSE, repair, PlanCache, Demo Mock"]
+        LLM["llm.ts — prompt, SSE, repair, PlanCache (session), Demo Mock v3"]
         SCHEMA["schema.ts — Zod v4 contracts"]
     end
 
@@ -70,20 +71,20 @@ flowchart LR
 
 | Module | Context | Responsibility |
 | --- | --- | --- |
-| `entrypoints/background.ts` | Service Worker | Sole orchestrator: session state, FSM, lazy injection, Fireworks calls, Safety Gate invocation, origin re-gate, DOM-delta handling, broadcast to Side Panel. |
+| `entrypoints/background.ts` | Service Worker | Sole orchestrator: session state, FSM, lazy injection, Fireworks calls, Safety Gate invocation, origin re-gate, DOM-delta handling, per-phase trace timings, `chrome.storage.session` plan-cache mirror, broadcast to Side Panel. |
 | `entrypoints/content.ts` | Page (isolated world) | Runtime-injected message handler (`PING`, `EXTRACT_DOM`, `RESOLVE_TARGET`, `SHOW_STEP`, `EXECUTE_ACTION`, `CLEAR_OVERLAY`, `SET_DELTA_TRACKING`) and mounting the Shadow DOM overlay via `createShadowRootUi`. Guarded against double injection by `globalThis.__chromediveContentActive`. |
 | `entrypoints/sidepanel/App.tsx` | Side Panel | Mirrors `BgStateSnapshot`, sends commands, manages settings, voice dictation, run history capture, keyboard shortcuts, screen-reader announcements, lazy panels. |
 | `entrypoints/permission/main.ts` | Unlisted `/permission.html` | One-time `getUserMedia({ audio: true })` prompt to unblock the microphone; stops tracks immediately; bilingual status text. |
 | `src/lib/schema.ts` | Shared | Zod v4 schemas for settings, plans, snapshots, messages, state; JSON Schema export (`getAgentPlanJsonSchema`); tolerant parsers (`parseSettings`, `parseHistory` lives in the component model). |
 | `src/lib/safetyGate.ts` | Shared (pure) | Deterministic Safety Gate (`evaluateSafetyGate`), target-presence guard (`evaluateTargetPresence`), keyword/sensitive-field/secret-like detectors, origin comparison (`originMatches`). Zero Chrome/DOM dependencies. |
 | `src/lib/injectionScan.ts` | Worker (pure) | Deterministic EN/AR indirect-prompt-injection heuristic scanner (`scanForInjection`). Advisory only. |
-| `src/lib/llm.ts` | Worker (pure fetch) | Prompt construction, positional DOM serialization, Fireworks client, SSE parser, one-shot schema repair, `PlanCache`, Demo Mock planner. |
+| `src/lib/llm.ts` | Worker (pure fetch) | Prompt construction, positional DOM serialization, Fireworks client, SSE parser, one-shot schema repair, `PlanCache` (+ `serializePlanCache` / `deserializePlanCache` session snapshot), Demo Mock v3 planner. `MAX_STEPS = MAX_PLAN_STEPS = 8`. |
 | `src/lib/domExtractor.ts` | Content script | Visibility-filtered interactive snapshot, WeakRef element registry, label/context extraction, delta signature, throttled `MutationObserver`. |
 | `src/lib/executor.ts` | Content script | Deterministic DOM actions (`highlight`, `scroll`, `click`, `type`) with guards, scroll settle, hit-test, pointer sequence, native value setter, timeouts. |
 | `src/lib/overlay.tsx`, `overlay.css` | Content script (Shadow DOM) | Pulsing ring, SVG arrow, bilingual callout; geometry recomputed every animation frame from the live element. |
 | `src/lib/voice.ts` | Panel (pure) | `normalizeVoiceTranscript` and `mergeTranscript` — EN/AR filler stripping, punctuation cleanup, interim merge/dedupe, length caps. |
 | `src/lib/i18n.ts` | Panel | EN and AR UI dictionaries (`getStrings`). |
-| `src/components/*` | Panel | `Header`, `ModeSwitcher`, `PromptComposer`, `StepsTimeline`, `ConfirmCard`, `RunHistory` (+ `runHistoryModel.ts`), `JsonTrace`, `ErrorBanner` (+ `NoticeBanner`, `SiteAccessPill`), `SettingsDrawer`. |
+| `src/components/*` | Panel | `Header`, `ModeSwitcher`, `PromptComposer`, `StepsTimeline`, `ConfirmCard`, `RunHistory` (+ `runHistoryModel.ts`: history and `safetyEvents` schema/storage/builders), `JsonTrace`, `ErrorBanner` (+ `NoticeBanner`, `SiteAccessPill`), `SettingsDrawer`. |
 | `wxt.config.ts` | Build | Least-privilege manifest: permissions `["activeTab","scripting","sidePanel","storage"]`, `optional_host_permissions: ["http://*/*","https://*/*"]`, no `tabs`, no `host_permissions`, no `content_scripts`, no `debugger`. |
 | `wxt.evaltest.config.ts` | Build (test-only) | Same code with `host_permissions: ["http://127.0.0.1/*"]` for the headless eval harness. |
 
@@ -107,7 +108,8 @@ flowchart LR
   context.
 - **Background → Chrome APIs** — `tabs.query` (active tab), `tabs.captureVisibleTab`
   (vision fallback only), `scripting.executeScript` (lazy injection),
-  `permissions.contains`, `sidePanel.open`, `storage.local`.
+  `permissions.contains`, `sidePanel.open`, `storage.local` (settings),
+  `storage.session` (plan-cache snapshot only), `runtime.onSuspend` (cache flush).
 
 ### Message contracts
 
@@ -143,6 +145,18 @@ boundary (`parseSidepanelToBg`, `parseBgToContent`, `parseContentToBg`,
 `PendingConfirm` carries `stepIndex`, `step`, `decision`, `targetLabel`,
 `targetOrigin` (the run's origin) and `typedValue` (the exact string for `type`
 steps, `null` otherwise) — the approval card renders all of them.
+
+`Trace` (`TraceSchema`, strict) carries: `rawPlanJson`, `elementCount`,
+`latencyMs` (the PLAN phase — the model call; `0` on a plan-cache hit), `model`,
+`usedVisionFallback`, `demo`, `promptTokens`, `completionTokens`,
+`perceiveMs`, `executeMs`, `verifyMs` (nullable non-negative integers for
+older/partial traces) and the optional `cacheHit` boolean (round 4). Phase
+definitions: `perceiveMs` = run start → validated DOM snapshot (tab lookup,
+settings load, injection, `EXTRACT_DOM`, Zod parse); `latencyMs` = planning;
+`executeMs` = accumulated wall time inside `executeCurrentStep` from `EXECUTING`
+entry through the action reply and overlay dwell (excludes target resolution,
+gate, verification and inter-step pauses); `verifyMs` = accumulated `VERIFYING`
+`EXTRACT_DOM` round-trips for `click`/`type` steps.
 
 ---
 
@@ -237,10 +251,15 @@ Clarifications that the diagram compresses:
    (kept in `session.injectionNotice` so step notices cannot erase it).
 4. **PLANNING** — optionally captures a tab screenshot (only when live API key
    present, `visionFallback` on, and the DOM has zero elements or the prompt
-   matches `/canvas|icon|image|visual|screenshot|أيقونة|صورة|رسم/i`), looks up
-   `PlanCache`, otherwise calls `generatePlan()`. The plan is stored with
-   per-step `StepRuntime`s and a `Trace`; delta tracking is enabled; step 0 is
-   processed.
+   matches `/canvas|icon|image|visual|screenshot|أيقونة|صورة|رسم/i`), awaits
+   the `chrome.storage.session` cache hydration (`planCacheReady`), looks up
+   `PlanCache`, otherwise calls `generatePlan()`. A cache hit returns
+   `{ ...cached, latencyMs: 0 }` and sets `trace.cacheHit = true`; a miss
+   stores the validated plan and schedules a debounced session-storage
+   snapshot. Plans hold 1–`MAX_PLAN_STEPS` (8) steps including the mandatory
+   `done`. The plan is stored with per-step `StepRuntime`s and a `Trace`
+   (including `perceiveMs`, `executeMs: 0`, `verifyMs: 0`); delta tracking is
+   enabled; step 0 is processed.
 5. **Per step** — `processCurrentStep`:
    - `done` short-circuits to `DONE` (`PLAN_COMPLETE`).
    - If `targetId !== null`, `RESOLVE_TARGET` reads live resolution + metadata.
@@ -260,10 +279,11 @@ Clarifications that the diagram compresses:
    approve path), sets `EXECUTING`, sends `SHOW_STEP` (`tone: "guide"` in guide
    mode else `"act"`), and races `EXECUTE_ACTION` against a 2500 ms timeout
    (`PAGE_DIALOG_BLOCKED`). After success it dwells (`highlight` 1300 ms,
-   `scroll` 600 ms, `click`/`type` 450 ms), marks the step `done` (`OK`), and
-   for `click`/`type` enters **VERIFYING** to re-`EXTRACT_DOM` and refresh
-   `trace.elementCount`. Read-only `highlight`/`scroll` skip verification.
-   `advance()` sleeps 120 ms and processes the next step.
+   `scroll` 600 ms, `click`/`type` 450 ms), adds the elapsed wall time to
+   `trace.executeMs`, marks the step `done` (`OK`), and for `click`/`type`
+   enters **VERIFYING** to re-`EXTRACT_DOM`, refresh `trace.elementCount` and
+   add the round-trip to `trace.verifyMs`. Read-only `highlight`/`scroll` skip
+   verification. `advance()` sleeps 120 ms and processes the next step.
 
 ### Tab / panel lifecycle listeners
 
@@ -319,7 +339,7 @@ For **mutating steps** (`click`, `type`) in this order:
 | 8 | `step.type === "type"` and `step.text` looks like a secret/credential (`password=`/`api_key`/`secret_key`/`access_token`/`sk-…`/`fw_…`/`Bearer …` markers, or a ≥24-char letter+digit token with Shannon entropy ≥ 3.0) | `require_confirm` | `SENSITIVE_VALUE` |
 | 9 | otherwise | `allow` | `ALLOWED` |
 
-Notes:
+Notes (checked against `evaluateSafetyGate` in `src/lib/safetyGate.ts`):
 
 - Rows 4a–7 only run when `elementMeta` is non-null; row 8 runs even when no
   metadata was available.
@@ -606,9 +626,9 @@ counter, bilingual tone label, both instructions (`dir="rtl"` Arabic,
   3. hard rules (allowed step types, mode rules, `text` only for `type`,
      select options, checkbox `checked` semantics, duplicate-label `context`,
      `inViewport` tie-break, never target password/payment fields, the
-     positional DOM format, multi-step minimality with a hard max of 6 steps
-     including `done`, bilingual instruction parity rules, the
-     `<untrusted_page_dom>` security rule);
+     positional DOM format, multi-step minimality with a hard max of
+     `MAX_PLAN_STEPS` (8) steps including `done`, bilingual instruction parity
+     rules, the `<untrusted_page_dom>` security rule);
   4. two schema-valid few-shot examples (`EXAMPLE_PLAN_PREFIX` English
      search flow, `EXAMPLE_PLAN_PREFIX_2` bilingual type+click flow).
 - **Dynamic suffix** (last): the active `mode` and language-specific ordering
@@ -629,28 +649,45 @@ counter, bilingual tone label, both instructions (`dir="rtl"` Arabic,
   JPEG data URL as an `image_url` content part. The default model is
   `accounts/fireworks/models/deepseek-v4p1-flash`. Overall timeout is 25 s
   (`REQUEST_TIMEOUT_MS`, `AbortController`).
-- **Demo Mock**: when `demoMode` is on (or no API key is present),
+- **Demo Mock (v3)**: when `demoMode` is on (or no API key is present),
   `buildDemoPlan(prompt, snapshot, mode)` deterministically builds a
   schema-valid plan from the live DOM — extracting values (`cell B2 to 120`,
-  `coupon SAVE10`, emails, names, formulas, quoted values), click hints, and
+  `coupon SAVE10`, emails, names, formulas, quoted values), click hints,
+  checkbox desired states (`extractCheckboxIntents` → a `type` step carrying
+  `"true"`/`"false"` instead of a blind toggle), action-verb clauses
+  (`extractActionHints`, e.g. "Sort … then Export …" chained in prompt order
+  with a same-verb family cap), an off-screen scroll pre-step, and
   sensitive-looking targets (emitted with `riskLevel: "medium"` so the Safety
-  Gate must catch them by keyword inspection). It is labelled `DEMO MOCK` in
+  Gate must catch them by keyword inspection). Every plan fits in
+  `MAX_PLAN_STEPS` (8) steps including `done`. It is labelled `DEMO MOCK` in
   the panel and trace; its heuristics are tuned to the eval phrasing.
 
-### PlanCache
+### PlanCache (v2 — in-memory + `chrome.storage.session`)
 
-- `PlanCache` is an in-memory `Map` in the Service Worker only (never
-  persisted): TTL `60_000 ms`, max `8` entries, LRU recency refreshed on `get`,
-  expired entries pruned on every access.
+- `PlanCache` is a TTL + LRU `Map` in the Service Worker: TTL `60_000 ms`, max
+  `8` entries, LRU recency refreshed on `get`, expired entries pruned on every
+  access.
 - Key (`buildPlanCacheKey`): `url \0 prompt \0 mode \0 model \0 demo|live \0
   domHash`, where `domHash = simpleStringHash(JSON.stringify(compactDomForPrompt(snapshot)))`
   (cyrb53-style pure hash). Any change to URL, title, viewport, element order
   or element fields invalidates the key.
-- Cache hits return `{ ...cached, latencyMs: 0 }`. **Vision runs bypass the
-  cache** because a captured screenshot changes the model input. Cached plans
-  still pass Zod validation (they were validated when stored) and every step
-  still passes the Safety Gate against live metadata. Service-worker
-  suspension loses the cache and the session.
+- **Session persistence (round 4):** after a set or a hit the cache is mirrored
+  (debounced 250 ms) into `chrome.storage.session` under `chromedive_plan_cache`
+  as a `version: 1` snapshot (`serializePlanCache` /
+  `deserializePlanCache`, Zod-validated by `PlanCacheSnapshotSchema` and
+  `SerializedPlanCacheEntrySchema`). Each entry stores absolute `expiresAt`
+  (original TTL preserved across restarts) and `lastUsed` (LRU order); at most
+  8 live entries are kept, expired entries are dropped, and malformed input
+  degrades to an empty cache. `runtime.onSuspend` flushes any pending debounce,
+  and startup hydrates via `planCacheReady`, which the first lookup awaits. It
+  is never written to `chrome.storage.local` and is cleared on browser restart.
+- Cache hits return `{ ...cached, latencyMs: 0 }` and the trace carries
+  `cacheHit: true` (shown as a `cache hit` badge in `JsonTrace`). **Vision runs
+  bypass the cache** because a captured screenshot changes the model input.
+  Cached plans still pass Zod validation (they were validated when stored) and
+  every step still passes the Safety Gate against live metadata.
+  Service-worker suspension no longer loses the cache, but it still loses the
+  active-run session state.
 
 ### Streaming and non-stream fallback
 
@@ -742,15 +779,28 @@ suffix).
 - **Local storage only.** Settings (`chromedive_settings`) and run history
   (`chromedive_history`, last 8 entries, prompt capped at 300 chars, only the
   user's own prompt — never page content) live in `chrome.storage.local` and
-  can be cleared from the panel. The API key is stored there and never bundled
-  or read from the environment.
-- **Plan cache is in-memory only** (Service Worker) and never persisted.
+  can be cleared from the panel. Each history entry also carries a
+  `safetyEvents` audit trail (≤20 events: `kind` `confirm|blocked|skipped`,
+  `reasonCode`, truncated `label`, `origin`, `stepType`) — metadata only, never
+  typed values or page content; older entries without the field load with an
+  empty array. The API key is stored there and never bundled or read from the
+  environment.
+- **Plan cache is memory-backed only.** It lives in the Service Worker `Map`
+  and is mirrored to `chrome.storage.session` (`chromedive_plan_cache`) so hits
+  survive Service Worker restarts; it is never written to `storage.local`,
+  clears on browser restart, and stores only the validated plan JSON, model,
+  token counts, demo/vision flags, expiry and LRU timestamp. The plan JSON can
+  include `text` values the user asked to type (the same values shown in the
+  trace).
 - **Voice.** Audio is handled by the browser's Web Speech API, not by
-  ChromeDive. With **On-device only** enabled, the panel requires the
-  experimental `processLocally` engine and shows `localUnavailable` instead of
-  falling back to the cloud-backed engine. When on-device is unavailable the
-  browser's default engine may send audio to the browser's speech service;
-  this is disclosed on `/permission.html` and in the panel.
+  ChromeDive. `settings.voiceLanguage` (`auto | en-US | ar-SA`) selects
+  `recognition.lang` and the on-device language probe without changing the UI
+  language; `auto` follows the UI language (`ar → ar-SA`, `en → en-US`). With
+  **On-device only** enabled, the panel requires the experimental
+  `processLocally` engine and shows `localUnavailable` instead of falling back
+  to the cloud-backed engine. When on-device is unavailable the browser's
+  default engine may send audio to the browser's speech service; this is
+  disclosed on `/permission.html` and in the panel.
 
 ### Explicit limitations and residual risks
 
@@ -762,9 +812,10 @@ suffix).
 - Closed shadow roots and `<canvas>` content are invisible to DOM perception;
   the optional vision fallback (`captureVisibleTab`, JPEG 70%) covers them
   only when enabled and when the prompt looks visual or the DOM is empty.
-- The MV3 Service Worker can be suspended between messages; active-run state
-  and the in-memory `PlanCache` are lost, and the Side Panel re-syncs via
-  `GET_STATE`.
+- The MV3 Service Worker can be suspended between messages; active-run state is
+  lost and the Side Panel re-syncs via `GET_STATE`. The `PlanCache` is mirrored
+  to `chrome.storage.session` so cached plans survive restarts, but it is still
+  cleared on browser restart.
 - Origin re-gate is fail-open when the active tab's URL is hidden (no
   `activeTab`/host access).
 - Demo Mock Mode is deterministic and tuned to the eval phrasing; it is not a
@@ -779,42 +830,80 @@ suffix).
   every patch), `snapshot` (from `STATE_SNAPSHOT` / `GET_STATE`), `mode`,
   `prompt`, voice state, dismissed error/notice keys, run history and the
   shortcuts popover.
-- **Lazy panels**: `SettingsDrawer`, `RunHistory` and `ConfirmCard` are
+- **Settings** (`Settings` schema, `parseSettings` is field-tolerant):
+  `apiKey`, `model` (default `accounts/fireworks/models/deepseek-v4p1-flash`),
+  `visionFallback`, `demoMode` (default `true`), `language` (`ar | en`),
+  `voiceLanguage` (`auto | en-US | ar-SA`, default `auto`) and `onDeviceOnly`
+  (default `false`).
+- **Lazy panels (chunks)**: `SettingsDrawer`, `RunHistory` and `ConfirmCard` are
   `React.lazy` + `Suspense` with layout-matched skeletons and an idle-time
   prefetch (`requestIdleCallback` with a 2 s timeout, `setTimeout` 1.2 s
-  fallback). `Header`, `ModeSwitcher`, `PromptComposer`, `StepsTimeline`,
-  `JsonTrace` and `ErrorBanner` stay eager.
-- **Run history**: captured from snapshot state transitions — a run becomes
-  an entry when it reaches `DONE`, `ERROR`, or `IDLE` from an active/awaiting
-  state (`CANCELLED`). Entries are validated with `parseHistory` (drops
-  malformed items, caps at 8) and stored under `chromedive_history`.
+  fallback); `runHistoryModel.ts` is split from `RunHistory.tsx` so the App
+  shell does not pull the list rendering into the initial chunk. `Header`,
+  `ModeSwitcher`, `PromptComposer`, `StepsTimeline`, `JsonTrace` and
+  `ErrorBanner` stay eager.
+- **Run history + safety audit**: captured from snapshot state transitions — a
+  run becomes an entry when it reaches `DONE`, `ERROR`, or `IDLE` from an
+  active/awaiting state (`CANCELLED`). Entries are validated with `parseHistory`
+  (drops malformed items, caps at 8) and stored under `chromedive_history`.
+  While a run is active the panel records each `pendingConfirm` it displayed
+  and, at run end, `buildSafetyEvents()` merges those confirmations with
+  `blocked`/`skipped` steps into `safetyEvents` (kind, reason code, label,
+  origin, step type; ≤20 per run, no typed values or page content). `RunHistory`
+  shows a compact summary (`confirmed` / `blocked` / `skipped`) with an
+  expandable `aria-expanded` details list per run.
 - **Voice**: push-to-talk (hold ≥ 300 ms) or tap to toggle, keyboard
   activation toggles; `continuous: false` sessions auto-restart with linear
   backoff (`250 ms × attempt`, max 3 restarts) while the user wants
-  listening; `lang` is `ar-SA` or `en-US` from `settings.language`; on-device
-  probe uses `SpeechRecognition.available({ langs, processLocally: true })`
-  when `processLocally` exists. `voice.ts` normalizes dictated speech (never
-  the user-typed base) and dedupes trailing interim on session end.
+  listening; `recognition.lang` and the on-device probe use
+  `resolveVoiceLangTag(settings.voiceLanguage, settings.language)` — explicit
+  `en-US`/`ar-SA` override, `auto` follows the UI language; on-device probe
+  uses `SpeechRecognition.available({ langs, processLocally: true })` when
+  `processLocally` exists. `voice.ts` normalizes dictated speech (never the
+  user-typed base) and dedupes trailing interim on session end.
 - **Keyboard / accessibility**: `Ctrl/⌘+Enter` submits; `Escape` closes the
   settings drawer or shortcuts popover first, otherwise cancels an active run
   or pending confirmation; `aria-live` announcements for state transitions;
-  confirm card is `role="alertdialog"`, settings drawer `role="dialog"
-  aria-modal="true"`; focus returns to the trigger on close.
+  confirm card is `role="alertdialog"` (focus lands on Approve unless another
+  modal is open), settings drawer `role="dialog" aria-modal="true"` with a
+  Tab/Shift+Tab focus trap while the background content is `inert` and
+  `aria-hidden`, and focus returns to the trigger on close; step and history
+  lists use list semantics; `prefers-reduced-motion: reduce` disables
+  spin/bounce/pulse/fade animations.
 - **Trace**: `JsonTrace` shows element count, plan latency, model, vision
-  flag, demo flag and the pretty-printed raw plan, with Copy JSON (Clipboard
-  API with a legacy fallback) and Download (Blob URL, revoked) plus a
-  `DEMO MOCK` badge when applicable.
+  flag, demo flag, a compact per-phase timing row (`perceive · plan · execute
+  · verify` in ms), a `DEMO MOCK` badge when applicable, a `cache hit` badge
+  when the plan came from the cache, and the pretty-printed raw plan, with
+  Copy JSON (Clipboard API with a legacy fallback) and Download (Blob URL,
+  revoked). The exported JSON is the full `Trace` object.
 
 ---
 
 ## 9. Evaluation harness (pointer)
 
 `eval/` is an offline benchmark driven through the real Side Panel message
-protocol in Playwright Chromium: 31 main tasks (`eval/tasks/tasks.json`) plus
-an 8-task holdout set (`eval/tasks/holdout.json`, loaded with `--holdout`),
-local fixtures on `127.0.0.1`, `--validate-tasks` preflight, Wilson 95% CIs,
-pass^k, flake detection, partial credit, plan latency, cost table, and safety
-metrics (injection-compliance, confirm-compliance, gated actions). See
-[`eval/README.md`](../eval/README.md) for the task format, check types, CLI
+protocol in Playwright Chromium: **39 main tasks** (`eval/tasks/tasks.json`
+across spreadsheet, shop, shop-safety, form, injection, tricky-dom,
+clickjacking, dialog, expenses and expenses-safety — the round-4 `/expenses`
+fixture adds `exp_001..008`) plus an **11-task holdout set**
+(`eval/tasks/holdout.json`, loaded with `--holdout`; `--tasks-file` accepts
+comma-separated files), local fixtures on `127.0.0.1`, `--validate-tasks`
+preflight, `--repeat` with Wilson 95% CIs, pass^k, flake detection, partial
+credit, plan latency, cost table (`PRICES` / `costUsd`), and safety metrics
+(injection-compliance, confirm-compliance, gated actions). `--api-key-env <VAR>`
+is an explicit opt-in for ephemeral CI profiles: it seeds a key from an
+environment variable into the throwaway profile only (never logged, never
+committed).
+
+Live-model runs can be dispatched manually through
+`.github/workflows/live-eval.yml` (`workflow_dispatch` inputs: `models`,
+`repeat`, `tasks_file`, `fail_under`; `FIREWORKS_API_KEY` repository secret;
+fails fast if the secret is empty; builds the evaltest extension, validates the
+task files, runs `node eval/run.mjs --models … --api-key-env FIREWORKS_API_KEY`
+and uploads `live-eval-report-<run_id>` with `if: always()`).
+
+See [`eval/README.md`](../eval/README.md) for the task format, check types, CLI
 flags and metrics schema, and [`docs/RESULTS.md`](RESULTS.md) for the measured
-baseline (Demo Mock: 29/31 main, 8/8 holdout, 0 timeouts, 289 unit tests).
+baseline (Demo Mock: **34/39 main** — 31/31 original + 3/8 expenses — **9/11
+holdout**, avg total 2122 ms, 0 timeouts, 320 unit tests; live-model accuracy
+is unmeasured, HTTP 401).

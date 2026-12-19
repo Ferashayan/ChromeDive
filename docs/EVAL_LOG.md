@@ -595,3 +595,26 @@ Eval tooling only; no extension source changed.
   −6.4 pp because the new expenses tasks are mostly failing under Demo Mock.
   `tournament-r3` vs `tournament-r4` gives the same matched-task picture.
 - Docs: usage section in `eval/README.md`.
+
+## Round 5 — docs refresh for round 4 (`r5/8-docs-r4`)
+
+Docs-only pass on top of `84d85ec`; no extension or eval code changed, so the
+Round 4 baseline stands (39 main tasks, 34/39 Demo Mock — original 31/31,
+expenses 3/8; 11 holdout, 9/11; avg 2122 ms; 0 timeouts; 320 unit tests).
+
+- `docs/ARCHITECTURE.md` — refreshed for round 4: `MAX_PLAN_STEPS = 8`,
+  per-phase `Trace` timings (`perceiveMs`/`executeMs`/`verifyMs`), settings
+  list incl. `onDeviceOnly` + `voiceLanguage`, PlanCache v2
+  (`chrome.storage.session` snapshot + `cacheHit`), history `safetyEvents`
+  audit trail, a11y v2, lazy chunks, 39/11 eval suites, `--api-key-env` and
+  the `live-eval.yml` workflow; Safety Gate precedence table re-verified
+  against `src/lib/safetyGate.ts`.
+- `CHANGELOG.md` — round 4 entries (plus a round 3 recap) under `Unreleased`
+  with the 320-test / 34/39 / 9/11 verified baseline.
+- `docs/RESULTS.md` — Round 4 row, details and report-file entries
+  (`tournament-r4`, `tournament-r4-holdout`).
+- `README.md` — round 4 features, 39 main / 11 holdout tasks, expenses
+  fixture, live-eval workflow, updated project structure and test count.
+
+Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
+401); all figures are offline Demo Mock results.
