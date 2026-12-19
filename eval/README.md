@@ -464,16 +464,28 @@ push/PR:
 5. `mkdir -p "$RUNNER_TEMP/cd-eval-profile-holdout"` then
    `node eval/run.mjs --demo --holdout --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile "$RUNNER_TEMP/cd-eval-profile-holdout" --out-dir eval/results --tag ci-demo-holdout-${{ github.run_id }}`
    — the holdout suite (`eval/tasks/holdout.json`, 13 tasks) on its own throwaway profile
-6. Writes a concise Markdown summary of both runs (pass rate + CI, pass^k,
+6. `mkdir -p "$RUNNER_TEMP/cd-eval-profile-mock"` then
+   `node eval/run.mjs --mock-api --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile "$RUNNER_TEMP/cd-eval-profile-mock" --out-dir eval/results --tag ci-mock-api-${{ github.run_id }}`
+   — the **mock-API live-path** run: `demoMode` is false and the extension
+   calls the local mock Fireworks server (`eval/mock-fireworks.mjs`, listening
+   on `127.0.0.1:<random port>`) with no API key, so CI exercises the real
+   `fetch → SSE stream → Zod validate → repair → plan cache` path. The
+   evaltest build already has `host_permissions: ["http://127.0.0.1/*"]`, so
+   the Service Worker can reach the mock directly. As with the demo runs, no
+   `--fail-under` is passed: the job gates on the harness completing
+7. Writes a concise Markdown summary of all three runs — Demo Mock main,
+   Demo Mock holdout and the mock-API live path (pass rate + CI, pass^k,
    flaky, partial credit, avg total ms, timeouts, safety compliance, failed
-   task ids) to `$GITHUB_STEP_SUMMARY`, so results show directly on the Actions
-   run page. It also diffs the fresh main report against the committed
+   task ids, plus the mock server request/stream/repair/401/400 stats for the
+   mock-API run) — to `$GITHUB_STEP_SUMMARY`, so results show directly on the
+   Actions run page. It also diffs the fresh main report against the committed
    `eval/results/tournament-r5.json` via `eval/compare.mjs` (`compareResults`)
    and lists any regressions in the same summary — best-effort (`if: always()`,
    missing/unparseable files or a missing baseline are reported as skipped and
    never fail the job)
-7. Uploads `eval/results/ci-demo-<run_id>.{json,md}` and
-   `eval/results/ci-demo-holdout-<run_id>.{json,md}` as the `eval-demo-report`
+8. Uploads `eval/results/ci-demo-<run_id>.{json,md}`,
+   `eval/results/ci-demo-holdout-<run_id>.{json,md}` and
+   `eval/results/ci-mock-api-<run_id>.{json,md}` as the `eval-demo-report`
    artifact with `if: always()` (14-day retention).
 
 The profile directory must exist before the runner starts (it is git-ignored
@@ -482,8 +494,18 @@ for local runs, so CI creates a throwaway one under `$RUNNER_TEMP`). The
 task can still fail (round 6: 47/48, `inb_002`); the runner exits `0` unless
 `--fail-under` is passed, so the job gates on the harness running end-to-end,
 not on the demo pass rate. Live
+`--demo` run uses Demo Mock plans, which are not goal-aware and fail some tasks
+by design; the runner exits `0` unless `--fail-under` is passed, so the job
+gates on the harness running end-to-end, not on the demo pass rate. The
+mock-API run is likewise not a model-accuracy measurement (its planner is a
+heuristic port of Demo Mock); it proves the live fetch/stream/validation path
+works on Linux CI with no key. Live
 model comparison runs locally by default (the key lives only in the eval
 profile), or on GitHub Actions via the manual `live-eval` workflow below.
+
+Note: the mock-API step was verified locally on Windows (47/48 main tasks,
+96 SSE streams, 0 errors, 0 auth/request failures); its first Linux CI
+execution is unverified until the workflow runs on GitHub Actions.
 
 ### Live model runs in CI (`live-eval.yml`)
 

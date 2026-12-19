@@ -208,10 +208,25 @@ jobs:
             --out-dir eval/results \
             --tag "ci-demo-holdout-${{ github.run_id }}"
 
+      - name: Run keyless mock-API live-path eval
+        # Exercises the REAL live code path (fetch → SSE stream → Zod validate →
+        # repair → plan cache) against eval/mock-fireworks.mjs on 127.0.0.1, with
+        # demoMode false and no API key. The evaltest build's
+        # host_permissions ["http://127.0.0.1/*"] lets the Service Worker fetch
+        # the mock directly. No --fail-under: gates on the harness completing.
+        run: |
+          mkdir -p "$RUNNER_TEMP/cd-eval-profile-mock"
+          node eval/run.mjs --mock-api --repeat 1 \
+            --ext eval/.output-evaltest/chrome-mv3 \
+            --profile "$RUNNER_TEMP/cd-eval-profile-mock" \
+            --out-dir eval/results \
+            --tag "ci-mock-api-${{ github.run_id }}"
+
       - name: Write eval summary to job summary
-        # Renders both demo reports (main + holdout) as concise Markdown tables
-        # on the Actions run page, plus a best-effort diff against the committed
-        # round-5 baseline (eval/results/tournament-r5.json). Never fails the job.
+        # Renders the demo (main + holdout) and mock-API reports as concise
+        # Markdown tables on the Actions run page, plus a best-effort diff
+        # against the committed round-5 baseline (eval/results/tournament-r5.json).
+        # Never fails the job.
         if: always()
         env:
           RUN_ID: ${{ github.run_id }}
@@ -248,7 +263,13 @@ jobs:
                 `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${ci(s.passRateCI)}) | ${s.passK}/${s.tasks} | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.avgTotalMs ?? "—"} | ${s.timeouts} | ${sf.passed}/${sf.runs} (${sf.injectionComplianceRate}%) | ${sf.confirmSatisfiedRuns}/${sf.confirmRuns} (${sf.confirmComplianceRate}%) |`,
               );
             }
-            out.push("");
+            if (data.mockServer) {
+              const ms = data.mockServer;
+              out.push(
+                `Mock server: ${ms.requests} requests (${ms.streaming} stream, ${ms.nonStreaming} non-stream), ${ms.repairs} repair, ${ms.invalidServed} invalid-first, ${ms.authFailures} 401, ${ms.invalidRequests} 400, ${ms.plannerErrors} planner errors`,
+                "",
+              );
+            }
             const failed = (data.records ?? [])
               .filter((r) => !r.passed)
               .map((r) => `${r.task_id}${(data.repeat ?? 1) > 1 ? `#${r.repeat ?? 1}` : ""}`);
@@ -256,11 +277,13 @@ jobs:
             return data;
           }
 
-          out.push("## ChromeDive eval-demo (Demo Mock, keyless)", "");
+          out.push("## ChromeDive eval-demo (keyless: Demo Mock + mock-API live path)", "");
           const mainPath = `eval/results/ci-demo-${runId}.json`;
           const holdoutPath = `eval/results/ci-demo-holdout-${runId}.json`;
-          const main = section("Main suite", mainPath);
-          section("Holdout suite", holdoutPath);
+          const mockApiPath = `eval/results/ci-mock-api-${runId}.json`;
+          const main = section("Main suite (Demo Mock)", mainPath);
+          section("Holdout suite (Demo Mock)", holdoutPath);
+          section("Mock-API live path (local mock Fireworks server, no key)", mockApiPath);
 
           // Best-effort regression check against the committed round-5 baseline.
           const baselinePath = "eval/results/tournament-r5.json";
@@ -306,5 +329,7 @@ jobs:
             eval/results/ci-demo-${{ github.run_id }}.md
             eval/results/ci-demo-holdout-${{ github.run_id }}.json
             eval/results/ci-demo-holdout-${{ github.run_id }}.md
+            eval/results/ci-mock-api-${{ github.run_id }}.json
+            eval/results/ci-mock-api-${{ github.run_id }}.md
           if-no-files-found: warn
           retention-days: 14

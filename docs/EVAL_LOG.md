@@ -859,3 +859,19 @@ holdout with **0 flakes**.
 
 Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
 401); all figures are offline Demo Mock or local mock-API results.
+## Round 7 — CI runs the mock-API live path too (`r7/2-ci-mockapi`)
+
+CI-only change (no extension or eval code): the `eval-demo` job in
+`.github/workflows/ci.yml` gains a third eval run after the demo main/holdout
+runs — `node eval/run.mjs --mock-api --repeat 1 … --tag ci-mock-api-<run_id>`
+on its own throwaway `$RUNNER_TEMP/cd-eval-profile-mock` profile. With
+`demoMode: false` and no API key, the extension calls the local mock Fireworks
+server (`eval/mock-fireworks.mjs` on `127.0.0.1`; the evaltest build's
+`host_permissions: ["http://127.0.0.1/*"]` lets the Service Worker fetch it),
+so CI exercises the real `fetch → SSE stream → Zod validate → repair → plan
+cache` path without a key. The job summary now renders the mock-API table plus
+mock-server stats (requests, stream/non-stream, repairs, 401/400), and the
+`eval-demo-report` artifact also uploads `ci-mock-api-<run_id>.{json,md}`.
+Locally verified on Windows: YAML parses, `--mock-api --repeat 1` completes
+(47/48 main per model, 96 SSE streams, 0 errors). Not yet exercised on
+GitHub-hosted Linux runners.
