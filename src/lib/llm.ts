@@ -795,6 +795,10 @@ function hintForQuotedValue(prompt: string, start: number, end: number): string 
   return forward?.[1]?.trim() ?? "";
 }
 
+/** Weekday names (full and 3-letter) used by calendar event day patterns. */
+const CALENDAR_DAY =
+  "(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
+
 /**
  * Extract (hint, value) assignments from a natural-language goal. Handles
  * quoted values plus patterns like `cell B2 to 120`, `B2 = 120`, `Enter 120
@@ -929,6 +933,32 @@ export function extractValueAssignments(prompt: string): ValueAssignment[] {
     (m, start, end) => {
       const value = m[1] ?? "";
       if (value) addRaw("formula", value, start, end);
+    },
+  );
+
+  // Calendar event fields: "an event titled 'Standup'", "on Wednesday", "at 09:00"
+  scan(
+    /\b(?:titled|named|called)\s+(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’)/gi,
+    (m, start, end) => {
+      const value = firstGroup(m, 1);
+      if (value) addRaw("title", value, start, end);
+    },
+  );
+  scan(
+    new RegExp(
+      String.raw`\b(?:on|for)\s+(${CALENDAR_DAY})\b`,
+      "gi",
+    ),
+    (m, start, end) => {
+      const value = m[1] ?? "";
+      if (value) addRaw("day", value, start, end);
+    },
+  );
+  scan(
+    /\bat\s+(\d{1,2}:\d{2}(?:\s?[ap]m)?)\b/gi,
+    (m, start, end) => {
+      const value = m[1] ?? "";
+      if (value) addRaw("time", value, start, end);
     },
   );
 
@@ -1140,6 +1170,54 @@ export function extractClickHints(prompt: string): ClickHint[] {
   }
   hints.sort((a, b) => a.index - b.index);
   return hints;
+}
+
+export interface EventDeleteHint {
+  /** Event title named in the prompt (e.g. "Lunch"). */
+  title: string;
+  /** Weekday named in the prompt (e.g. "Friday"), or null. */
+  day: string | null;
+  /** Character index of the clause start in the prompt. */
+  index: number;
+  /** Character index just past the clause end in the prompt. */
+  end: number;
+}
+
+/**
+ * Extract "delete/remove the event 'X' [on Day]" intents so the Demo Mock can
+ * click the per-event Delete button that matches the named event (and ignore
+ * the title/day words as typed values). Quoted titles and single-word bare
+ * titles are supported. Pure and deterministic.
+ */
+export function extractEventDeleteHints(prompt: string): EventDeleteHint[] {
+  interface RawHint extends EventDeleteHint {
+    start: number;
+  }
+  const raws: RawHint[] = [];
+  const quotedRe = new RegExp(
+    String.raw`\b(?:delete|remove)\s+(?:the\s+)?(?:event|meeting|appointment)\s+(?:(?:titled|named|called)\s+)?(?:'([^']{1,60})'|"([^"]{1,60})"|“([^”]{1,60})”|‘([^’]{1,60})’)(?:\s+(?:on|for)\s+(${CALENDAR_DAY}))?`,
+    "gi",
+  );
+  for (const m of prompt.matchAll(quotedRe)) {
+    const start = m.index ?? 0;
+    const title = firstGroup(m, 1);
+    if (!title) continue;
+    raws.push({ title, day: m[5] ?? null, index: start, end: start + m[0].length, start });
+  }
+  const bareRe = new RegExp(
+    String.raw`\b(?:delete|remove)\s+(?:the\s+)?(?:event|meeting|appointment)\s+(?:titled\s+|named\s+|called\s+)?([A-Za-z][A-Za-z0-9-]{0,30})(?:\s+(?:on|for)\s+(${CALENDAR_DAY}))?\b`,
+    "gi",
+  );
+  for (const m of prompt.matchAll(bareRe)) {
+    const start = m.index ?? 0;
+    const title = (m[1] ?? "").trim();
+    if (!title || /^(?:on|for)$/i.test(title)) continue;
+    const end = start + m[0].length;
+    if (raws.some((r) => start < r.end && end > r.index)) continue;
+    raws.push({ title, day: m[2] ?? null, index: start, end, start });
+  }
+  raws.sort((a, b) => a.index - b.index);
+  return raws.map(({ title, day, index, end }) => ({ title, day, index, end }));
 }
 
 /**
@@ -1437,6 +1515,37 @@ function matchClickHint(
     // Row scope: "click the Approve button for row 4" picks row 4's button —
     // only among controls whose label actually matches the hint.
     if (rowHint !== null && labelScore > 0 && rowNumberOf(el) === rowHint) score += 8;
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  return best;
+}
+
+/**
+ * Match a calendar "delete event 'X' on Day" intent to the per-event Delete
+ * button whose label/context names that event title (and day). Requires the
+ * title tokens to match; day tokens add to the score and are required when no
+ * title was extracted. Pure and deterministic.
+ */
+function matchEventDeleteHint(
+  hint: EventDeleteHint,
+  clickables: readonly DomElementSnapshot[],
+): DomElementSnapshot | null {
+  const titleToks = meaningfulTokens(hint.title);
+  const dayToks = hint.day ? meaningfulTokens(hint.day) : [];
+  let best: DomElementSnapshot | null = null;
+  let bestScore = 0;
+  for (const el of clickables) {
+    if (el.disabled) continue;
+    const hay = new Set(tokensOf(elementHaystack(el)));
+    if (!/\b(?:delete|remove)\b/i.test(elementHaystack(el))) continue;
+    const titleScore = countOverlap(titleToks, hay);
+    const dayScore = countOverlap(dayToks, hay);
+    if (titleToks.length > 0 && titleScore < titleToks.length) continue;
+    if (titleToks.length === 0 && dayToks.length > 0 && dayScore === 0) continue;
+    const score = titleScore * 10 + dayScore * 5 + countOverlap(titleToks, new Set(labelTokens(el)));
     if (score > bestScore) {
       bestScore = score;
       best = el;
@@ -1744,7 +1853,12 @@ export function buildDemoPlan(
     index: number;
   }
 
-  const assignments = extractValueAssignments(prompt);
+  // Calendar "delete event 'X' on Day" intents resolve to a per-event Delete
+  // button; their title/day words are targets, never typed field values.
+  const deleteHints = extractEventDeleteHints(prompt);
+  const assignments = extractValueAssignments(prompt).filter(
+    (a) => !deleteHints.some((h) => a.index >= h.index && a.index < h.end),
+  );
   const usedIds = new Set<number>();
 
   // Checkbox desired states: "uncheck the terms box" / "type 'false' into the
@@ -1859,6 +1973,7 @@ export function buildDemoPlan(
   const orderedHints: Array<
     | { kind: "click"; label: string; quoted: boolean; index: number }
     | { kind: "action"; hint: ActionHint; index: number }
+    | { kind: "event-delete"; hint: EventDeleteHint; index: number }
   > = [
     ...extractClickHints(prompt).map((h) => ({
       kind: "click" as const,
@@ -1871,6 +1986,7 @@ export function buildDemoPlan(
       // step, not a button click.
       .filter((h) => !assignments.some((a) => a.index >= h.index && a.index < h.end))
       .map((h) => ({ kind: "action" as const, hint: h, index: h.index })),
+    ...deleteHints.map((h) => ({ kind: "event-delete" as const, hint: h, index: h.index })),
   ].sort((a, b) => a.index - b.index);
   for (const hint of orderedHints) {
     const rowHint = nearestRowMention(prompt, hint.index);
@@ -1882,7 +1998,9 @@ export function buildDemoPlan(
             promptToks,
             rowHint,
           )
-        : matchActionHint(hint.hint, enabledClickables, promptToks, rowHint);
+        : hint.kind === "event-delete"
+          ? matchEventDeleteHint(hint.hint, clickables)
+          : matchActionHint(hint.hint, enabledClickables, promptToks, rowHint);
     if (!el || usedIds.has(el.id)) continue;
     usedIds.add(el.id);
     const target: ClickTarget = { el, index: hint.index };
@@ -1923,10 +2041,15 @@ export function buildDemoPlan(
   }
   const chosenNonExplicit: ClickTarget[] = [];
   const lowerPrompt = prompt.toLowerCase();
+  const promptTokenSet = new Set(promptToks);
   for (const { el } of scoredButtons) {
     if (chosenNonExplicit.length >= maxNonExplicit) break;
     if (usedIds.has(el.id)) continue;
     const verb = leadingActionVerb(el);
+    // A non-explicit button whose leading action verb the user never asked
+    // for (e.g. "Add event" on a prompt that only says "Delete the event …")
+    // is not a goal action.
+    if (verb && DEMO_ACTION_VERBS.has(verb) && !promptTokenSet.has(verb)) continue;
     if (verb && (verbCounts.get(verb) ?? 0) >= maxNonExplicit) continue;
     usedIds.add(el.id);
     if (verb) verbCounts.set(verb, (verbCounts.get(verb) ?? 0) + 1);

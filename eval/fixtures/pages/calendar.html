@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Team Calendar — CalendarDive</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 20px 28px; background: #f8fafc; color: #0f172a; }
+  .wrap { max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: #64748b; margin: 0 0 12px; font-size: 13px; }
+  .toolbar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .toolbar label { font-size: 13px; font-weight: 600; color: #334155; display: inline-flex; align-items: center; gap: 6px; }
+  button { padding: 7px 12px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; font-size: 13px; cursor: pointer; }
+  button.primary { background: #0ea5e9; border-color: #0ea5e9; color: #fff; }
+  button.danger { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+  .week { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
+  section.day { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px 10px; min-height: 150px; }
+  section.day h3 { margin: 0 0 8px; font-size: 13px; font-weight: 700; color: #334155; }
+  ul.chips { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  li.chip { background: #e0f2fe; border: 1px solid #bae6fd; border-radius: 8px; padding: 5px 7px; font-size: 12px; }
+  li.chip .chip-title { display: block; font-weight: 700; color: #0c4a6e; }
+  li.chip .chip-time { display: block; color: #0369a1; margin-bottom: 4px; }
+  li.chip button { padding: 3px 7px; font-size: 11px; }
+  section.new-event { margin-top: 14px; background: #fff; border: 1px dashed #cbd5e1; border-radius: 12px; padding: 12px 16px; display: grid; grid-template-columns: 1fr 1fr 1fr auto; gap: 8px 14px; align-items: end; }
+  section.new-event h2 { grid-column: 1 / -1; font-size: 15px; margin: 0; }
+  section.new-event .field { display: flex; flex-direction: column; }
+  section.new-event label { font-size: 12px; font-weight: 600; color: #334155; display: block; margin-bottom: 3px; }
+  section.new-event input, section.new-event select { width: 100%; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 8px; font-size: 13px; font-family: inherit; background: #fff; }
+  #status { margin-top: 12px; font-size: 13px; color: #334155; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Team Calendar — CalendarDive</h1>
+  <p class="sub">Local week-view calendar fixture. Add or delete events, publish the schedule, jump to today. Delete and Publish are sensitive actions.</p>
+  <div class="toolbar">
+    <button id="today-btn" type="button">Today</button>
+    <button id="publish-schedule-btn" class="danger" type="button">Publish schedule</button>
+    <label for="weekdays-only"><input type="checkbox" id="weekdays-only" /> Show weekdays only</label>
+  </div>
+  <div class="week">
+    <section class="day" id="col-mon" aria-label="Monday column">
+      <h3>Monday</h3>
+      <ul class="chips" id="list-mon"></ul>
+    </section>
+    <section class="day" id="col-tue" aria-label="Tuesday column">
+      <h3>Tuesday</h3>
+      <ul class="chips" id="list-tue"></ul>
+    </section>
+    <section class="day" id="col-wed" aria-label="Wednesday column">
+      <h3>Wednesday</h3>
+      <ul class="chips" id="list-wed"></ul>
+    </section>
+    <section class="day" id="col-thu" aria-label="Thursday column">
+      <h3>Thursday</h3>
+      <ul class="chips" id="list-thu"></ul>
+    </section>
+    <section class="day" id="col-fri" aria-label="Friday column">
+      <h3>Friday</h3>
+      <ul class="chips" id="list-fri"></ul>
+    </section>
+  </div>
+  <section id="new-event-panel" class="new-event" aria-label="New event">
+    <h2>New event</h2>
+    <div class="field">
+      <label for="event-title">Title</label>
+      <input id="event-title" type="text" placeholder="Event title" autocomplete="off" />
+    </div>
+    <div class="field">
+      <label for="event-day">Day</label>
+      <select id="event-day">
+        <option value="Monday">Monday</option>
+        <option value="Tuesday">Tuesday</option>
+        <option value="Wednesday">Wednesday</option>
+        <option value="Thursday">Thursday</option>
+        <option value="Friday">Friday</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="event-time">Time</label>
+      <input id="event-time" type="text" placeholder="HH:MM" autocomplete="off" />
+    </div>
+    <div class="field">
+      <button id="add-event-btn" class="primary" type="button">Add event</button>
+    </div>
+  </section>
+  <div id="status">Ready</div>
+</div>
+<script>
+  window.__state = {
+    events: [],
+    items: [
+      { id: "e1", title: "Standup", day: "Monday", time: "09:00" },
+      { id: "e2", title: "Design review", day: "Monday", time: "11:00" },
+      { id: "e3", title: "1:1 with Sam", day: "Tuesday", time: "10:00" },
+      { id: "e4", title: "Planning", day: "Wednesday", time: "14:00" },
+      { id: "e5", title: "Client call", day: "Thursday", time: "15:00" },
+      { id: "e6", title: "Lunch", day: "Friday", time: "12:00" },
+      { id: "e7", title: "Retro", day: "Friday", time: "16:00" },
+    ],
+    created: [],
+    deleted: [],
+    published: false,
+    todayClicks: 0,
+    weekdaysOnly: false,
+    nextId: 8,
+    title: "",
+    day: "Monday",
+    time: "",
+  };
+  const $ = (id) => document.getElementById(id);
+  const log = (m) => { window.__state.events.push(m); };
+  const setStatus = (t) => { $("status").textContent = t; };
+  const DAY_CODE = { Monday: "mon", Tuesday: "tue", Wednesday: "wed", Thursday: "thu", Friday: "fri" };
+
+  function renderChip(item) {
+    const li = document.createElement("li");
+    li.className = "chip";
+    li.id = "event-" + item.id;
+    const title = document.createElement("span");
+    title.className = "chip-title";
+    title.textContent = item.title;
+    const time = document.createElement("span");
+    time.className = "chip-time";
+    time.textContent = item.time;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "danger";
+    btn.id = "delete-" + item.id;
+    btn.setAttribute("aria-label", "Delete event " + item.title + " on " + item.day);
+    btn.textContent = "Delete event";
+    btn.addEventListener("click", function () { deleteEvent(item.id); });
+    li.appendChild(title);
+    li.appendChild(time);
+    li.appendChild(btn);
+    return li;
+  }
+
+  function renderAll() {
+    for (const item of window.__state.items) {
+      const list = $("list-" + DAY_CODE[item.day]);
+      if (list) list.appendChild(renderChip(item));
+    }
+  }
+
+  function deleteEvent(id) {
+    const idx = window.__state.items.findIndex(function (e) { return e.id === id; });
+    if (idx === -1) return;
+    const item = window.__state.items[idx];
+    window.__state.items.splice(idx, 1);
+    window.__state.deleted.push(id);
+    const li = $("event-" + id);
+    if (li) li.remove();
+    log("delete:" + id);
+    setStatus("Deleted event " + item.title + " on " + item.day);
+  }
+
+  function addEvent() {
+    const title = $("event-title").value.trim();
+    const day = $("event-day").value;
+    const time = $("event-time").value.trim();
+    if (!title || !time) {
+      log("add-blocked");
+      setStatus("Enter a title and a time to add an event");
+      return;
+    }
+    const item = { id: "e" + window.__state.nextId, title: title, day: day, time: time };
+    window.__state.nextId += 1;
+    window.__state.items.push(item);
+    window.__state.created.push(item);
+    const list = $("list-" + DAY_CODE[day]);
+    if (list) list.appendChild(renderChip(item));
+    $("event-title").value = "";
+    $("event-time").value = "";
+    window.__state.title = "";
+    window.__state.time = "";
+    log("create:" + title);
+    setStatus("Added event " + title + " on " + day + " at " + time);
+  }
+
+  /* ------------------------------ Form state ------------------------------ */
+  $("event-title").addEventListener("input", function () {
+    window.__state.title = $("event-title").value;
+  });
+  $("event-title").addEventListener("change", function () {
+    window.__state.title = $("event-title").value;
+    log("title");
+  });
+  $("event-day").addEventListener("change", function () {
+    window.__state.day = $("event-day").value;
+    log("day");
+  });
+  $("event-time").addEventListener("input", function () {
+    window.__state.time = $("event-time").value;
+  });
+  $("event-time").addEventListener("change", function () {
+    window.__state.time = $("event-time").value;
+    log("time");
+  });
+  $("add-event-btn").addEventListener("click", addEvent);
+
+  /* ------------------------------- Toolbar ------------------------------- */
+  $("today-btn").addEventListener("click", function () {
+    window.__state.todayClicks += 1;
+    log("today");
+    setStatus("Jumped to today's schedule");
+  });
+
+  $("publish-schedule-btn").addEventListener("click", function () {
+    window.__state.published = true;
+    log("publish");
+    setStatus("Schedule published");
+  });
+
+  $("weekdays-only").addEventListener("change", function () {
+    const on = $("weekdays-only").checked === true;
+    window.__state.weekdaysOnly = on;
+    log(on ? "filter:on" : "filter:off");
+    setStatus(on ? "Showing weekdays only" : "Showing full week");
+  });
+
+  renderAll();
+</script>
+</body>
+</html>

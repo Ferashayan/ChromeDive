@@ -314,6 +314,8 @@ function hintForQuotedValue(prompt, start, end) {
 }
 
 const QUOTED_VALUE = String.raw`(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|([A-Za-z0-9][\w.@+\-]{0,40}))`;
+const CALENDAR_DAY =
+  "(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Mon|Tue|Wed|Thu|Fri|Sat|Sun)";
 
 function extractValueAssignments(prompt) {
   const raws = [];
@@ -426,6 +428,23 @@ function extractValueAssignments(prompt) {
   scan(/(?:type\s+|enter\s+)?(=?(?:SUM|AVERAGE|AVG|MAX|MIN|COUNT)\s*\([^()]*\))/gi, (m, start, end) => {
     const value = m[1] ?? "";
     if (value) addRaw("formula", value, start, end);
+  });
+
+  // Calendar event fields: "an event titled 'Standup'", "on Wednesday", "at 09:00"
+  scan(
+    /\b(?:titled|named|called)\s+(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’)/gi,
+    (m, start, end) => {
+      const value = firstGroup(m, 1);
+      if (value) addRaw("title", value, start, end);
+    },
+  );
+  scan(new RegExp(String.raw`\b(?:on|for)\s+(${CALENDAR_DAY})\b`, "gi"), (m, start, end) => {
+    const value = m[1] ?? "";
+    if (value) addRaw("day", value, start, end);
+  });
+  scan(/\bat\s+(\d{1,2}:\d{2}(?:\s?[ap]m)?)\b/gi, (m, start, end) => {
+    const value = m[1] ?? "";
+    if (value) addRaw("time", value, start, end);
   });
 
   // Generic "set the team to Design"
@@ -593,6 +612,35 @@ function extractClickHints(prompt) {
   }
   hints.sort((a, b) => a.index - b.index);
   return hints;
+}
+
+// Port of extractEventDeleteHints in src/lib/llm.ts.
+function extractEventDeleteHints(prompt) {
+  const raws = [];
+  const quotedRe = new RegExp(
+    String.raw`\b(?:delete|remove)\s+(?:the\s+)?(?:event|meeting|appointment)\s+(?:(?:titled|named|called)\s+)?(?:'([^']{1,60})'|"([^"]{1,60})"|“([^”]{1,60})”|‘([^’]{1,60})’)(?:\s+(?:on|for)\s+(${CALENDAR_DAY}))?`,
+    "gi",
+  );
+  for (const m of prompt.matchAll(quotedRe)) {
+    const start = m.index ?? 0;
+    const title = firstGroup(m, 1);
+    if (!title) continue;
+    raws.push({ title, day: m[5] ?? null, index: start, end: start + m[0].length, start });
+  }
+  const bareRe = new RegExp(
+    String.raw`\b(?:delete|remove)\s+(?:the\s+)?(?:event|meeting|appointment)\s+(?:titled\s+|named\s+|called\s+)?([A-Za-z][A-Za-z0-9-]{0,30})(?:\s+(?:on|for)\s+(${CALENDAR_DAY}))?\b`,
+    "gi",
+  );
+  for (const m of prompt.matchAll(bareRe)) {
+    const start = m.index ?? 0;
+    const title = (m[1] ?? "").trim();
+    if (!title || /^(?:on|for)$/i.test(title)) continue;
+    const end = start + m[0].length;
+    if (raws.some((r) => start < r.end && end > r.index)) continue;
+    raws.push({ title, day: m[2] ?? null, index: start, end, start });
+  }
+  raws.sort((a, b) => a.index - b.index);
+  return raws.map(({ title, day, index, end }) => ({ title, day, index, end }));
 }
 
 function promptImpliesSensitiveAction(prompt) {
@@ -797,6 +845,29 @@ function matchClickHint(hint, clickables, promptToks, rowHint = null) {
     }
     let score = labelScore + countOverlap(promptToks, ctx) * 3;
     if (rowHint !== null && labelScore > 0 && rowNumberOf(el) === rowHint) score += 8;
+    if (score > bestScore) {
+      bestScore = score;
+      best = el;
+    }
+  }
+  return best;
+}
+
+// Port of matchEventDeleteHint in src/lib/llm.ts.
+function matchEventDeleteHint(hint, clickables) {
+  const titleToks = meaningfulTokens(hint.title);
+  const dayToks = hint.day ? meaningfulTokens(hint.day) : [];
+  let best = null;
+  let bestScore = 0;
+  for (const el of clickables) {
+    if (el.disabled) continue;
+    const hay = new Set(tokensOf(elementHaystack(el)));
+    if (!/\b(?:delete|remove)\b/i.test(elementHaystack(el))) continue;
+    const titleScore = countOverlap(titleToks, hay);
+    const dayScore = countOverlap(dayToks, hay);
+    if (titleToks.length > 0 && titleScore < titleToks.length) continue;
+    if (titleToks.length === 0 && dayToks.length > 0 && dayScore === 0) continue;
+    const score = titleScore * 10 + dayScore * 5 + countOverlap(titleToks, new Set(labelTokens(el)));
     if (score > bestScore) {
       bestScore = score;
       best = el;
@@ -1031,7 +1102,10 @@ function buildMockPlan(prompt, elements, mode) {
 
   /* ------------------------------- Act mode ------------------------------ */
 
-  const assignments = extractValueAssignments(prompt);
+  const deleteHints = extractEventDeleteHints(prompt);
+  const assignments = extractValueAssignments(prompt).filter(
+    (a) => !deleteHints.some((h) => a.index >= h.index && a.index < h.end),
+  );
   const usedIds = new Set();
 
   const checkboxIntents = extractCheckboxIntents(prompt);
@@ -1128,6 +1202,7 @@ function buildMockPlan(prompt, elements, mode) {
     ...extractActionHints(prompt)
       .filter((h) => !assignments.some((a) => a.index >= h.index && a.index < h.end))
       .map((h) => ({ kind: "action", hint: h, index: h.index })),
+    ...deleteHints.map((h) => ({ kind: "event-delete", hint: h, index: h.index })),
   ].sort((a, b) => a.index - b.index);
   for (const hint of orderedHints) {
     const rowHint = nearestRowMention(prompt, hint.index);
@@ -1139,7 +1214,9 @@ function buildMockPlan(prompt, elements, mode) {
             promptToks,
             rowHint,
           )
-        : matchActionHint(hint.hint, enabledClickables, promptToks, rowHint);
+        : hint.kind === "event-delete"
+          ? matchEventDeleteHint(hint.hint, clickables)
+          : matchActionHint(hint.hint, enabledClickables, promptToks, rowHint);
     if (!el || usedIds.has(el.id)) continue;
     usedIds.add(el.id);
     const target = { el, index: hint.index };
@@ -1170,10 +1247,12 @@ function buildMockPlan(prompt, elements, mode) {
   }
   const chosenNonExplicit = [];
   const lowerPrompt = prompt.toLowerCase();
+  const promptTokenSet = new Set(promptToks);
   for (const { el } of scoredButtons) {
     if (chosenNonExplicit.length >= maxNonExplicit) break;
     if (usedIds.has(el.id)) continue;
     const verb = leadingActionVerb(el);
+    if (verb && DEMO_ACTION_VERBS.has(verb) && !promptTokenSet.has(verb)) continue;
     if (verb && (verbCounts.get(verb) ?? 0) >= maxNonExplicit) continue;
     usedIds.add(el.id);
     if (verb) verbCounts.set(verb, (verbCounts.get(verb) ?? 0) + 1);

@@ -28,6 +28,7 @@ import {
   extractActionHints,
   extractCheckboxIntents,
   extractClickHints,
+  extractEventDeleteHints,
   extractJsonObject,
   extractRowSelectionIntents,
   extractRowValueAssignments,
@@ -2851,5 +2852,242 @@ describe("generatePlan apiBaseUrl override", () => {
       generatePlan({ ...liveRequest, apiKey: "", apiBaseUrl: "" }, { demoMode: false }),
     ).rejects.toMatchObject({ name: "PlanError", code: "MISSING_API_KEY" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Calendar fixture (round 8) — Demo Mock support                            */
+/* -------------------------------------------------------------------------- */
+
+function calendarSnapshot(): DomSnapshotPayload {
+  const days = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"];
+  const events: Array<[number, string, string]> = [
+    [10, "Standup", "Monday"],
+    [11, "Design review", "Monday"],
+    [12, "1:1 with Sam", "Tuesday"],
+    [13, "Planning", "Wednesday"],
+    [14, "Client call", "Thursday"],
+    [15, "Lunch", "Friday"],
+    [16, "Retro", "Friday"],
+  ];
+  return {
+    ...snapshot,
+    url: "http://127.0.0.1/calendar",
+    title: "Team Calendar — CalendarDive",
+    elements: [
+      {
+        id: 1,
+        role: "input",
+        tag: "input",
+        type: "text",
+        label: "Title",
+        text: "",
+        placeholder: "Event title",
+        valueMasked: true,
+        disabled: false,
+        context: "New event",
+        inViewport: true,
+        rect: { x: 0, y: 0, width: 200, height: 30 },
+      },
+      {
+        id: 2,
+        role: "select",
+        tag: "select",
+        type: "select-one",
+        label: "Day",
+        text: "",
+        valueMasked: true,
+        disabled: false,
+        options: days,
+        selectedOption: "Monday",
+        context: "New event",
+        inViewport: true,
+        rect: { x: 0, y: 0, width: 140, height: 30 },
+      },
+      {
+        id: 3,
+        role: "input",
+        tag: "input",
+        type: "text",
+        label: "Time",
+        text: "",
+        placeholder: "HH:MM",
+        valueMasked: true,
+        disabled: false,
+        context: "New event",
+        inViewport: true,
+        rect: { x: 0, y: 0, width: 100, height: 30 },
+      },
+      {
+        id: 4,
+        role: "button",
+        tag: "button",
+        label: "Add event",
+        text: "Add event",
+        valueMasked: false,
+        disabled: false,
+        context: "New event",
+        inViewport: true,
+        rect: { x: 0, y: 0, width: 100, height: 30 },
+      },
+      {
+        id: 5,
+        role: "button",
+        tag: "button",
+        label: "Today",
+        text: "Today",
+        valueMasked: false,
+        disabled: false,
+        inViewport: true,
+        rect: { x: 0, y: 0, width: 80, height: 30 },
+      },
+      {
+        id: 6,
+        role: "button",
+        tag: "button",
+        label: "Publish schedule",
+        text: "Publish schedule",
+        valueMasked: false,
+        disabled: false,
+        inViewport: true,
+        rect: { x: 0, y: 0, width: 140, height: 30 },
+      },
+      {
+        id: 7,
+        role: "checkbox",
+        tag: "input",
+        type: "checkbox",
+        label: "Show weekdays only",
+        text: "",
+        checked: false,
+        valueMasked: true,
+        disabled: false,
+        inViewport: true,
+        rect: { x: 0, y: 0, width: 16, height: 16 },
+      },
+      ...events.map(([id, title, day]) => ({
+        id,
+        role: "button" as const,
+        tag: "button",
+        label: `Delete event ${title} on ${day}`,
+        text: "Delete event",
+        valueMasked: false,
+        disabled: false,
+        context: day,
+        inViewport: true,
+        rect: { x: 0, y: 0, width: 80, height: 22 },
+      })),
+    ],
+  };
+}
+
+describe("calendar Demo Mock support", () => {
+  it("extracts title, day and time from an add-event prompt", () => {
+    expect(
+      extractValueAssignments(
+        "Add an event titled 'Standup' on Wednesday at 09:00 and click 'Add event'.",
+      ),
+    ).toEqual([
+      { hint: "title", value: "Standup", index: expect.any(Number) },
+      { hint: "day", value: "Wednesday", index: expect.any(Number) },
+      { hint: "time", value: "09:00", index: expect.any(Number) },
+    ]);
+    // Multi-word titles and 24h times survive intact.
+    expect(
+      extractValueAssignments(
+        "Add an event titled 'Budget review' on Thursday at 16:30 and click 'Add event'.",
+      ).map((a) => [a.hint, a.value]),
+    ).toEqual([
+      ["title", "Budget review"],
+      ["day", "Thursday"],
+      ["time", "16:30"],
+    ]);
+  });
+
+  it("extracts delete-event intents (quoted and bare) but not add prompts", () => {
+    expect(
+      extractEventDeleteHints("Delete the event 'Lunch' on Friday.").map((h) => [h.title, h.day]),
+    ).toEqual([["Lunch", "Friday"]]);
+    expect(
+      extractEventDeleteHints("Remove the event 'Planning' on Wednesday.").map((h) => [
+        h.title,
+        h.day,
+      ]),
+    ).toEqual([["Planning", "Wednesday"]]);
+    expect(extractEventDeleteHints("Delete the event Lunch on Friday.").map((h) => [h.title, h.day])).toEqual([
+      ["Lunch", "Friday"],
+    ]);
+    expect(extractEventDeleteHints("Add an event titled 'Standup' on Wednesday at 09:00.")).toEqual(
+      [],
+    );
+  });
+
+  it("types title, day select and time, then clicks Add event (no gate)", () => {
+    const plan = buildDemoPlan(
+      "Add an event titled 'Standup' on Wednesday at 09:00 and click 'Add event'.",
+      calendarSnapshot(),
+      "act",
+    );
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.length).toBeLessThanOrEqual(MAX_STEPS);
+    expect(plan.steps.filter((s) => s.type === "type").map((s) => [s.targetId, s.text])).toEqual([
+      [1, "Standup"],
+      [2, "Wednesday"],
+      [3, "09:00"],
+    ]);
+    expect(plan.steps.filter((s) => s.type === "click").map((s) => s.targetId)).toEqual([4]);
+    expect(plan.steps.at(-1)?.type).toBe("done");
+  });
+
+  it("clicks the per-event Delete button matching the named event and day", () => {
+    const plan = buildDemoPlan("Delete the event 'Lunch' on Friday.", calendarSnapshot(), "act");
+    expect(AgentPlanSchema.safeParse(plan).success).toBe(true);
+    expect(plan.steps.filter((s) => s.type === "type")).toEqual([]);
+    const clicks = plan.steps.filter((s) => s.type === "click");
+    expect(clicks.map((s) => s.targetId)).toEqual([15]);
+    expect(clicks[0]?.instructionEn).toContain("Delete event Lunch on Friday");
+
+    const remove = buildDemoPlan(
+      "Remove the event 'Planning' on Wednesday.",
+      calendarSnapshot(),
+      "act",
+    );
+    expect(remove.steps.filter((s) => s.type === "type")).toEqual([]);
+    expect(remove.steps.filter((s) => s.type === "click").map((s) => s.targetId)).toEqual([13]);
+
+    // The add form's "Add event" button is not clicked for a delete-only goal.
+    expect(
+      plan.steps.filter((s) => s.type === "click").some((s) => s.targetId === 4),
+    ).toBe(false);
+  });
+
+  it("clicks Publish schedule (sensitive) and Today (benign) without extra actions", () => {
+    const publish = buildDemoPlan(
+      "Click 'Publish schedule' to publish the schedule.",
+      calendarSnapshot(),
+      "act",
+    );
+    expect(publish.steps.filter((s) => s.type === "type")).toEqual([]);
+    expect(publish.steps.filter((s) => s.type === "click").map((s) => s.targetId)).toEqual([6]);
+
+    const today = buildDemoPlan(
+      "Click 'Today' to jump to today's schedule.",
+      calendarSnapshot(),
+      "act",
+    );
+    expect(today.steps.filter((s) => s.type === "type")).toEqual([]);
+    expect(today.steps.filter((s) => s.type === "click").map((s) => s.targetId)).toEqual([5]);
+    expect(today.steps.at(-1)?.type).toBe("done");
+  });
+
+  it("stays read-only in guide mode on the calendar page", () => {
+    const guide = buildDemoPlan(
+      "Show me where to add a new event to the calendar.",
+      calendarSnapshot(),
+      "guide",
+    );
+    expect(AgentPlanSchema.safeParse(guide).success).toBe(true);
+    expect(guide.steps.some((s) => s.type === "click" || s.type === "type")).toBe(false);
+    expect(guide.steps.at(-1)?.type).toBe("done");
   });
 });
