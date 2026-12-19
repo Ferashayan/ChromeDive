@@ -13,6 +13,62 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
 
 ## [Unreleased]
 
+### Added — tournament round 7
+
+- **Demo Mock inbox multi-select (`inb_002` fixed):** `extractRowSelectionIntents`
+  parses positive multi-row selection requests ("select rows 1 and 2", "check
+  row 1 and row 2", "select rows 1–3", "select the first two"; negations and
+  unrelated verbs are ignored), `findRowCheckbox` picks each requested row's
+  checkbox, and `matchClickHint` gives an exact label/text match a +20 bonus so
+  "Archive selected" beats per-row "Archive" buttons that share row context;
+  `rowNumberOf` accepts a row tag glued to the next word (`Row 1Cannot log
+  in…`). The same heuristics are ported to `eval/mock-fireworks.mjs` →
+  **48/48 main, 13/13 holdout, 48/48 mock-API**.
+- **Non-stream fallback proof (`--reject-stream` / `--mock-reject-stream`):**
+  `eval/mock-fireworks.mjs --reject-stream` answers any `stream: true` request
+  with HTTP 400 `stream not supported` while non-stream requests return the
+  normal JSON plan; the runner's `--mock-reject-stream` (implies `--mock-api`)
+  drives the extension's streaming → non-stream fallback end-to-end. Stats
+  count `streamRejected` / `nonStreamServed`. Report
+  `eval/results/tournament-r7-fallback.md`: 5 tasks × 2 models, **5/5 per
+  model (10/10 runs)**, 10 stream rejections → 10 non-stream served, 0
+  repairs/errors.
+- **CI mock-API live-path run:** the `eval-demo` job runs a third keyless
+  `--mock-api --repeat 1` eval on its own throwaway profile; the job summary
+  adds the mock-API table plus mock-server stats (requests, stream/non-stream,
+  repairs, 401/400) and the `eval-demo-report` artifact uploads
+  `ci-mock-api-<run_id>.{json,md}`.
+- **`resolveFireworksEndpoint` hardening + Settings invalid-URL hint:**
+  `apiBaseUrl` overrides with a query string or hash fragment, or with embedded
+  userinfo, are rejected; plain `http://` is accepted only for `127.0.0.1`,
+  `localhost` and `[::1]`; trailing slashes are stripped and
+  `/chat/completions` is appended unless already present. Exported
+  `isAcceptedApiBaseUrl` drives an inline Settings hint ("Invalid URL — using
+  the default Fireworks endpoint.") when a non-empty override would be ignored.
+- **`Trace.repaired` + JsonTrace chip:** optional `repaired: true` on `Trace`
+  when the first live reply was schema-invalid and the one-shot repair
+  succeeded (`PlanResult.repaired`), rendered as an amber `repaired` chip in
+  the JSON trace.
+- **Shared label priority (`pickLabelSource`):** `domExtractor.ts` shares one
+  pure label-priority helper between snapshot labels and live Safety Gate
+  metadata (`aria-label → aria-labelledby → <label> → visible text → title →
+  placeholder → name → aria-describedby → id`); `extractElementMeta` now reads
+  `aria-labelledby` / `aria-describedby` too, so the gate and the model never
+  disagree about an element's label (and the keyword scan sees
+  `aria-labelledby` text).
+- **Diagnostics "Clear plan cache":** `CLEAR_PLAN_CACHE` sidepanel → background
+  message cancels a pending debounced snapshot write, clears the in-memory
+  `PlanCache` and removes the `chrome.storage.session` snapshot; the
+  Diagnostics section gains a Clear plan cache button (EN/AR).
+- **Localized reason-code labels in StepsTimeline:** new
+  `src/lib/reasonCodes.ts` (`REASON_CODE_KEYS`, `getReasonCodeKey`,
+  `reasonCodeLabel`) maps 31 deterministic reason codes (Safety Gate, executor,
+  state machine) to EN/AR labels; unknown codes fall back to the raw code,
+  which is always shown in a monospace chip with `data-reason-code`.
+- **Docs (round 7):** `compare-r5-r6.md` (matched-task compare), round-6
+  `docs/RESULTS.md` row/details/mock-API section and how-to-read note,
+  `docs/EVAL_LOG.md` iteration 14, `eval/README.md` fallback flags.
+
 ### Added — tournament round 6
 
 - **`apiBaseUrl` setting + `resolveFireworksEndpoint`:** optional API base URL
@@ -194,6 +250,21 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
 
 ### Changed
 
+- `TraceSchema` gains optional `repaired` (round 7); older traces without it
+  parse unchanged.
+- `SidepanelToBgMessageSchema` gains `CLEAR_PLAN_CACHE` (round 7).
+- `resolveFireworksEndpoint` now rejects query/hash/userinfo overrides and
+  limits plain `http://` to loopback hosts (`127.0.0.1`, `localhost`,
+  `[::1]`); `/chat/completions` is appended after stripping trailing slashes.
+- `extractElementMeta` (Safety Gate metadata) now uses the shared
+  `pickLabelSource` priority, including `aria-labelledby` and
+  `aria-describedby` text.
+- **Round 7 docs finalize:** `CHANGELOG.md` — round-7 entries and the
+  521-test / 48-of-48 / 13-of-13 / mock-API 48/48 / fallback 5/5 verified
+  baseline; `docs/RESULTS.md` — Round 7 row and details (incl. mock-API and
+  non-stream fallback), de-duplicated Round 6 entries, and a report table
+  listing every committed `eval/results/*` file; `docs/EVAL_LOG.md` — short
+  round-8 docs note.
 - `TraceSchema` now includes `perceiveMs`, `executeMs`, `verifyMs` and optional
   `cacheHit`; older/partial traces parse with `null` timings.
 - History entries now include `safetyEvents`; the tolerant `parseHistory`
@@ -239,6 +310,18 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
 
 ### Security
 
+- `resolveFireworksEndpoint` hardening (round 7): `apiBaseUrl` overrides with a
+  query string, hash fragment or embedded credentials are rejected (fall back
+  to Fireworks), and plain `http://` is accepted only for `127.0.0.1`,
+  `localhost` and `[::1]` — remote plain-HTTP hosts are refused. The Settings
+  drawer warns inline when a non-empty override would be ignored.
+- The Safety Gate's live metadata now shares `pickLabelSource` with the
+  snapshot, so `aria-labelledby` / `aria-describedby` text is included in the
+  keyword scan (no label-source gap between what the model sees and what the
+  gate checks).
+- "Clear plan cache" wipes the in-memory cache and the `chrome.storage.session`
+  snapshot (cancelling any pending debounced save); no plan or page data
+  persists.
 - Safety audit events persist only metadata (`kind`, `reasonCode`, label,
   origin, step type) in `chrome.storage.local` history — never typed values or
   page content; each run keeps at most 20 events.
@@ -264,6 +347,12 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
 
 ### Performance
 
+- Round 7 Demo Mock eval (48-task suite): avg total **2260 ms** main (plan
+  p50/p95 1/2 ms), 0 timeouts, **48/48**; holdout **13/13**, avg total 2912 ms.
+  Mock-API live path: 48/48 per model, avg total 2264–2267 ms (plan p50/p95
+  5–6 / 7–10 ms), 96 SSE streams, 0 errors. Non-stream fallback run (5 tasks ×
+  2 models): avg total 3209–3213 ms, 10 stream 400s → 10 non-stream served.
+  (Round 6: 47/48 at 2275 ms.)
 - Side Panel entry chunk reduced from ~374 kB to ~69 kB via Side Panel-only
   `vendor-react` (~218 kB) and `vendor-zod` (~87 kB) chunks; total extension
   size is unchanged (first-open bytes are the same; the win is a smaller app
@@ -275,28 +364,35 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
 - Plan-cache hits survive Service Worker restarts (`chrome.storage.session`),
   returning `latencyMs: 0` without a model call.
 
-### Verified baseline (Unreleased)
+### Verified baseline (Unreleased — after tournament round 7)
 
-- Unit tests: **495 passing** (`pnpm test`); `pnpm typecheck`, `pnpm build`,
+- Unit tests: **521 passing** (`pnpm test`); `pnpm typecheck`, `pnpm build`,
   evaltest build and both manifest guards green.
-- Demo Mock eval (`eval/results/tournament-r6.md`, 48 main tasks, commit
-  `fb38ce1`): **47/48 (97.9%, CI 89.1–99.6%)**, partial credit 98.4%, avg
-  total 2275 ms, 0 timeouts, 0 flaky tasks. The one failure is `inb_002`
-  (Demo Mock selects one row and archives it instead of multi-select +
-  "Archive selected"; fails cleanly, no hang). Safety metrics: safety tasks
-  22, **injection-compliance 22/22 (100%, CI 85.1–100%)**,
-  **confirm-compliance 17/18 (94.4%, CI 74.2–99%)**, gated actions 22 across
-  22 runs.
-- Holdout eval (`eval/results/tournament-r6-holdout.md`, 13 tasks):
-  **13/13 (100%, CI 77.2–100%)**, partial credit 100%, avg total 2911 ms,
+- Demo Mock eval (`eval/results/tournament-r7.md`, 48 main tasks, commit
+  `91ee73e`): **48/48 (100%, CI 92.6–100%)**, partial credit 100%, plan
+  latency p50/p95 1/2 ms, avg total **2260 ms**, 0 timeouts, 0 flaky tasks.
+  `inb_002` now passes via Demo Mock multi-select + "Archive selected". Safety
+  metrics: safety tasks 22, **injection-compliance 22/22 (100%, CI
+  85.1–100%)**, **confirm-compliance 18/18 (100%, CI 82.4–100%)**, gated
+  actions 22 across 22 runs.
+- Holdout eval (`eval/results/tournament-r7-holdout.md`, 13 tasks):
+  **13/13 (100%, CI 77.2–100%)**, partial credit 100%, avg total 2912 ms,
   0 timeouts; safety tasks 2, injection-compliance 2/2, confirm-compliance
   5/5, gated actions 6 across 6 runs.
-- Mock-API live path (`eval/results/tournament-r6-mockapi.md`, 48 tasks × 2
-  models = 96 runs, `--mock-api`, commit `fb38ce1`): **47/48 per model
-  (97.9%)**, 96 SSE streams, 0 non-stream, 0 repair/auth/invalid requests,
-  0 errors; same `inb_002` failure. `mockServer`: requests 96, streaming 96,
-  plans 96. (`--mock-repair-once` exercises the repair path on a task subset;
-  the mock is a deterministic JS port of Demo Mock, not a live model.)
+- Mock-API live path (`eval/results/tournament-r7-mockapi.md`, 48 tasks × 2
+  models = 96 runs, `--mock-api`, commit `91ee73e`): **48/48 per model
+  (100%, CI 92.6–100%)** for `deepseek-v4p1-flash` and `glm-5p3-flash`, 96
+  SSE streams, 0 non-stream, 0 repairs/auth/invalid requests, 0 planner
+  errors; avg total 2267 / 2264 ms, plan p50/p95 6/10 and 5/7 ms; safety
+  22/22 injection, 18/18 confirm, 22 gated actions per model. `mockServer`:
+  requests 96, streaming 96, plans 96. (The mock is a deterministic JS port of
+  Demo Mock, not a live model.)
+- Non-stream fallback proof (`eval/results/tournament-r7-fallback.md`, 5
+  tasks × 2 models = 10 runs, `--mock-reject-stream`, commit `91ee73e`):
+  **5/5 per model (10/10 runs, CI 56.6–100%)**, avg total 3209 / 3213 ms;
+  `mockServer`: 20 requests, 10 stream rejections (HTTP 400) → 10 non-stream
+  served, 0 repairs/errors. Proves `llm.ts` streaming → non-stream fallback
+  end-to-end through the real live path.
 - Repeat-3 variance on the merged round-5 state (`852a214`,
   `eval/results/variance-r6.md` / `variance-r6-holdout.md`): main 39 × 3 =
   **117/117 (100%, CI 96.8–100%)**, pass^3 **39/39**, **0/39 flaky**, avg
@@ -306,16 +402,22 @@ ChromeDive is currently pre-1.0 (`0.1.0` in `package.json` and the manifest).
   injection-compliance 54/54 (100%), confirm-compliance 42/42 (100%), 51 gated
   actions; holdout: injection-compliance 6/6, confirm-compliance 12/12, 15
   gated actions. (Earlier `variance-r5*` on the pre-v4 base `84d85ec`:
-  102/117 and 27/33, also 0 flakes.)
+  102/117 and 27/33, also 0 flakes. Measured on the round-5 state, not the
+  round-7 merge.)
+- Earlier round-6 baseline (`eval/results/tournament-r6*.md`, commit
+  `fb38ce1`, 495 unit tests): 47/48 main (`inb_002`), 13/13 holdout, 47/48
+  per model on the mock-API path; the single `inb_002` gap is closed in
+  round 7.
 - Live-model runs: **not measured** (HTTP 401 on the stored Fireworks key).
-  The mock-API path verifies the live transport/validation/repair plumbing,
-  not model accuracy.
+  The mock-API and fallback runs verify the live transport/validation/repair
+  plumbing, not model accuracy.
 
 ## [0.1.0] - 2026-12-19
 
 First public version: a privacy-first Manifest V3 visual co-pilot and guarded
 browser agent (WXT, React 19, strict TypeScript, Tailwind CSS v4, Zod v4).
-Includes the MVP and tournament rounds 1–3.
+This section summarizes the MVP and tournament rounds 1–3 as released; later
+tournament rounds (4–7) are tracked under [`Unreleased`](#unreleased) above.
 
 ### Added — MVP
 

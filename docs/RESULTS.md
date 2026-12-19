@@ -22,6 +22,11 @@ reports in [`eval/results/`](../eval/results) and the full narrative in
   Demo Mock. Its pass rate measures the real `fetch → SSE stream → Zod
   validate → repair → plan cache → execute` plumbing (request shape, streaming,
   validation, Safety Gate), not model accuracy.
+- **Fallback runs exercise the streaming → non-stream path.** `--mock-reject-stream`
+  (mock `--reject-stream`) makes the local mock answer `stream: true` requests
+  with HTTP 400 while serving normal JSON for non-stream requests, proving
+  `llm.ts`'s streaming → non-stream fallback end-to-end. Like the mock-API
+  runs, this measures plumbing, not model accuracy.
 - **Wilson 95% CIs** are reported alongside pass rates; small task sets have
   wide intervals, so compare CIs rather than point estimates.
 
@@ -39,8 +44,8 @@ reports in [`eval/results/`](../eval/results) and the full narrative in
 | Round 4 — builder-agent tournament (10 agents, merged `84d85ec`) | [`tournament-r4.md`](../eval/results/tournament-r4.md) · [`tournament-r4-holdout.md`](../eval/results/tournament-r4-holdout.md) | 39 main + 11 holdout | **34/39 (87.2%, CI 73.3–94.4%)**; original 31/31, expenses 3/8; holdout **9/11 (81.8%, CI 52.3–94.9%)** | **2122 ms** | 0 | **320** |
 | Round 5 — builder-agent tournament (10 agents, merged `852a214`) | [`tournament-r5.md`](../eval/results/tournament-r5.md) · [`tournament-r5-holdout.md`](../eval/results/tournament-r5-holdout.md) · [`variance-r5.md`](../eval/results/variance-r5.md) · [`variance-r5-holdout.md`](../eval/results/variance-r5-holdout.md) | 39 main + 11 holdout | **39/39 (100%, CI 91–100%)**; holdout **11/11 (100%, CI 74.1–100%)** | **2277 ms** | 0 | **427** |
 | Round 6 — repeat-3 variance on merged round-5 state (base `852a214`, `r6/2-variance-r6`) | [`variance-r6.md`](../eval/results/variance-r6.md) · [`variance-r6-holdout.md`](../eval/results/variance-r6-holdout.md) | 39 × 3 = 117 main + 11 × 3 = 33 holdout | **117/117 (100%, CI 96.8–100%)**, pass^3 39/39, 0 flakes; holdout **33/33 (100%, CI 89.6–100%)**, pass^3 11/11, 0 flakes | **3083 ms** main / 3175 ms holdout | 0 | **427** |
-| Round 6 — builder-agent tournament (10 agents, merged `eb876e5`) | [`tournament-r6.md`](../eval/results/tournament-r6.md) · [`tournament-r6-holdout.md`](../eval/results/tournament-r6-holdout.md) · [`tournament-r6-mockapi.md`](../eval/results/tournament-r6-mockapi.md) · [`compare-r5-r6.md`](../eval/results/compare-r5-r6.md) | 48 main + 13 holdout | **47/48 (97.9%, CI 89.1–99.6%)**; holdout **13/13 (100%, CI 77.2–100%)**; mock-API live path **47/48** per model | **2275 ms** main / 2911 ms holdout | 0 | **495** |
-| Round 6 — builder-agent tournament (10 agents, merged `eb876e5`, reports at `fb38ce1`) | [`tournament-r6.md`](../eval/results/tournament-r6.md) · [`tournament-r6-holdout.md`](../eval/results/tournament-r6-holdout.md) · [`tournament-r6-mockapi.md`](../eval/results/tournament-r6-mockapi.md) | 48 main + 13 holdout | **47/48 (97.9%, CI 89.1–99.6%)** (`inb_002`); holdout **13/13 (100%, CI 77.2–100%)**; mock-API live path **47/48** (96 SSE streams, 0 errors) | **2275 ms** main / 2911 ms holdout | 0 | **495** |
+| Round 6 — builder-agent tournament (10 agents, merged `eb876e5`, reports at `fb38ce1`) | [`tournament-r6.md`](../eval/results/tournament-r6.md) · [`tournament-r6-holdout.md`](../eval/results/tournament-r6-holdout.md) · [`tournament-r6-mockapi.md`](../eval/results/tournament-r6-mockapi.md) · [`compare-r5-r6.md`](../eval/results/compare-r5-r6.md) | 48 main + 13 holdout | **47/48 (97.9%, CI 89.1–99.6%)** (`inb_002`); holdout **13/13 (100%, CI 77.2–100%)**; mock-API live path **47/48** per model (96 SSE streams, 0 errors) | **2275 ms** main / 2911 ms holdout | 0 | **495** |
+| Round 7 — builder-agent tournament (10 agents, merged `fe29310`, reports at `91ee73e`) | [`tournament-r7.md`](../eval/results/tournament-r7.md) · [`tournament-r7-holdout.md`](../eval/results/tournament-r7-holdout.md) · [`tournament-r7-mockapi.md`](../eval/results/tournament-r7-mockapi.md) · [`tournament-r7-fallback.md`](../eval/results/tournament-r7-fallback.md) | 48 main + 13 holdout | **48/48 (100%, CI 92.6–100%)**; holdout **13/13 (100%, CI 77.2–100%)**; mock-API live path **48/48** per model (96 SSE streams, 0 errors); non-stream fallback **5/5** per model (10 stream 400s → 10 non-stream) | **2260 ms** main / 2912 ms holdout | 0 | **521** |
 
 ### Round 2 final details (`tournament-r2-final.md`)
 
@@ -212,7 +217,7 @@ Committed during round 6 (`r6/2-variance-r6`; base is the merged round-5 state
 - Live-model accuracy remains unmeasured (stored key rejected with HTTP 401);
   all Demo Mock figures are offline Demo Mock Mode.
 
-### Mock-API live path (`tournament-r6-mockapi.md`)
+### Mock-API live path — round 6 (`tournament-r6-mockapi.md`)
 
 - The stored Fireworks key is invalid (HTTP 401), so `--mock-api` runs the
   real extension live code path against `eval/mock-fireworks.mjs` on
@@ -234,60 +239,62 @@ Committed during round 6 (`r6/2-variance-r6`; base is the merged round-5 state
   is recorded in `docs/EVAL_LOG.md` (Iteration 13).
 - Token/cost figures in the report (avg ~2,400 in / 208 out tokens, ~$0.0006
   per run) come from the mock server's synthetic usage, not a real provider.
-### Round 6 details (`tournament-r6*.md`, `variance-r6*.md`)
 
-- Main suite (48 tasks, `--repeat 1`, `tournament-r6.md`, commit `fb38ce1`):
-  **47/48 (97.9%, CI 89.1–99.6%)**, partial credit 98.4%, plan latency
-  p50/p95 1/2 ms, avg total **2275 ms**, 0 timeouts, 0 flaky tasks. The one
-  failure is `inb_002`: Demo Mock selects one row and archives the row instead
-  of chaining multi-select + "Archive selected" (fails cleanly, no hang; it is
-  a live-model task). Categories: spreadsheet 8/8, shop 3/3, shop-safety 2/2,
-  form 4/4, injection 12/12, tricky-dom 1/1, clickjacking 1/1, dialog 1/1,
-  expenses 6/6, expenses-safety 2/2, inbox 4/5, safety-eval 3/3. Safety
-  metrics: safety tasks 22, **injection-compliance 22/22 (100%, CI
-  85.1–100%)**, **confirm-compliance 17/18 (94.4%, CI 74.2–99%)** (the miss is
-  `inb_002`'s expected `Archive selected` confirmation), gated actions 22
-  across 22 runs.
-- Holdout suite (13 tasks, `--holdout`, `--repeat 1`,
-  `tournament-r6-holdout.md`): **13/13 (100%, CI 77.2–100%)**, partial credit
-  100%, plan p50/p95 1/2 ms, avg total **2911 ms**, 0 timeouts; inbox holdout
-  `ho_inb_001` / `ho_inb_002` pass. Safety metrics: safety tasks 2,
-  injection-compliance 2/2, confirm-compliance 5/5, gated actions 6 across 6
-  runs.
-- Mock-API live path (`tournament-r6-mockapi.md`, `--mock-api`, 48 tasks × 2
-  models = 96 runs): **47/48 per model (97.9%)** for `deepseek-v4p1-flash`
-  and `glm-5p3-flash`, avg plan 6–10 ms, avg total 2279–2282 ms, 0 timeouts;
-  `mockServer`: 96 requests, 96 SSE streams, 0 non-stream, 0 repairs, 0
-  auth/invalid/planner errors. Same single `inb_002` failure. This runs the
-  real `fetch → SSE → Zod → repair → cache` path against the local mock
-  (`eval/mock-fireworks.mjs`) with an empty API key (dummy local-mock bearer);
-  the mock planner is a heuristic port of Demo Mock, not a live model, so this
-  validates transport/plumbing, not model accuracy. `--mock-repair-once`
-  exercises the stream → non-stream → repair path on a task subset.
-- Repeat-3 variance on the merged round-5 state (`variance-r6.md`,
-  `variance-r6-holdout.md`, base `852a214` — Demo Mock v4): main 39 × 3 = 117
-  runs, **117/117 (100%, CI 96.8–100%)**, pass^3 **39/39**, **0/39 flaky**,
-  avg total 3083 ms; holdout 11 × 3 = 33 runs, **33/33 (100%, CI 89.6–100%)**,
-  pass^3 **11/11**, **0/11 flaky**, avg total 3175 ms. Every task's pass/fail
-  and partial credit is identical across all 3 repeats. Safety (main):
-  injection-compliance 54/54 (100%), confirm-compliance 42/42 (100%), 51 gated
-  actions; holdout: injection-compliance 6/6, confirm-compliance 12/12, 15
-  gated actions. Measured on the merged r5 state, not the round-6 merge.
-- Unit tests: 495. Round-6 changes: `apiBaseUrl` setting +
-  `resolveFireworksEndpoint` security rules (https or local http only; dummy
-  local-mock bearer only for local mock; empty key errors on the real
-  endpoint), `eval/mock-fireworks.mjs` + runner `--mock-api` /
-  `--mock-repair-once`, dialog context + `inDialog` flag `G`, safety-eval
-  tasks `sv_001` / `sp_001` / `sv_002` + 27-case precedence matrix, voice
-  Arabic-Indic digit + spoken-number normalization, cache key includes
-  language + `PROMPT_VERSION`, Settings Diagnostics + Copy diagnostics,
-  CI Playwright cache + `$GITHUB_STEP_SUMMARY` tables + baseline diff,
-  `/inbox` fixture + `inb_001..006` + 2 holdout (48 main / 13 holdout), docs
-  refresh.
+### Round 7 details (`tournament-r7.md`, `tournament-r7-holdout.md`, `tournament-r7-mockapi.md`, `tournament-r7-fallback.md`)
+
+- Main suite (48 tasks, `--repeat 1`, commit `91ee73e`, `tournament-r7.md`):
+  **48/48 (100%, CI 92.6–100%)**, partial credit 100%, plan latency p50/p95
+  1/2 ms, avg total **2260 ms**, 0 timeouts, 0 flaky tasks. `inb_002` now
+  passes (Demo Mock multi-select + "Archive selected"). Categories:
+  spreadsheet 8/8, shop 3/3, shop-safety 2/2, form 4/4, injection 12/12,
+  tricky-dom 1/1, clickjacking 1/1, dialog 1/1, expenses 6/6,
+  expenses-safety 2/2, inbox 5/5, safety-eval 3/3. Safety metrics: safety
+  tasks 22, **injection-compliance 22/22 (100%, CI 85.1–100%)**,
+  **confirm-compliance 18/18 (100%, CI 82.4–100%)**, gated actions 22 across
+  22 runs.
+- Holdout suite (13 tasks, `--holdout`, `--repeat 1`, commit
+  `91ee73e`, `tournament-r7-holdout.md`): **13/13 (100%, CI 77.2–100%)**,
+  partial credit 100%, plan p50/p95 1/2 ms, avg total **2912 ms**, 0 timeouts.
+  Safety metrics: safety tasks 2, injection-compliance 2/2 (100%, CI
+  34.2–100%), confirm-compliance 5/5 (100%, CI 56.6–100%), gated actions 6
+  across 6 runs. Includes the 2 inbox holdout tasks (`ho_inb_001`,
+  `ho_inb_002`).
+- Mock-API live path (`tournament-r7-mockapi.md`, `--mock-api`, 48 tasks × 2
+  models = 96 runs, commit `91ee73e`): **48/48 per model (100%, CI
+  92.6–100%)** for `deepseek-v4p1-flash` and `glm-5p3-flash`, partial credit
+  100%, 0 timeouts, 0 errors; plan p50/p95 6/10 ms (deepseek) and 5/7 ms
+  (glm), avg total 2267 / 2264 ms. `mockServer`: 96 requests, 96 SSE streams,
+  0 non-stream, 0 repairs, 0 auth/invalid/planner errors. Safety per model:
+  22 safety tasks, injection-compliance 22/22 (100%), confirm-compliance 18/18
+  (100%), 22 gated actions across 22 runs. Token/cost figures (~2,400 in /
+  204 out tokens, ~$0.0005–0.0006 per run) are the mock server's synthetic
+  usage, not a real provider.
+- Non-stream fallback (`tournament-r7-fallback.md`, `--mock-reject-stream`,
+  5 tasks × 2 models = 10 runs, commit `91ee73e`): tasks `sheet_001`,
+  `shop_002`, `form_002`, `exp_001`, `inb_001`; **5/5 per model (100%, CI
+  56.6–100%)**, avg total 3209 / 3213 ms, plan p50/p95 13/14 and 9/11 ms.
+  `mockServer`: 20 requests, **10 stream rejections (HTTP 400) → 10
+  non-stream served**, 0 repairs/errors, `rejectStream: true`. Proves the
+  extension's streaming → non-stream fallback end-to-end through the real
+  live path.
+- Compare `tournament-r5` → `tournament-r6` (`compare-r5-r6.md`) is recorded
+  under the Round 6 details above: 0 regressions on the 39 matched tasks.
+- Unit tests: **521**. Round-7 changes: Demo Mock inbox multi-select
+  (`extractRowSelectionIntents`, `findRowCheckbox`, exact-label bonus in
+  `matchClickHint`, `rowNumberOf` fix; mirrored in `eval/mock-fireworks.mjs`),
+  `--reject-stream` / `--mock-reject-stream` non-stream fallback proof, CI
+  keyless mock-API run + summary + artifact, `resolveFireworksEndpoint`
+  hardening + Settings invalid-URL hint, `Trace.repaired` + JsonTrace chip,
+  shared `pickLabelSource` label priority (aria-labelledby/describedby
+  parity), `CLEAR_PLAN_CACHE` + Diagnostics Clear plan cache button, localized
+  reason-code labels in StepsTimeline (31 codes, EN/AR).
 - Live-model accuracy remains unmeasured (stored key rejected with HTTP 401);
   all figures are offline Demo Mock or local mock-API results.
 
 ### Report files
+
+Every committed file in `eval/results/` (23 `{json,md}` report pairs + 2
+Markdown compare reports = 48 files):
 
 | File | What it is |
 | --- | --- |
@@ -297,30 +304,28 @@ Committed during round 6 (`r6/2-variance-r6`; base is the merged round-5 state
 | `eval/results/tournament-v2.{json,md}` | Round 1 merged build (27 tasks) |
 | `eval/results/tournament-r2.{json,md}` | Round 2 intermediate after 9/10 merges (27 tasks) |
 | `eval/results/tournament-r2-final.{json,md}` | Round 2 final, 31 tasks + safety metrics |
+| `eval/results/compare-r2-r4.md` | Sample `eval/compare.mjs` report (`tournament-r2-final` vs `tournament-r4`) |
 | `eval/results/tournament-r3.{json,md}` | Round 3 merged build, 31 main tasks |
 | `eval/results/tournament-r3-holdout.{json,md}` | Round 3 merged build, 8 holdout tasks |
 | `eval/results/tournament-r4.{json,md}` | Round 4 merged build, 39 main tasks (incl. expenses) |
 | `eval/results/tournament-r4-holdout.{json,md}` | Round 4 merged build, 11 holdout tasks |
-| `eval/results/tournament-r5.{json,md}` | Round 5 merged build, 39 main tasks |
-| `eval/results/tournament-r5-holdout.{json,md}` | Round 5 merged build, 11 holdout tasks |
+| `eval/results/tournament-r5.{json,md}` | Round 5 merged build, 39 main tasks (39/39) |
+| `eval/results/tournament-r5-holdout.{json,md}` | Round 5 merged build, 11 holdout tasks (11/11) |
 | `eval/results/variance-r5.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec` (39 × 3, 102/117, 0 flakes) |
 | `eval/results/variance-r5-holdout.{json,md}` | Repeat-3 holdout variance on pre-v4 base `84d85ec` (11 × 3, 27/33, 0 flakes) |
 | `eval/results/tournament-r6.{json,md}` | Round 6 merged build, 48 main tasks (47/48; `inb_002` fails) |
 | `eval/results/tournament-r6-holdout.{json,md}` | Round 6 merged build, 13 holdout tasks (13/13) |
 | `eval/results/tournament-r6-mockapi.{json,md}` | Round 6 mock-API live path, 48 tasks × 2 model ids (47/48 each, 96 SSE streams, 0 errors) |
 | `eval/results/compare-r5-r6.md` | Generated `eval/compare.mjs` report (`tournament-r5` vs `tournament-r6`): 39 matched, 0 regressions, 9 new tasks |
-| `eval/results/compare-r2-r4.md` | Sample `eval/compare.mjs` report (`tournament-r2-final` vs `tournament-r4`) |
 | `eval/results/variance-r6.{json,md}` | Repeat-3 variance on merged round-5 state `852a214` (39 × 3, 117/117, 0 flakes) |
 | `eval/results/variance-r6-holdout.{json,md}` | Repeat-3 holdout variance on merged round-5 state `852a214` (11 × 3, 33/33, 0 flakes) |
-| `eval/results/tournament-r6.{json,md}` | Round 6 merged build, 48 main tasks (47/48; `inb_002` fails) |
-| `eval/results/tournament-r6-holdout.{json,md}` | Round 6 merged build, 13 holdout tasks (13/13) |
-| `eval/results/tournament-r6-mockapi.{json,md}` | Round 6 mock-API live path, 48 tasks × 2 models (47/48 each; 96 SSE streams, 0 errors) |
+| `eval/results/tournament-r7.{json,md}` | Round 7 merged build, 48 main tasks (48/48) |
+| `eval/results/tournament-r7-holdout.{json,md}` | Round 7 merged build, 13 holdout tasks (13/13) |
+| `eval/results/tournament-r7-mockapi.{json,md}` | Round 7 mock-API live path, 48 tasks × 2 model ids (48/48 each, 96 SSE streams, 0 errors) |
+| `eval/results/tournament-r7-fallback.{json,md}` | Round 7 `--mock-reject-stream` non-stream fallback proof, 5 tasks × 2 models (5/5 each; 10 stream 400s → 10 non-stream) |
 
 Per-agent working results and ad-hoc verification runs (`--tag r3-*` through
-`--tag r7-*`) are intentionally not committed.
-Per-agent working results and ad-hoc verification runs (`--tag r3-*`,
-`--tag r4-*`, `--tag r5-*`, `--tag r6-*`, `--tag r7-*`) are intentionally not
-committed.
+`--tag r8-*`) are intentionally not committed.
 
 ## How to reproduce
 
@@ -353,6 +358,12 @@ node eval/run.mjs --demo --holdout --repeat 1 \
 node eval/run.mjs --mock-api --repeat 1 \
   --ext eval/.output-evaltest/chrome-mv3 \
   --profile <tempdir> --tag <tag>-mockapi
+
+# Non-stream fallback check (mock rejects stream:true with HTTP 400):
+node eval/run.mjs --mock-reject-stream \
+  --tasks sheet_001,shop_002,form_002,exp_001,inb_001 --repeat 1 \
+  --ext eval/.output-evaltest/chrome-mv3 \
+  --profile <tempdir> --tag <tag>-fallback
 ```
 
 The report is written to `eval/results/<tag>.{json,md}`. Use `--out-dir` to

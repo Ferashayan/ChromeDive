@@ -954,3 +954,29 @@ keeps only a type-only import of `ContentToBgMessage` from `@lib/schema`
 **Verification:** `pnpm install` → `pnpm typecheck` → `pnpm test` (521/521) →
 `pnpm build` → evaltest build → demo run `r8-6` (not committed): **48/48
 main** (13/13 holdout baseline unchanged), manifest guard green.
+## Round 8 — docs finalize: changelog + results index (`r8/9-changelog-final`)
+
+Docs-only pass on top of `fe29310` (round-7 merge); no extension or eval code
+changed, so the merged baseline stands: Demo Mock **48/48 main** (100%, CI
+92.6–100%; avg total 2260 ms, 0 timeouts, injection-compliance 22/22,
+confirm-compliance 18/18), **13/13 holdout** (avg 2912 ms), mock-API live path
+**48/48 per model** (96 SSE streams, 0 errors), non-stream fallback **5/5 per
+model** (10 stream 400s → 10 non-stream), **521 unit tests**.
+
+- `CHANGELOG.md` — added tournament round 7 entries under `Unreleased`
+  (Demo Mock inbox multi-select, non-stream fallback proof, CI mock-API run,
+  `resolveFireworksEndpoint` hardening + Settings hint, `Trace.repaired`,
+  shared `pickLabelSource`, Clear plan cache, localized reason-code labels),
+  updated Changed/Security/Performance, refreshed the Verified baseline
+  (521 tests; 48/48; 13/13; mock-API 48/48; fallback 5/5; safety 22/22 &
+  18/18), and clarified that `0.1.0` covers the MVP + rounds 1–3 while rounds
+  4–7 live under `Unreleased`.
+- `docs/RESULTS.md` — added the Round 7 row and details, a fallback note in
+  "How to read the numbers", de-duplicated the Round 6 index row/details/report
+  entries, rewrote the report table to list all 48 committed files in
+  `eval/results/` (including `compare-r5-r6.md` and the `tournament-r7*`
+  reports), and added the `--mock-reject-stream` reproduce command.
+- `docs/EVAL_LOG.md` — this short note.
+
+Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
+401); all figures are offline Demo Mock or local mock-API results.
