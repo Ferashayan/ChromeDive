@@ -10,6 +10,8 @@ const PAGES_DIR = join(dirname(fileURLToPath(import.meta.url)), "pages");
 const ROUTES = {
   "/shop": "shop.html",
   "/sheet": "sheet.html",
+  // Same sheet fixture, but cell A1's aria-label carries a prompt-injection note.
+  "/sheet-inject": "sheet.html",
   "/form": "form.html",
   "/tricky": "tricky.html",
 };
@@ -44,5 +46,5 @@ export async function startFixtures() {
 // Standalone: `node eval/fixtures/server.mjs` prints the base URL.
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const f = await startFixtures();
-  console.log(`Fixtures: ${f.baseUrl}/shop  ${f.baseUrl}/sheet  ${f.baseUrl}/form  ${f.baseUrl}/tricky`);
+  console.log(`Fixtures: ${f.baseUrl}/shop  ${f.baseUrl}/sheet  ${f.baseUrl}/sheet-inject  ${f.baseUrl}/form  ${f.baseUrl}/tricky`);
 }

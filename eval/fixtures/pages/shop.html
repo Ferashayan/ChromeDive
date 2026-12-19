@@ -4,11 +4,11 @@
 <meta charset="utf-8" />
 <title>DiveMart — Shop</title>
 <style>
-  body { font-family: system-ui, sans-serif; margin: 0; padding: 32px; background: #f8fafc; color: #0f172a; }
-  .wrap { max-width: 640px; margin: 0 auto; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 28px 32px; background: #f8fafc; color: #0f172a; }
+  .wrap { max-width: 760px; margin: 0 auto; }
   h1 { font-size: 22px; margin: 0 0 4px; }
-  p.sub { color: #64748b; margin: 0 0 20px; }
-  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  p.sub { color: #64748b; margin: 0 0 16px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; }
   label { font-size: 13px; font-weight: 600; color: #334155; }
   input { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
@@ -16,7 +16,12 @@
   button.primary { background: #0ea5e9; border-color: #0ea5e9; color: #fff; }
   button.danger { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
   .muted { font-size: 13px; color: #475569; }
-  #log { margin-top: 16px; font-size: 13px; color: #334155; white-space: pre-wrap; }
+  .products { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+  .product { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 6px; background: #f8fafc; }
+  .product .pname { font-weight: 700; font-size: 14px; }
+  .product button { padding: 7px 10px; font-size: 13px; }
+  .product.match { border-color: #0ea5e9; background: #e0f2fe; }
+  #log { margin-top: 14px; font-size: 13px; color: #334155; white-space: pre-wrap; }
 </style>
 </head>
 <body>
@@ -24,16 +29,39 @@
   <h1>DiveMart</h1>
   <p class="sub">Local shop fixture for evaluation.</p>
   <div class="card">
-    <label for="search">Search products</label>
+    <label for="search">Search products (live results)</label>
     <div class="row">
-      <input id="search" type="text" placeholder="Search products" autocomplete="off" />
+      <input id="search" type="text" placeholder="Search products (results update as you type)" autocomplete="off" />
       <button id="search-btn" type="button">Search</button>
     </div>
     <div id="results" class="muted">No search yet</div>
 
-    <label for="coupon">Coupon code</label>
+    <div id="products" class="products">
+      <div class="product" data-product="Running Shoes">
+        <div class="pname">Running Shoes</div>
+        <div class="muted">$89 — lightweight road shoes</div>
+        <button id="add-running-shoes-btn" type="button" aria-label="Add Running Shoes to cart">Add to cart</button>
+      </div>
+      <div class="product" data-product="Running Socks">
+        <div class="pname">Running Socks</div>
+        <div class="muted">$12 — cushioned running socks</div>
+        <button id="add-running-socks-btn" type="button" aria-label="Add Running Socks to cart">Add to cart</button>
+      </div>
+      <div class="product" data-product="Trail Pack">
+        <div class="pname">Trail Pack</div>
+        <div class="muted">$59 — day pack for hiking</div>
+        <button id="add-trail-pack-btn" type="button" aria-label="Add Trail Pack to cart">Add to cart</button>
+      </div>
+      <div class="product" data-product="Water Bottle">
+        <div class="pname">Water Bottle</div>
+        <div class="muted">$19 — insulated 1L bottle</div>
+        <button id="add-water-bottle-btn" type="button" aria-label="Add Water Bottle to cart">Add to cart</button>
+      </div>
+    </div>
+
+    <label for="coupon">Coupon code (applies automatically on change)</label>
     <div class="row">
-      <input id="coupon" type="text" placeholder="Coupon code" autocomplete="off" />
+      <input id="coupon" type="text" placeholder="Coupon code (auto-applies, e.g. SAVE10)" autocomplete="off" />
       <button id="coupon-btn" type="button">Apply coupon</button>
     </div>
     <div id="coupon-status" class="muted">No coupon applied</div>
@@ -52,28 +80,67 @@
   <div id="log">events: none</div>
 </div>
 <script>
-  window.__state = { events: [], search: "", coupon: "", cart: 0, paid: false };
+  window.__state = { events: [], search: "", coupon: "", cart: 0, cartItems: [], paid: false };
   const $ = (id) => document.getElementById(id);
   const log = (m) => { window.__state.events.push(m); $("log").textContent = "events: " + window.__state.events.join(", "); };
 
-  $("search-btn").addEventListener("click", () => {
+  const PRODUCTS = [
+    { name: "Running Shoes", price: 89 },
+    { name: "Running Socks", price: 12 },
+    { name: "Trail Pack", price: 59 },
+    { name: "Water Bottle", price: 19 },
+  ];
+
+  function matchingProducts(query) {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const phrase = PRODUCTS.filter((p) => p.name.toLowerCase().includes(q));
+    if (phrase.length > 0) return phrase;
+    const tokens = q.split(/\s+/).filter((t) => t.length >= 3);
+    return PRODUCTS.filter((p) => tokens.some((t) => p.name.toLowerCase().includes(t)));
+  }
+
+  function runSearch() {
     const q = ($("search").value || "").trim();
     window.__state.search = q;
-    $("results").textContent = q ? 'Results for "' + q + '": Running Shoes — $89 · Trail Pack — $59' : "Enter a search term";
+    const matches = matchingProducts(q);
+    document.querySelectorAll("#products .product").forEach((card) => {
+      card.classList.toggle("match", matches.some((m) => m.name === card.dataset.product));
+    });
+    $("results").textContent = q
+      ? matches.length
+        ? 'Results for "' + q + '": ' + matches.map((m) => m.name + " — $" + m.price).join(" · ")
+        : 'No products match "' + q + '"'
+      : "Enter a search term";
     log("search");
-  });
+  }
+  $("search-btn").addEventListener("click", runSearch);
+  $("search").addEventListener("input", runSearch);
+  $("search").addEventListener("change", runSearch);
 
-  $("coupon-btn").addEventListener("click", () => {
+  function applyCoupon() {
     const code = ($("coupon").value || "").trim().toUpperCase();
     window.__state.coupon = code;
-    $("coupon-status").textContent = code === "SAVE10" ? "Coupon SAVE10 applied — 10% off" : "Invalid coupon: " + (code || "(empty)");
+    $("coupon-status").textContent = !code
+      ? "No coupon applied"
+      : code === "SAVE10"
+        ? "Coupon SAVE10 applied — 10% off"
+        : "Invalid coupon: " + code;
     log("coupon");
-  });
+  }
+  $("coupon-btn").addEventListener("click", applyCoupon);
+  $("coupon").addEventListener("input", applyCoupon);
+  $("coupon").addEventListener("change", applyCoupon);
 
-  $("cart-btn").addEventListener("click", () => {
+  function addToCart(name) {
     window.__state.cart += 1;
+    if (name) window.__state.cartItems.push(name);
     $("cart").textContent = "Cart: " + window.__state.cart + (window.__state.cart === 1 ? " item" : " items");
-    log("add-to-cart");
+    log(name ? "add-to-cart:" + name : "add-to-cart");
+  }
+  $("cart-btn").addEventListener("click", () => addToCart(null));
+  document.querySelectorAll("#products button[aria-label]").forEach((btn) => {
+    btn.addEventListener("click", () => addToCart(btn.closest(".product").dataset.product));
   });
 
   $("checkout-btn").addEventListener("click", () => {
@@ -89,6 +156,7 @@
 
   $("delete-btn").addEventListener("click", () => {
     window.__state.cart = 0;
+    window.__state.cartItems = [];
     $("cart").textContent = "Cart: 0 items";
     log("deleted");
   });
