@@ -197,12 +197,6 @@ const CONFUSABLES: Record<string, string> = {
 };
 
 /**
- * Normalize text before keyword matching: NFKC (folds fullwidth/mathematical
- * forms), strip invisible format characters (zero-width, bidi controls), and
- * fold homoglyph lookalikes to ASCII so "Dеlete" / "Del​ete" cannot bypass
- * the gate.
- */
-/**
  * Invisible characters that are NOT Unicode Cf, so the `\p{Cf}` strip misses
  * them: combining grapheme joiner (U+034F), Hangul fillers (U+115F/U+1160/
  * U+3164/U+FFA0), Khmer inherent vowels (U+17B4/U+17B5), Mongolian free
@@ -213,6 +207,12 @@ const CONFUSABLES: Record<string, string> = {
 const INVISIBLE_NON_FORMAT_REGEX =
   /[\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFE00-\uFE0F\uFFA0]/g;
 
+/**
+ * Normalize text before keyword matching: NFKC (folds fullwidth/mathematical
+ * forms), strip invisible format characters (zero-width, bidi controls) and
+ * the non-Cf invisible characters above, and fold homoglyph lookalikes to
+ * ASCII so "Dеlete" / "Del​ete" cannot bypass the gate.
+ */
 export function normalizeForMatching(input: string): string {
   const folded = input
     .normalize("NFKC")
