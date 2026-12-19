@@ -87,6 +87,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: chromedive-chrome-mv3
+          include-hidden-files: true
           path: .output/chrome-mv3
           if-no-files-found: error
           retention-days: 14
@@ -95,6 +96,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: chromedive-zip
+          # .output is a dot-directory: upload-artifact's glob skips hidden
+          # paths for wildcard patterns unless hidden files are included.
+          include-hidden-files: true
           path: .output/*.zip
           if-no-files-found: error
           retention-days: 14
