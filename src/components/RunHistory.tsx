@@ -1,18 +1,35 @@
-import { ChevronDown, ChevronRight, History as HistoryIcon, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, History as HistoryIcon, ShieldCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
 import type { Strings } from "@lib/i18n";
 import type { Language } from "@lib/schema";
-import type { RunHistoryEntry, RunHistoryOutcome } from "./runHistoryModel";
+import {
+  summarizeSafetyEvents,
+  type RunHistoryEntry,
+  type RunHistoryOutcome,
+  type SafetyEvent,
+  type SafetyEventKind,
+} from "./runHistoryModel";
 
 // Re-exported for callers that import the model alongside the component.
 export {
   HISTORY_LIMIT,
   HISTORY_PROMPT_MAX,
   HISTORY_STORAGE_KEY,
+  SAFETY_EVENTS_PER_RUN,
+  SAFETY_EVENT_LABEL_MAX,
+  SAFETY_EVENT_ORIGIN_MAX,
+  buildSafetyEvents,
   makeHistoryId,
   parseHistory,
+  summarizeSafetyEvents,
 } from "./runHistoryModel";
-export type { RunHistoryEntry, RunHistoryOutcome } from "./runHistoryModel";
+export type {
+  RunHistoryEntry,
+  RunHistoryOutcome,
+  SafetyCounts,
+  SafetyEvent,
+  SafetyEventKind,
+} from "./runHistoryModel";
 
 const OUTCOME_STYLE: Record<RunHistoryOutcome, string> = {
   DONE: "border-emerald-400/50 bg-emerald-500/15 text-emerald-200",
@@ -20,10 +37,32 @@ const OUTCOME_STYLE: Record<RunHistoryOutcome, string> = {
   CANCELLED: "border-slate-600/50 bg-slate-800/60 text-slate-400",
 };
 
+const KIND_STYLE: Record<SafetyEventKind, string> = {
+  confirm: "border-amber-400/50 bg-amber-500/10 text-amber-200",
+  blocked: "border-red-400/50 bg-red-500/10 text-red-200",
+  skipped: "border-slate-600/50 bg-slate-800/60 text-slate-300",
+};
+
 function outcomeLabel(outcome: RunHistoryOutcome, t: Strings): string {
   if (outcome === "DONE") return t.statusDone;
   if (outcome === "ERROR") return t.statusError;
   return t.historyCancelled;
+}
+
+function kindLabel(kind: SafetyEventKind, t: Strings): string {
+  if (kind === "confirm") return t.historySafetyConfirmed;
+  if (kind === "blocked") return t.historySafetyBlocked;
+  return t.historySafetySkipped;
+}
+
+/** Compact summary such as "2 blocked · 1 confirmed · 1 skipped". */
+function safetySummary(events: ReadonlyArray<SafetyEvent>, t: Strings): string {
+  const counts = summarizeSafetyEvents(events);
+  const parts: string[] = [];
+  if (counts.blocked > 0) parts.push(`${counts.blocked} ${t.historySafetyBlocked}`);
+  if (counts.skipped > 0) parts.push(`${counts.skipped} ${t.historySafetySkipped}`);
+  if (counts.confirm > 0) parts.push(`${counts.confirm} ${t.historySafetyConfirmed}`);
+  return parts.join(" · ");
 }
 
 function formatTime(timestamp: number, language: Language): string {
@@ -59,6 +98,8 @@ interface RunHistoryProps {
 
 export function RunHistory({ entries, language, t, busy, onPick, onClear }: RunHistoryProps) {
   const [open, setOpen] = useState(false);
+  /** Per-entry expanded state for the safety audit details. */
+  const [openSafety, setOpenSafety] = useState<Record<string, boolean>>({});
 
   return (
     <section
@@ -112,6 +153,10 @@ export function RunHistory({ entries, language, t, busy, onPick, onClear }: RunH
                 const canPick = !busy && entry.prompt.length > 0;
                 const modeLabel = entry.mode === "act" ? t.historyAct : t.historyGuide;
                 const latency = entry.latencyMs === null ? "—" : `${entry.latencyMs} ms`;
+                const events = entry.safetyEvents;
+                const safetyOpen = Boolean(openSafety[entry.id]);
+                const safetyId = `cd-safety-${entry.id}`;
+                const summary = safetySummary(events, t);
                 return (
                   <li key={entry.id}>
                     <button
@@ -162,6 +207,86 @@ export function RunHistory({ entries, language, t, busy, onPick, onClear }: RunH
                         </span>
                       </span>
                     </button>
+
+                    <div className="mt-1 ps-1.5">
+                      {events.length > 0 ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenSafety((previous) => ({
+                                ...previous,
+                                [entry.id]: !previous[entry.id],
+                              }))
+                            }
+                            aria-expanded={safetyOpen}
+                            aria-controls={safetyId}
+                            title={safetyOpen ? t.historySafetyHide : t.historySafetyShow}
+                            className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[10px] font-medium text-slate-400 transition hover:text-slate-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+                          >
+                            <ShieldCheck size={11} className="shrink-0 text-sky-300" />
+                            <span dir="auto">{summary}</span>
+                            {safetyOpen ? (
+                              <ChevronDown size={11} className="shrink-0" />
+                            ) : (
+                              <ChevronRight size={11} className="shrink-0" />
+                            )}
+                          </button>
+                          {safetyOpen ? (
+                            <ul
+                              id={safetyId}
+                              aria-label={t.historySafetyLabel}
+                              className="mt-1 space-y-1"
+                            >
+                              {events.map((event) => (
+                                <li
+                                  key={event.id}
+                                  className="rounded-md border border-white/10 bg-slate-950/50 px-2 py-1 text-[10px] leading-snug"
+                                >
+                                  <span className="flex flex-wrap items-center gap-1">
+                                    <span
+                                      className={`rounded-full border px-1.5 py-px text-[9px] font-semibold ${KIND_STYLE[event.kind]}`}
+                                    >
+                                      {kindLabel(event.kind, t)}
+                                    </span>
+                                    <code
+                                      dir="ltr"
+                                      className="break-all font-mono text-[10px] text-slate-200"
+                                    >
+                                      {event.reasonCode}
+                                    </code>
+                                    {event.stepType ? (
+                                      <span
+                                        dir="ltr"
+                                        className="font-mono text-[9px] text-slate-500"
+                                      >
+                                        {event.stepType}
+                                      </span>
+                                    ) : null}
+                                  </span>
+                                  {event.label ? (
+                                    <span className="mt-0.5 block break-words text-slate-300" dir="auto">
+                                      {event.label}
+                                    </span>
+                                  ) : null}
+                                  <span
+                                    className="mt-0.5 block break-all font-mono text-[9px] text-sky-200/80"
+                                    dir="ltr"
+                                  >
+                                    {event.origin || t.historySafetyOriginUnknown}
+                                  </span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 px-1 py-0.5 text-[10px] text-slate-500">
+                          <ShieldCheck size={11} className="shrink-0 text-slate-600" />
+                          {t.historySafetyNone}
+                        </span>
+                      )}
+                    </div>
                   </li>
                 );
               })}

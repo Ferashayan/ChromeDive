@@ -10,9 +10,11 @@ import {
   HISTORY_LIMIT,
   HISTORY_PROMPT_MAX,
   HISTORY_STORAGE_KEY,
+  buildSafetyEvents,
   makeHistoryId,
   parseHistory,
   type RunHistoryEntry,
+  type SafetyConfirmInput,
 } from "@components/runHistoryModel";
 import { StepsTimeline } from "@components/StepsTimeline";
 import { getStrings, type UiKey } from "@lib/i18n";
@@ -172,6 +174,10 @@ export default function App() {
   const pendingPromptRef = useRef("");
   /** Prompt of the run currently in flight, captured when it starts. */
   const activePromptRef = useRef("");
+  /** Safety Gate confirmations shown during the in-flight run (for the audit log). */
+  const confirmsRef = useRef<SafetyConfirmInput[]>([]);
+  /** Dedup keys (`stepIndex:reasonCode`) of confirmations already captured. */
+  const seenConfirmKeysRef = useRef<Set<string>>(new Set());
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const basePromptRef = useRef("");
   const prevStateRef = useRef<AgentState | null>(null);
@@ -613,6 +619,24 @@ export default function App() {
     if (!snapshot) return;
     const state = snapshot.state;
     const prev = historyPrevStateRef.current;
+
+    // Capture every confirmation the user is shown during the run (deduped by
+    // step + reason) so the finished run carries a safety audit trail.
+    const pending = snapshot.pendingConfirm;
+    if (pending) {
+      const key = `${pending.stepIndex}:${pending.decision.reasonCode}`;
+      if (!seenConfirmKeysRef.current.has(key)) {
+        seenConfirmKeysRef.current.add(key);
+        confirmsRef.current.push({
+          stepIndex: pending.stepIndex,
+          reasonCode: pending.decision.reasonCode,
+          label: pending.targetLabel,
+          origin: pending.targetOrigin,
+          stepType: pending.step.type,
+        });
+      }
+    }
+
     if (prev === state) return;
     historyPrevStateRef.current = state;
 
@@ -630,6 +654,8 @@ export default function App() {
       if (!isRunActive(prev)) {
         activePromptRef.current = pendingPromptRef.current;
         pendingPromptRef.current = "";
+        confirmsRef.current = [];
+        seenConfirmKeysRef.current = new Set();
       }
       return;
     }
@@ -641,6 +667,15 @@ export default function App() {
           ? "CANCELLED"
           : null;
     if (!outcome) return;
+
+    const safetyEvents = buildSafetyEvents(
+      snapshot.steps,
+      confirmsRef.current,
+      snapshot.plan?.steps ?? [],
+      snapshot.targetOrigin ?? null,
+    );
+    confirmsRef.current = [];
+    seenConfirmKeysRef.current = new Set();
 
     const entry: RunHistoryEntry = {
       id: makeHistoryId(),
@@ -654,6 +689,7 @@ export default function App() {
       stepsDone: snapshot.steps.filter((step) => step.status === "done").length,
       totalSteps: snapshot.plan?.steps.length ?? snapshot.steps.length,
       timestamp: Date.now(),
+      safetyEvents,
     };
     activePromptRef.current = "";
     pendingPromptRef.current = "";

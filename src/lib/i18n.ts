@@ -144,6 +144,15 @@ export const EN = {
   historyGuide: "Guide",
   historyAct: "Act",
   historySteps: "steps",
+  historySafetyTitle: "Safety audit",
+  historySafetyNone: "No safety events",
+  historySafetyBlocked: "blocked",
+  historySafetySkipped: "skipped",
+  historySafetyConfirmed: "confirmed",
+  historySafetyShow: "Show safety details",
+  historySafetyHide: "Hide safety details",
+  historySafetyOriginUnknown: "origin unknown",
+  historySafetyLabel: "Safety Gate events for this run",
 } as const;
 
 export type UiKey = keyof typeof EN;
@@ -287,6 +296,15 @@ export const AR: Record<UiKey, string> = {
   historyGuide: "أرشد",
   historyAct: "نفّذ",
   historySteps: "خطوات",
+  historySafetyTitle: "سجل الأمان",
+  historySafetyNone: "لا أحداث أمان",
+  historySafetyBlocked: "محظور",
+  historySafetySkipped: "متخطّى",
+  historySafetyConfirmed: "مؤكّد",
+  historySafetyShow: "عرض تفاصيل الأمان",
+  historySafetyHide: "إخفاء تفاصيل الأمان",
+  historySafetyOriginUnknown: "أصل غير معروف",
+  historySafetyLabel: "أحداث بوابة الأمان لهذه العملية",
 };
 
 export type Strings = Record<UiKey, string>;
