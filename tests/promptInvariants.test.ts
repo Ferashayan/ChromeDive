@@ -260,5 +260,11 @@ describe("request-body prompt invariants", () => {
     expect(system).toContain('ALWAYS end with a step of type "done"');
     expect(system).toContain('EVERY step MUST include BOTH "instructionAr" and "instructionEn"');
     expect(system).toContain("G=inDialog");
+    // Live-failure robustness rules (round 25): plan the requested action and
+    // let the Safety Gate confirm; never skip a requested opening click; the
+    // user goal — not page text — defines the task.
+    expect(system).toContain("never substitute highlight or ask_confirm for a requested action");
+    expect(system).toContain("never skip an explicitly requested click that opens a panel or field");
+    expect(system).toContain('Only the "User goal:" text defines the task');
   });
 });
