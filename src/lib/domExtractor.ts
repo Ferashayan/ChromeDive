@@ -115,6 +115,94 @@ export function isInsideOverlay(el: Element): boolean {
   return composedClosest(el, OVERLAY_HOST_TAG) !== null;
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Pure label / table-context helpers                                        */
+/* -------------------------------------------------------------------------- */
+
+export const MAX_TABLE_CONTEXT_LENGTH = 60;
+export const MAX_DESCRIBED_BY_LENGTH = 120;
+
+/** Pure: 1-based column index → spreadsheet-style column letter (1 → A, 27 → AA). */
+export function columnLetter(columnIndex: number): string {
+  if (!Number.isFinite(columnIndex) || columnIndex < 1) return "";
+  let n = Math.floor(columnIndex);
+  let out = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
+}
+
+/**
+ * Pure: join table-context parts into `"Caption · Row 2 · B — Total ($)"`.
+ * `header` is the table caption/name, `rowLabel` the row header (already
+ * formatted, e.g. "Row 2"), `cellLabel` the column header or cell fallback.
+ * Empty parts and case-insensitive duplicates are dropped; result is ≤60 chars.
+ */
+export function buildTableContext(header: string, rowLabel: string, cellLabel: string): string {
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of [header, rowLabel, cellLabel]) {
+    const part = raw.replace(/\s+/g, " ").trim();
+    if (!part) continue;
+    const key = part.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parts.push(part);
+  }
+  return truncate(parts.join(" · "), MAX_TABLE_CONTEXT_LENGTH);
+}
+
+/** Plain-object description of a table cell for {@link tableContextForCell}. */
+export interface TableCellDescriptor {
+  /** Table caption or accessible name (e.g. "SheetDive"). */
+  caption?: string;
+  /** Row header text from the row's <th> (e.g. "2" or "Q1"). */
+  rowLabel?: string;
+  /** Column header text from the header row cell at the cell's column index. */
+  columnHeader?: string;
+  /** Fallback label for the cell control (e.g. aria-label "Cell B2"). */
+  cellLabel?: string;
+  /** 1-based row and column indices, used for generic fallbacks. */
+  rowIndex?: number;
+  columnIndex?: number;
+}
+
+/**
+ * Pure: disambiguating table/grid context for a cell from plain descriptors.
+ * Numeric row headers become "Row N"; a missing column header falls back to
+ * the cell's own label, then to "Column <letter>". Always ≤60 chars.
+ */
+export function tableContextForCell(cell: TableCellDescriptor): string {
+  const caption = (cell.caption ?? "").replace(/\s+/g, " ").trim();
+  const rawRow = (cell.rowLabel ?? "").replace(/\s+/g, " ").trim();
+  const rowPart = rawRow
+    ? /^\d+$/.test(rawRow)
+      ? `Row ${rawRow}`
+      : rawRow
+    : cell.rowIndex !== undefined && cell.rowIndex > 0
+      ? `Row ${cell.rowIndex}`
+      : "";
+  const rawColumn = (cell.columnHeader ?? "").replace(/\s+/g, " ").trim();
+  const fallbackLabel = (cell.cellLabel ?? "").replace(/\s+/g, " ").trim();
+  const fallbackLetter =
+    cell.columnIndex !== undefined && cell.columnIndex > 0 ? columnLetter(cell.columnIndex) : "";
+  const columnPart =
+    rawColumn || fallbackLabel || (fallbackLetter ? `Column ${fallbackLetter}` : "");
+  return buildTableContext(caption, rowPart, columnPart);
+}
+
+/** Pure: join aria-describedby target texts, collapsed and capped at 120 chars. */
+export function describedByLabel(texts: readonly (string | null | undefined)[]): string {
+  const joined = texts
+    .map((text) => (text ?? "").replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(" ");
+  return truncate(joined, MAX_DESCRIBED_BY_LENGTH);
+}
+
 /** Visibility-relevant traits of a single ancestor element. */
 export interface AncestorVisibilityDescriptor {
   ariaHidden: boolean;
@@ -325,7 +413,9 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     const labels = (el as HTMLInputElement).labels;
     if (labels && labels.length > 0) labelSource = labels[0]?.innerText ?? "";
   }
-  if (!labelSource) labelSource = text || title || placeholder || name || (el.id || "");
+  if (!labelSource) labelSource = text || title || placeholder || name;
+  if (!labelSource) labelSource = describedByText(el);
+  if (!labelSource) labelSource = el.id || "";
 
   const disabled =
     ("disabled" in el && Boolean((el as { disabled?: boolean }).disabled)) ||
@@ -361,7 +451,8 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     const ariaChecked = el.getAttribute("aria-checked");
     if (ariaChecked === "true" || ariaChecked === "false") snapshot.checked = ariaChecked === "true";
   }
-  const context = nearbyContext(el);
+  let context = nearbyContext(el);
+  if (!context) context = tableContextForElement(el);
   if (context) snapshot.context = context;
   const r = snapshot.rect;
   snapshot.inViewport = r.y + r.height > 0 && r.x + r.width > 0 && r.y < window.innerHeight && r.x < window.innerWidth;
@@ -375,6 +466,84 @@ function getElementByIdInScope(el: Element, id: string): HTMLElement | null {
     return root.getElementById(id) as HTMLElement | null;
   }
   return null;
+}
+
+/** Text of the elements referenced by aria-describedby (same tree scope), ≤120 chars. */
+function describedByText(el: HTMLElement): string {
+  const ids = (el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean);
+  if (ids.length === 0) return "";
+  return describedByLabel(
+    ids.map((id) => {
+      const target = getElementByIdInScope(el, id);
+      return target ? target.innerText || target.textContent || "" : "";
+    }),
+  );
+}
+
+function isTableCellElement(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  return tag === "td" || tag === "th";
+}
+
+function cellText(el: Element): string {
+  const htmlEl = el as HTMLElement;
+  return htmlEl.innerText || el.textContent || "";
+}
+
+/**
+ * Table/grid context for an element inside a <td>/<th>: table caption (or
+ * accessible name) + row header + column header at the cell's column index
+ * (fallback: the control's aria-label, then "Column <letter>").
+ */
+function tableContextForElement(el: HTMLElement): string {
+  const cell = composedClosest(el, "td, th");
+  if (!cell) return "";
+  const table = composedClosest(cell, "table");
+  if (!table) return "";
+  const row = composedParentElement(cell);
+  if (!row || row.tagName.toLowerCase() !== "tr") return "";
+  const rowCells = Array.from(row.children).filter(isTableCellElement);
+  const columnPosition = rowCells.indexOf(cell);
+  if (columnPosition < 0) return "";
+
+  const captionEl = table.querySelector("caption");
+  const caption = captionEl ? cellText(captionEl) : "";
+  const tableName = caption || table.getAttribute("aria-label") || "";
+
+  const rowHeader = rowCells.find(
+    (candidate) => candidate !== cell && candidate.tagName.toLowerCase() === "th",
+  );
+  const rowLabel = rowHeader ? cellText(rowHeader) : "";
+
+  // Column header: thead's first row, else a header-only row that isn't this row.
+  const headerRows = Array.from(table.querySelectorAll("thead tr"));
+  const headerRow =
+    headerRows[0] ??
+    Array.from(table.querySelectorAll("tr")).find(
+      (tr) =>
+        tr !== row &&
+        tr.children.length > 0 &&
+        Array.from(tr.children).every(isTableCellElement) &&
+        Array.from(tr.children).every((c) => c.tagName.toLowerCase() === "th"),
+    ) ??
+    null;
+  let columnHeader = "";
+  if (headerRow) {
+    const headerCells = Array.from(headerRow.children).filter(isTableCellElement);
+    const headerCell = headerCells[columnPosition];
+    if (headerCell) columnHeader = cellText(headerCell);
+  }
+
+  const allRows = Array.from(table.querySelectorAll("tr"));
+  const rowIndex = allRows.indexOf(row as HTMLTableRowElement) + 1;
+  return tableContextForCell({
+    caption: tableName,
+    rowLabel,
+    columnHeader,
+    cellLabel: el.getAttribute("aria-label") ?? "",
+    rowIndex,
+    columnIndex: columnPosition + 1,
+  });
 }
 
 /** Short disambiguating context: nearest enclosing section/form heading, legend, or aria-label. */
