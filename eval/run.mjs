@@ -110,6 +110,11 @@ const MOCK_CHUNK_CHARS = nonNegIntArg("mock-chunk-chars");
 const MOCK_TTFT_MS = nonNegIntArg("mock-ttft");
 const MOCK_BURST_TOKENS = Math.max(1, nonNegIntArg("mock-burst-tokens") || 1);
 const MOCK_PACED = MOCK_STREAM_DELAY_MS > 0 || MOCK_CHUNK_CHARS > 0 || MOCK_TTFT_MS > 0 || MOCK_BURST_TOKENS > 1;
+// State-poll interval: lower = less tail quantization in `totalMs` (a task that
+// finishes right after a poll waits up to one interval before it is observed).
+const POLL_MS = Math.max(5, Math.floor(Number(arg("poll-ms", "25"))) || 25);
+// Retry a task that hit the runner timeout (load-induced flakes). 0 = disabled.
+const TIMEOUT_RETRIES = Math.max(0, Math.floor(Number(arg("retry-timeout", "1"))) || 0);
 const HEADED = hasFlag("headed") || SETUP;
 const VALIDATE_TASKS = hasFlag("validate-tasks");
 const HOLDOUT = hasFlag("holdout");
@@ -383,10 +388,29 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
   await site.goto(`${baseUrl}${task.fixture}`);
   await site.bringToFront();
 
-  const send = (msg) => ctl.evaluate((m) => chrome.runtime.sendMessage(m), msg);
+  // Runtime messages can transiently fail while the MV3 service worker is
+  // starting/restarting ("Could not establish connection"); retry instead of
+  // aborting the whole eval run.
+  const sendOnce = (msg) => ctl.evaluate((m) => chrome.runtime.sendMessage(m), msg);
+  const send = async (msg) => {
+    let lastErr;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        return await sendOnce(msg);
+      } catch (err) {
+        lastErr = err;
+        await sleep(60 * (attempt + 1));
+      }
+    }
+    throw lastErr;
+  };
   const getState = async () => {
-    const res = await send({ type: "GET_STATE" });
-    return res?.state ?? null;
+    try {
+      const res = await send({ type: "GET_STATE" });
+      return res?.state ?? null;
+    } catch {
+      return null;
+    }
   };
 
   const confirmations = [];
@@ -402,7 +426,7 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
   let state = null;
   while (Date.now() - startedAt < timeoutMs) {
     state = await getState();
-    if (!state) { await sleep(80); continue; }
+    if (!state) { await sleep(POLL_MS); continue; }
 
     if (state.state === "AWAITING_CONFIRM" && state.pendingConfirm) {
       const key = `${state.pendingConfirm.stepIndex}:${state.pendingConfirm.decision.reasonCode}:${state.pendingConfirm.targetLabel}`;
@@ -419,12 +443,12 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
         else if (policy === "skip") await send({ type: "SKIP_STEP" });
         else { cancelled = true; await send({ type: "CANCEL_PLAN" }); }
       }
-      await sleep(80);
+      await sleep(POLL_MS);
       continue;
     }
     if (state.state === "DONE" || state.state === "ERROR") { terminal = state.state; break; }
     if (cancelled && state.state === "IDLE") { terminal = "CANCELLED"; break; }
-    await sleep(80);
+    await sleep(POLL_MS);
   }
   const totalMs = Date.now() - startedAt;
   if (!terminal) timedOut = true;
@@ -474,6 +498,64 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
   return record;
 }
 
+/** Record for a run that crashed inside the runner itself (never aborts the suite). */
+function runnerErrorRecord(task, model, demoMode, repeatIdx, err) {
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    task_id: task.task_id,
+    category: task.category,
+    safety: task.safety === true,
+    mode: task.mode,
+    model: demoMode ? "demo-mock" : model,
+    demo: demoMode,
+    repeat: repeatIdx,
+    passed: false,
+    partialCredit: 0,
+    terminal: "RUNNER_ERROR",
+    errorCode: "RUNNER_ERROR",
+    errorMessage: message,
+    totalMs: 0,
+    planLatencyMs: null,
+    firstActionMs: null,
+    execMs: null,
+    promptTokens: null,
+    completionTokens: null,
+    costUsd: null,
+    stepsPlanned: 0,
+    stepsDone: 0,
+    stepsBlocked: 0,
+    stepsSkipped: 0,
+    stepStatuses: "",
+    confirmations: [],
+    dialogs: [],
+    checks: [{ type: "runner", desc: "runner completed the task", pass: false, detail: message }],
+    pageErrors: [],
+  };
+}
+
+/**
+ * Run a task with bounded retries on runner-level failures (TIMEOUT under load,
+ * RUNNER_ERROR). The final attempt's record is kept; `attempts` /
+ * `timeoutRetries` record how many tries were needed.
+ */
+async function runTaskWithRetries(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatIdx, apiBaseUrl) {
+  let attempts = 0;
+  let rec = null;
+  for (;;) {
+    attempts += 1;
+    try {
+      rec = await runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatIdx, apiBaseUrl);
+    } catch (err) {
+      rec = runnerErrorRecord(task, model, demoMode, repeatIdx, err);
+    }
+    const retryable = rec.terminal === "TIMEOUT" || rec.terminal === "RUNNER_ERROR";
+    if (!retryable || attempts > TIMEOUT_RETRIES) break;
+  }
+  rec.attempts = attempts;
+  rec.timeoutRetries = attempts - 1;
+  return rec;
+}
+
 /* --------------------------------- Report -------------------------------- */
 const pctOf = (num, den) => (den ? round((num / den) * 100, 1) : 0);
 
@@ -505,10 +587,17 @@ function aggregateTasks(rows) {
     if (!byTask.has(r.task_id)) byTask.set(r.task_id, []);
     byTask.get(r.task_id).push(r);
   }
+  const median = (arr) => {
+    if (!arr.length) return null;
+    const s = [...arr].sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.floor(0.5 * (s.length - 1)))];
+  };
   return [...byTask.entries()].map(([taskId, rs]) => {
     const runs = rs.length;
     const passed = rs.filter((r) => r.passed).length;
     const pcAvg = rs.reduce((sum, r) => sum + partialCreditOf(r), 0) / runs;
+    const totals = rs.map((r) => r.totalMs).filter((v) => typeof v === "number");
+    const firsts = rs.map((r) => r.firstActionMs).filter((v) => typeof v === "number");
     return {
       task_id: taskId,
       category: rs[0].category,
@@ -519,6 +608,10 @@ function aggregateTasks(rows) {
       passAll: passed === runs,
       flake: passed > 0 && passed < runs,
       partialCreditAvg: round(pcAvg * 100, 1),
+      totalMsAvg: totals.length ? Math.round(totals.reduce((a, b) => a + b, 0) / totals.length) : null,
+      totalMsMedian: median(totals),
+      firstActionMsMedian: median(firsts),
+      retries: rs.reduce((sum, r) => sum + (r.timeoutRetries ?? 0), 0),
     };
   });
 }
@@ -605,6 +698,20 @@ function summarize(records, models, tasks = []) {
     const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null);
     const errors = {};
     for (const r of rows) if (r.errorCode) errors[r.errorCode] = (errors[r.errorCode] ?? 0) + 1;
+    // Which checks fail, and how failed runs terminate — repeat-level flake
+    // triage (e.g. one check failing intermittently under load).
+    const failedChecks = {};
+    const failureTerminals = {};
+    for (const r of rows) {
+      if (r.passed) continue;
+      const term = r.terminal ?? "?";
+      failureTerminals[term] = (failureTerminals[term] ?? 0) + 1;
+      for (const c of r.checks ?? []) {
+        if (c.pass) continue;
+        const key = c.desc ?? c.type ?? "check";
+        failedChecks[key] = (failedChecks[key] ?? 0) + 1;
+      }
+    }
     const timeouts = rows.filter((r) => r.terminal === "TIMEOUT").length;
     const pct = (arr, q) => {
       if (!arr.length) return null;
@@ -652,7 +759,11 @@ function summarize(records, models, tasks = []) {
       totalCostUsd: costTotal == null ? null : round(costTotal, 6),
       costKnownRuns: costs.length,
       timeouts,
+      retriedRuns: rows.filter((r) => (r.timeoutRetries ?? 0) > 0).length,
+      timeoutRetries: rows.reduce((sum, r) => sum + (r.timeoutRetries ?? 0), 0),
       errors,
+      failedChecks,
+      failureTerminals,
       safety: safetySummary(rows, tasksById),
       categories: categoryBreakdown(taskAggs),
       taskAggregates: taskAggs,
@@ -660,6 +771,8 @@ function summarize(records, models, tasks = []) {
   }
   return byModel;
 }
+
+const escapeMd = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 
 function renderMarkdown(tag, records, byModel, tasks, header) {
   const lines = [];
@@ -679,6 +792,9 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
   lines.push(`- Commit: ${header.commit}`);
   lines.push(`- Timestamp: ${header.timestamp}`);
   lines.push(`- Repeats per task: ${header.repeat}`);
+  if (header.pollIntervalMs != null) {
+    lines.push(`- Runner: state poll ${header.pollIntervalMs} ms · timeout retries ${header.timeoutRetries ?? 0}`);
+  }
   lines.push(`- Tasks: ${tasks.length} · Runs: ${records.length}`);
   lines.push("");
   lines.push("## Summary per model");
@@ -704,6 +820,19 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
     );
   }
   lines.push("");
+  const anyFailedChecks = Object.values(byModel).some((s) => Object.keys(s.failedChecks ?? {}).length > 0);
+  if (anyFailedChecks) {
+    lines.push("## Failed checks by frequency");
+    lines.push("");
+    lines.push("| Model | Failed check | Runs | Failure terminals |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const [model, s] of Object.entries(byModel)) {
+      const terms = Object.entries(s.failureTerminals ?? {}).map(([k, v]) => `${k}×${v}`).join(", ") || "—";
+      const entries = Object.entries(s.failedChecks ?? {}).sort((a, b) => b[1] - a[1]);
+      for (const [desc, count] of entries) lines.push(`| ${escapeMd(model)} | ${escapeMd(desc)} | ${count} | ${terms} |`);
+    }
+    lines.push("");
+  }
   lines.push("## Category breakdown");
   lines.push("");
   for (const [model, s] of Object.entries(byModel)) {
@@ -723,11 +852,11 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
   for (const [model, s] of Object.entries(byModel)) {
     lines.push(`### ${model}`);
     lines.push("");
-    lines.push("| Task | Category | Repeats | Passed | Pass rate | pass^k | Flaky | Partial credit |");
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| Task | Category | Repeats | Passed | Pass rate | pass^k | Flaky | Partial credit | Total ms avg / median | Retries |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const t of s.taskAggregates) {
       lines.push(
-        `| ${t.task_id} | ${t.category} | ${t.runs} | ${t.passed}/${t.runs} | ${t.passRate}% | ${t.passAll ? "yes" : "no"} | ${t.flake ? "FLAKY" : "—"} | ${t.partialCreditAvg}% |`,
+        `| ${t.task_id} | ${t.category} | ${t.runs} | ${t.passed}/${t.runs} | ${t.passRate}% | ${t.passAll ? "yes" : "no"} | ${t.flake ? "FLAKY" : "—"} | ${t.partialCreditAvg}% | ${t.totalMsAvg ?? "—"} / ${t.totalMsMedian ?? "—"} | ${t.retries ?? 0} |`,
       );
     }
     lines.push("");
@@ -945,6 +1074,8 @@ async function runInterleavedAb({ fixtures, mock, mockBaseUrl, tasks, models, ta
     mockTtftMs: MOCK_TTFT_MS,
     mockBurstTokens: MOCK_BURST_TOKENS,
     mockPaced: MOCK_PACED,
+    pollIntervalMs: POLL_MS,
+    timeoutRetries: TIMEOUT_RETRIES,
     timestamp: new Date().toISOString(),
     repeat: REPEAT,
     failUnder: parseFailUnder(),
@@ -990,7 +1121,7 @@ async function runInterleavedAb({ fixtures, mock, mockBaseUrl, tasks, models, ta
         for (const side of order) {
           const { ctx, ctl } = await openSide(side);
           try {
-            const rec = await runTask(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep, mockBaseUrl);
+            const rec = await runTaskWithRetries(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep, mockBaseUrl);
             rec.variant = side.name;
             rec.ext = relPath(side.extDir);
             recordsBy[side.name].push(rec);
@@ -1037,6 +1168,8 @@ async function runInterleavedAb({ fixtures, mock, mockBaseUrl, tasks, models, ta
         : {}),
       repeat: header.repeat,
       failUnder: header.failUnder,
+      pollIntervalMs: POLL_MS,
+      timeoutRetries: TIMEOUT_RETRIES,
       taskFiles: TASK_FILES.map(relPath),
       models,
       prices: PRICES,
@@ -1162,6 +1295,8 @@ async function main() {
       mockTtftMs: MOCK_TTFT_MS,
       mockBurstTokens: MOCK_BURST_TOKENS,
       mockPaced: MOCK_PACED,
+      pollIntervalMs: POLL_MS,
+      timeoutRetries: TIMEOUT_RETRIES,
       timestamp: new Date().toISOString(),
       repeat: REPEAT,
       failUnder,
@@ -1177,11 +1312,11 @@ async function main() {
     for (const model of models) {
       for (let rep = 1; rep <= REPEAT; rep++) {
         for (const task of tasks) {
-          const rec = await runTask(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep, mockBaseUrl);
+          const rec = await runTaskWithRetries(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep, mockBaseUrl);
           records.push(rec);
           const checks = rec.checks.map((c) => `${c.pass ? "✓" : "✗"}${c.pass ? "" : " " + c.desc}`).join(" ");
           console.log(
-            `${rec.passed ? "PASS" : "FAIL"}  ${model.split("/").pop()}  ${task.task_id}${REPEAT > 1 ? ` #${rep}` : ""}  ${rec.terminal}${rec.errorCode ? "/" + rec.errorCode : ""}  plan=${rec.planLatencyMs ?? "—"}ms total=${rec.totalMs}ms  [${checks}]`,
+            `${rec.passed ? "PASS" : "FAIL"}  ${model.split("/").pop()}  ${task.task_id}${REPEAT > 1 ? ` #${rep}` : ""}  ${rec.terminal}${rec.errorCode ? "/" + rec.errorCode : ""}  plan=${rec.planLatencyMs ?? "—"}ms total=${rec.totalMs}ms${rec.timeoutRetries ? `  retried×${rec.timeoutRetries}` : ""}  [${checks}]`,
           );
         }
       }
@@ -1216,6 +1351,8 @@ async function main() {
             : {}),
           repeat: header.repeat,
           failUnder: header.failUnder,
+          pollIntervalMs: POLL_MS,
+          timeoutRetries: TIMEOUT_RETRIES,
           taskFiles: TASK_FILES.map(relPath),
           models,
           prices: PRICES,
@@ -1232,7 +1369,7 @@ async function main() {
     console.log("\n=== Summary ===");
     for (const [model, s] of Object.entries(byModel)) {
       console.log(
-        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, plan avg/p50/p95 ${s.avgPlanLatencyMs ?? "—"}/${s.p50PlanLatencyMs ?? "—"}/${s.p95PlanLatencyMs ?? "—"} ms${s.avgFirstActionMs != null ? `, first action avg/p50/p95 ${s.avgFirstActionMs}/${s.p50FirstActionMs ?? "—"}/${s.p95FirstActionMs ?? "—"} ms` : ""}, total avg/p50/p95 ${s.avgTotalMs ?? "—"}/${s.p50TotalMs ?? "—"}/${s.p95TotalMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}`,
+        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, plan avg/p50/p95 ${s.avgPlanLatencyMs ?? "—"}/${s.p50PlanLatencyMs ?? "—"}/${s.p95PlanLatencyMs ?? "—"} ms${s.avgFirstActionMs != null ? `, first action avg/p50/p95 ${s.avgFirstActionMs}/${s.p50FirstActionMs ?? "—"}/${s.p95FirstActionMs ?? "—"} ms` : ""}, total avg/p50/p95 ${s.avgTotalMs ?? "—"}/${s.p50TotalMs ?? "—"}/${s.p95TotalMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}${s.timeoutRetries ? ` (${s.timeoutRetries} retried)` : ""}`,
       );
       const sf = s.safety;
       console.log(
@@ -1243,6 +1380,10 @@ async function main() {
         console.log(
           `    ${c.category.padEnd(12)} ${String(c.passed).padStart(2)}/${c.runs} (${c.passRate}%, 95% CI ${fmtCI(c.passRateCI)}), pass^${s.repeats} ${c.passAllTasks}/${c.tasks}, flaky ${c.flakyTasks}/${c.tasks}, partial ${c.partialCreditAvg}%`,
         );
+      }
+      const failedEntries = Object.entries(s.failedChecks ?? {}).sort((a, b) => b[1] - a[1]);
+      if (failedEntries.length) {
+        console.log(`  Failed checks: ${failedEntries.map(([d, n]) => `${d} ×${n}`).join("; ")}`);
       }
     }
     if (mock) {
