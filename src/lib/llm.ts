@@ -1627,7 +1627,11 @@ function matchActionHint(
     const promptOverlap = countOverlap(labelToks, promptSet);
     // Row scope: "approve the Team travel expense (row 4)" picks row 4's Approve.
     const rowBonus = rowHint !== null && rowNumberOf(el) === rowHint ? 8 : 0;
-    const score = rawOverlap * 2 + promptOverlap + rowBonus;
+    // Section/context scope: duplicate labels ("Continue" in the Payments
+    // section) are disambiguated by the element's context tokens, mirroring
+    // matchClickHint.
+    const contextBonus = countOverlap(promptToks, new Set(contextTokens(el))) * 3;
+    const score = rawOverlap * 2 + promptOverlap + rowBonus + contextBonus;
     if (score > bestScore) {
       bestScore = score;
       best = el;

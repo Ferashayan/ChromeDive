@@ -3161,3 +3161,46 @@ describe("generatePlan streaming early-act callback", () => {
     expect(snapshots[snapshots.length - 1]).toBeGreaterThanOrEqual(2);
   });
 });
+
+describe("buildDemoPlan section-context disambiguation (duplicate labels)", () => {
+  const button = (id: number, label: string, context?: string) => ({
+    id,
+    role: "button" as const,
+    tag: "button",
+    label,
+    text: label,
+    valueMasked: false,
+    disabled: false,
+    ...(context ? { context } : {}),
+    rect: { x: 100, y: 100 + id * 10, width: 100, height: 30 },
+  });
+  const dupSnapshot: DomSnapshotPayload = {
+    url: "https://labels.example.com/desk",
+    title: "LabelDive",
+    viewport: { width: 1280, height: 860, scrollX: 0, scrollY: 0 },
+    isDelta: false,
+    elements: [
+      button(1, "Continue", "Billing"),
+      button(2, "Continue", "Shipping"),
+      button(3, "Continue", "Payments"),
+    ],
+  };
+
+  it("picks the duplicate-label button whose context the goal names", () => {
+    const plan = buildDemoPlan("In the Payments section, click the 'Continue' button.", dupSnapshot, "act");
+    const click = plan.steps.find((step) => step.type === "click");
+    expect(click?.targetId).toBe(3);
+    const second = buildDemoPlan("Click the 'Continue' button in the Shipping section.", dupSnapshot, "act");
+    expect(second.steps.find((step) => step.type === "click")?.targetId).toBe(2);
+  });
+
+  it("picks the duplicate-label button named by context in guide mode too", () => {
+    const plan = buildDemoPlan(
+      "Show me where to click the 'Continue' button in the Billing section.",
+      dupSnapshot,
+      "guide",
+    );
+    const highlight = plan.steps.find((step) => step.type === "highlight");
+    expect(highlight?.targetId).toBe(1);
+  });
+});
