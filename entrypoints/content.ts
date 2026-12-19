@@ -7,6 +7,7 @@ import {
   extractElementMeta,
   extractFullSnapshot,
   getSnapshotGeneration,
+  hashSnapshotSignatures,
   resolveElement,
   setDeltaTracking,
 } from "@lib/domExtractor";
@@ -76,6 +77,17 @@ async function handleMessage(raw: unknown): Promise<unknown> {
     }
 
     case "EXECUTE_ACTION": {
+      // Fast-act: for mutating steps, compute the pre-action DOM signature
+      // hash in-process right before acting (the same value the background's
+      // separate pre-step EXTRACT_DOM produced) and return it with the result.
+      // Saves one background<->content round trip + Zod parse per click/type
+      // step; the snapshot also refreshes the element registry first, so the
+      // target is resolved against fresh state.
+      const mutatesPage = msg.step.type === "click" || msg.step.type === "type";
+      let preHash: string | null = null;
+      if (mutatesPage) {
+        preHash = hashSnapshotSignatures(extractFullSnapshot().elements);
+      }
       const el = msg.step.targetId !== null ? resolveElement(msg.step.targetId) : null;
       const result = await executeStep(msg.step, el, {
         mode: msg.mode,
@@ -83,7 +95,7 @@ async function handleMessage(raw: unknown): Promise<unknown> {
         totalSteps: 1,
         overlay: overlayController,
       });
-      return { ok: true, result };
+      return { ok: true, result, preHash };
     }
 
     case "CLEAR_OVERLAY": {

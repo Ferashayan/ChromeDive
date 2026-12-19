@@ -74,6 +74,13 @@ const CONTENT_PING_DELAY_MS = 100;
  */
 const EXECUTE_ACTION_TIMEOUT_MS = 2500;
 const EXECUTE_TIMED_OUT = Symbol("execute-timed-out");
+/**
+ * Fast-act overlay dwell after a successful step. Act mode is speed-first (the
+ * badge/ring still appears for every step and the panel timeline persists);
+ * Guide mode keeps the readable 1300/600/450 ms callouts.
+ */
+const ACT_DWELL_READONLY_MS = 100;
+const ACT_DWELL_ACTION_MS = 80;
 
 /* -------------------------------------------------------------------------- */
 /*  Session state                                                             */
@@ -563,6 +570,10 @@ function setState(state: AgentState): void {
 }
 
 function markStep(index: number, status: StepRuntime["status"], reasonCode: string | null): void {
+  // Fast-act: skip the state copy + broadcast when nothing changed (e.g. the
+  // second `running` mark from executeCurrentStep on the normal path).
+  const current = session.steps.find((step) => step.index === index);
+  if (current && current.status === status && current.reasonCode === reasonCode) return;
   session.steps = session.steps.map((step) =>
     step.index === index ? { ...step, status, reasonCode } : step,
   );
@@ -586,8 +597,12 @@ function noticeFor(decision: { reasonCode: string; reasonEn: string; reasonAr: s
 
 async function stopTracking(tabId: number | null): Promise<void> {
   if (tabId === null) return;
-  await sendToContent(tabId, { type: "SET_DELTA_TRACKING", enabled: false });
-  await sendToContent(tabId, { type: "CLEAR_OVERLAY" });
+  // Independent content-script messages — send them together instead of
+  // paying two sequential round trips before DONE/CANCEL/ERROR is broadcast.
+  await Promise.all([
+    sendToContent(tabId, { type: "SET_DELTA_TRACKING", enabled: false }),
+    sendToContent(tabId, { type: "CLEAR_OVERLAY" }),
+  ]);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -907,8 +922,13 @@ async function advance(token: number): Promise<void> {
   if (token !== runToken) return;
   if (session.currentStepIndex === null) return;
   session.currentStepIndex += 1;
-  await sleep(session.mode === "act" ? 60 : 120);
-  if (token !== runToken) return;
+  // Fast-act: Act mode steps are already paced by the overlay dwell
+  // (ACT_DWELL_*_MS); the extra between-step sleep is only kept for the
+  // slower Guide-mode callouts.
+  if (session.mode !== "act") {
+    await sleep(120);
+    if (token !== runToken) return;
+  }
   await processCurrentStep(token);
 }
 
@@ -1057,7 +1077,10 @@ async function executeCurrentStep(token: number): Promise<void> {
   const executeStart = performance.now();
 
   const tone: OverlayTone = session.mode === "guide" ? "guide" : "act";
-  await sendToContent(tabId, {
+  // Fire-and-forget: the content script handles SHOW_STEP synchronously and
+  // excludes the overlay host from DOM extraction, so the overlay can mount
+  // while the action round trip is in flight.
+  void sendToContent(tabId, {
     type: "SHOW_STEP",
     stepIndex: index,
     totalSteps: plan.steps.length,
@@ -1068,24 +1091,19 @@ async function executeCurrentStep(token: number): Promise<void> {
   });
 
   // --- Pre-step snapshot (click/type only) --------------------------------
-  // Capture the DOM signature hash right before mutating the page so the
-  // VERIFYING snapshot can tell whether the action visibly changed anything.
+  // The pre-action DOM signature hash (used by VERIFYING to tell whether the
+  // action visibly changed anything) is computed by the content script inside
+  // EXECUTE_ACTION and returned with the reply — no separate pre-step
+  // EXTRACT_DOM round trip.
   const mutatesPage = step.type === "click" || step.type === "type";
-  let preActionHash: string | null = null;
-  if (mutatesPage) {
-    const preRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
-      type: "EXTRACT_DOM",
-      requestId: crypto.randomUUID(),
-    });
-    if (token !== runToken) return;
-    const preParsed = DomSnapshotPayloadSchema.safeParse(preRes?.payload);
-    if (preParsed.success) preActionHash = hashSnapshotSignatures(preParsed.data.elements);
-  }
 
-  const res = await Promise.race<
-    { ok?: boolean; result?: { ok: boolean; error: string | null } } | null | typeof EXECUTE_TIMED_OUT
-  >([
-    sendToContent<{ ok?: boolean; result?: { ok: boolean; error: string | null } }>(tabId, {
+  type ExecuteReply = {
+    ok?: boolean;
+    result?: { ok: boolean; error: string | null };
+    preHash?: unknown;
+  };
+  const res = await Promise.race<ExecuteReply | null | typeof EXECUTE_TIMED_OUT>([
+    sendToContent<ExecuteReply>(tabId, {
       type: "EXECUTE_ACTION",
       stepIndex: index,
       step,
@@ -1124,21 +1142,32 @@ async function executeCurrentStep(token: number): Promise<void> {
     await advance(token);
     return;
   }
+  const preActionHash =
+    mutatesPage && res !== null && typeof res.preHash === "string" ? res.preHash : null;
 
-  // Fast-act: in Act mode steps run back-to-back (dwell <= 150 ms); in Guide
+  // Fast-act: in Act mode steps run back-to-back (dwell <= 100 ms); in Guide
   // mode the callout stays readable longer.
   const dwell =
     session.mode === "act"
-      ? step.type === "highlight"
-        ? 150
-        : step.type === "scroll"
-          ? 150
-          : 120
+      ? step.type === "highlight" || step.type === "scroll"
+        ? ACT_DWELL_READONLY_MS
+        : ACT_DWELL_ACTION_MS
       : step.type === "highlight"
         ? 1300
         : step.type === "scroll"
           ? 600
           : 450;
+  // Start the VERIFYING snapshot right away so its round trip overlaps the
+  // overlay dwell (content-script messages are handled concurrently). The
+  // post-action DOM is read after the action reply; the dwell still paces the
+  // UI and gives the page time before the next step.
+  const verifyPromise = mutatesPage
+    ? sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
+        type: "EXTRACT_DOM",
+        requestId: crypto.randomUUID(),
+      })
+    : null;
+
   await sleep(dwell);
   if (token !== runToken) return;
   addTraceMs("executeMs", executeStart);
@@ -1148,13 +1177,10 @@ async function executeCurrentStep(token: number): Promise<void> {
   // --- VERIFYING: refresh the live DOM snapshot / registry ----------------
   // Read-only steps (highlight / scroll) cannot mutate the page, so the
   // post-step re-extract is pure overhead; only click/type need verification.
-  if (mutatesPage) {
+  if (verifyPromise !== null) {
     setState("VERIFYING");
     const verifyStart = performance.now();
-    const verifyRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
-      type: "EXTRACT_DOM",
-      requestId: crypto.randomUUID(),
-    });
+    const verifyRes = await verifyPromise;
     if (token !== runToken) return;
     addTraceMs("verifyMs", verifyStart);
     const verified = DomSnapshotPayloadSchema.safeParse(verifyRes?.payload);
