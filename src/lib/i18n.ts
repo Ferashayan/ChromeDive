@@ -38,6 +38,9 @@ export const EN = {
   micError: "Voice recognition failed — the browser's speech service may be offline or unavailable here. Check your connection or type instead.",
   micRetriesExhausted: "Voice recognition kept stopping. Tap Voice to try again, or type your prompt instead.",
   micListeningHint: "Speak now — interim words appear in italics until finalized.",
+  micPttHint: "Hold to talk — tap to toggle.",
+  micOnDeviceUnavailable:
+    "On-device speech is not available for this language. Install the Chrome 138+ on-device language pack, or turn off “On-device speech only” in Settings.",
   openMicPage: "Open microphone setup",
 
   settings: "Settings",
@@ -52,6 +55,8 @@ export const EN = {
   visionFallbackNote: "GLM 5.3 Flash + tab screenshot only when the DOM has no visual match.",
   demoMode: "Demo Mock Mode",
   demoModeNote: "Keyless deterministic plans that exercise the full Safety Gate flow.",
+  onDeviceOnly: "On-device speech only (no audio to Google)",
+  onDeviceOnlyNote: "Requires Chrome 138+ with the on-device language pack for your language.",
   language: "Language",
   siteAccess: "Site access",
   grantAccess: "Grant access to this site",
@@ -157,6 +162,9 @@ export const AR: Record<UiKey, string> = {
   micError: "فشل التعرّف على الصوت — قد تكون خدمة الكلام في المتصفح غير متاحة أو بلا اتصال. تحقق من الاتصال أو اكتب طلبك بدلاً من ذلك.",
   micRetriesExhausted: "توقّف التعرّف على الصوت عدة مرات. اضغط «صوت» لإعادة المحاولة أو اكتب طلبك بدلاً من ذلك.",
   micListeningHint: "تحدّث الآن — تظهر الكلمات المؤقتة بخط مائل حتى تثبيتها.",
+  micPttHint: "اضغط مطوّلاً للحديث — نقرة للتبديل.",
+  micOnDeviceUnavailable:
+    "التعرّف على الكلام على الجهاز غير متاح لهذه اللغة. ثبّت حزمة اللغة على الجهاز في Chrome 138+ أو عطّل «التعرّف على الكلام على الجهاز فقط» من الإعدادات.",
   openMicPage: "فتح إعداد الميكروفون",
 
   settings: "الإعدادات",
@@ -171,6 +179,8 @@ export const AR: Record<UiKey, string> = {
   visionFallbackNote: "GLM 5.3 Flash مع لقطة للتبويب فقط عند غياب تطابق بصري في DOM.",
   demoMode: "وضع العرض التجريبي",
   demoModeNote: "خطط حتمية بدون مفتاح تجرّب تدفق بوابة الأمان كاملاً.",
+  onDeviceOnly: "التعرّف على الكلام على الجهاز فقط (بدون إرسال الصوت إلى Google)",
+  onDeviceOnlyNote: "يتطلب Chrome 138+ مع حزمة اللغة على الجهاز للغة التي تستخدمها.",
   language: "اللغة",
   siteAccess: "الوصول للموقع",
   grantAccess: "منح الوصول لهذا الموقع",

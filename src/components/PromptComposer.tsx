@@ -1,8 +1,19 @@
 import { ExternalLink, Loader2, Mic, MicOff, Send, Square } from "lucide-react";
+import { useRef, type PointerEvent as ReactPointerEvent } from "react";
 import type { Strings } from "@lib/i18n";
 import type { Language } from "@lib/schema";
 
-export type VoiceState = "idle" | "listening" | "unsupported" | "denied" | "error" | "exhausted";
+export type VoiceState =
+  | "idle"
+  | "listening"
+  | "unsupported"
+  | "denied"
+  | "error"
+  | "exhausted"
+  | "localUnavailable";
+
+/** Presses shorter than this count as a click (toggle); longer ones are push-to-talk. */
+const PTT_HOLD_MS = 300;
 
 interface PromptComposerProps {
   t: Strings;
@@ -16,8 +27,16 @@ interface PromptComposerProps {
   voiceState: VoiceState;
   /** Unfinalized words from the speech engine (shown muted/italic). */
   interimText?: string;
-  onToggleVoice: () => void;
+  onStartVoice: () => void;
+  onStopVoice: () => void;
   onOpenMicPage: () => void;
+}
+
+interface PressState {
+  pointerId: number;
+  startedAt: number;
+  /** True when this press is what started listening (idle -> listening). */
+  startedListening: boolean;
 }
 
 export function PromptComposer({
@@ -31,10 +50,68 @@ export function PromptComposer({
   canCancel,
   voiceState,
   interimText = "",
-  onToggleVoice,
+  onStartVoice,
+  onStopVoice,
   onOpenMicPage,
 }: PromptComposerProps) {
   const listening = voiceState === "listening";
+  const micDisabled = busy || voiceState === "unsupported";
+  const pressRef = useRef<PressState | null>(null);
+  /** True while a pointer gesture owns the mic so the trailing synthetic click is ignored. */
+  const suppressClickRef = useRef(false);
+
+  const releaseClickSuppressionSoon = (): void => {
+    window.setTimeout(() => {
+      suppressClickRef.current = false;
+    }, 0);
+  };
+
+  const onMicPointerDown = (event: ReactPointerEvent<HTMLButtonElement>): void => {
+    if (micDisabled || event.button !== 0 || pressRef.current !== null) return;
+    // The click that follows this pointer gesture must not also toggle.
+    suppressClickRef.current = true;
+    const wasListening = voiceState === "listening";
+    pressRef.current = {
+      pointerId: event.pointerId,
+      startedAt: Date.now(),
+      startedListening: !wasListening,
+    };
+    if (!wasListening) onStartVoice();
+  };
+
+  const onMicPointerUp = (event: ReactPointerEvent<HTMLButtonElement>): void => {
+    const press = pressRef.current;
+    if (!press || press.pointerId !== event.pointerId) return;
+    pressRef.current = null;
+    const heldMs = Date.now() - press.startedAt;
+    if (press.startedListening && heldMs < PTT_HOLD_MS) {
+      // Quick tap from idle behaves like a plain click: keep listening (toggle ON).
+      return;
+    }
+    // Hold-and-release (push-to-talk), or a click while already listening: stop.
+    onStopVoice();
+  };
+
+  const onMicPointerAbort = (event: ReactPointerEvent<HTMLButtonElement>): void => {
+    const press = pressRef.current;
+    if (!press || press.pointerId !== event.pointerId) return;
+    pressRef.current = null;
+    // Leaving/cancelling mid-press releases push-to-talk; no click will follow.
+    onStopVoice();
+    releaseClickSuppressionSoon();
+  };
+
+  const onMicClick = (): void => {
+    if (suppressClickRef.current) {
+      // Pointer gesture already handled this activation (pointerup/leave).
+      suppressClickRef.current = false;
+      return;
+    }
+    // Keyboard activation (Space/Enter) or assistive-tech click: toggle.
+    if (voiceState === "listening") onStopVoice();
+    else onStartVoice();
+  };
+
   return (
     <section className="space-y-2" aria-busy={busy}>
       <label htmlFor="cd-prompt" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -61,12 +138,20 @@ export function PromptComposer({
         <div className="mt-1 flex items-center gap-2">
           <button
             type="button"
-            onClick={onToggleVoice}
-            disabled={busy || voiceState === "unsupported"}
+            onClick={onMicClick}
+            onPointerDown={onMicPointerDown}
+            onPointerUp={onMicPointerUp}
+            onPointerCancel={onMicPointerAbort}
+            onPointerLeave={onMicPointerAbort}
+            onContextMenu={(event) => {
+              if (pressRef.current) event.preventDefault();
+            }}
+            disabled={micDisabled}
             aria-pressed={listening}
-            title={listening ? t.listening : t.voice}
+            title={listening ? t.listening : `${t.voice} — ${t.micPttHint}`}
             aria-label={listening ? t.listening : t.voice}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
+            style={{ touchAction: "none" }}
+            className={`inline-flex select-none items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
               listening
                 ? "border-red-400/60 bg-red-500/15 text-red-200"
                 : "border-white/10 bg-white/5 text-slate-300 hover:bg-white/10"
@@ -132,6 +217,12 @@ export function PromptComposer({
       {voiceState === "error" ? (
         <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
           {t.micError}
+        </p>
+      ) : null}
+
+      {voiceState === "localUnavailable" ? (
+        <p role="status" className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+          {t.micOnDeviceUnavailable}
         </p>
       ) : null}
 

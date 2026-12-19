@@ -31,7 +31,11 @@ import {
   type Settings,
   type SidepanelToBgMessage,
 } from "@lib/schema";
-import type { SpeechRecognitionCtor, SpeechRecognitionLike } from "../../src/types/speech";
+import type {
+  SpeechRecognitionAvailability,
+  SpeechRecognitionCtor,
+  SpeechRecognitionLike,
+} from "../../src/types/speech";
 
 const BUSY_STATES: ReadonlySet<AgentState> = new Set([
   "PERCEIVING",
@@ -57,6 +61,19 @@ const MAX_VOICE_RESTARTS = 3;
 /** Base backoff between auto-restarts; grows linearly with the attempt count. */
 const VOICE_RESTART_BACKOFF_MS = 250;
 const PROMPT_MAX_LENGTH = 1000;
+
+/**
+ * Appends a session's trailing interim text unless it is already a suffix of
+ * the committed text — prevents duplicated words when the engine re-emits the
+ * tail of an utterance as interim just before the session ends.
+ */
+function commitTrailingInterim(committed: string, interim: string): string {
+  const tail = interim.trim();
+  if (!tail) return committed;
+  const base = committed.trimEnd();
+  if (base.toLowerCase().endsWith(tail.toLowerCase())) return committed;
+  return committed + interim;
+}
 
 async function sendToBg(message: SidepanelToBgMessage): Promise<Record<string, unknown> | null> {
   try {
@@ -103,6 +120,7 @@ export default function App() {
   /** null = not probed yet; false = use default engine; true = on-device available. */
   const preferLocalRef = useRef<boolean | null>(null);
   const languageRef = useRef(settings.language);
+  const onDeviceOnlyRef = useRef(settings.onDeviceOnly);
 
   const language = settings.language;
   const t = useMemo(() => getStrings(language), [language]);
@@ -111,6 +129,10 @@ export default function App() {
   useEffect(() => {
     languageRef.current = language;
   }, [language]);
+
+  useEffect(() => {
+    onDeviceOnlyRef.current = settings.onDeviceOnly;
+  }, [settings.onDeviceOnly]);
 
   /* ------------------------------ settings ------------------------------ */
   useEffect(() => {
@@ -296,8 +318,11 @@ export default function App() {
       if (recognitionRef.current !== recognition) return;
       recognitionRef.current = null;
       // Carry this session's text into the next one instead of overwriting it.
+      // Trailing interim is committed only when it is not already a suffix of
+      // the finalized/committed text (avoids duplicated tail words).
       const hadSpeech = Boolean(sessionFinal || sessionInterim);
-      committedRef.current = (committedRef.current + sessionFinal + sessionInterim).slice(
+      const withFinal = (committedRef.current + sessionFinal).slice(0, PROMPT_MAX_LENGTH);
+      committedRef.current = commitTrailingInterim(withFinal, sessionInterim).slice(
         0,
         PROMPT_MAX_LENGTH,
       );
@@ -333,11 +358,10 @@ export default function App() {
     };
 
     const begin = async (): Promise<void> => {
-      // Experimental on-device speech (Chrome 138+): opt in automatically only
-      // when the engine reports on-device recognition is already "available"
-      // for this language and the instance exposes `processLocally`. We avoid
-      // adding a settings toggle (would touch SettingsSchema); on any probe or
-      // start failure we fall back silently to the default cloud-backed engine.
+      // Experimental on-device speech (Chrome 138+): probe availability for
+      // this language. When `onDeviceOnly` is enabled we require the on-device
+      // engine and show an error instead of silently falling back to the
+      // cloud-backed engine; otherwise opt in when it is already available.
       if (preferLocalRef.current === null) {
         preferLocalRef.current = false;
         const staticAvailable = Ctor.available;
@@ -350,27 +374,45 @@ export default function App() {
               : null;
         if (availableFn && "processLocally" in recognition) {
           try {
-            const availability = await availableFn({ langs: [langTag], processLocally: true });
+            const availability: SpeechRecognitionAvailability = await availableFn({
+              langs: [langTag],
+              processLocally: true,
+            });
             preferLocalRef.current = availability === "available";
           } catch {
             preferLocalRef.current = false;
           }
         }
       }
+      const requireLocal = onDeviceOnlyRef.current;
+      const failLocal = (): void => {
+        if (recognitionRef.current === recognition) recognitionRef.current = null;
+        wantListeningRef.current = false;
+        setVoiceState("localUnavailable");
+      };
       if (!wantListeningRef.current) {
         if (recognitionRef.current === recognition) recognitionRef.current = null;
         return;
       }
       if (recognitionRef.current !== recognition) return;
+      if (requireLocal && !preferLocalRef.current) {
+        // On-device-only requested but unavailable for this language.
+        failLocal();
+        return;
+      }
       if (preferLocalRef.current) {
         try {
           recognition.processLocally = true;
         } catch {
           preferLocalRef.current = false;
+          if (requireLocal) {
+            failLocal();
+            return;
+          }
         }
       }
       let started = startEngine();
-      if (!started && preferLocalRef.current) {
+      if (!started && preferLocalRef.current && !requireLocal) {
         // Local engine refused to start — retry once on the default engine.
         preferLocalRef.current = false;
         try {
@@ -385,36 +427,39 @@ export default function App() {
       if (!started) {
         if (recognitionRef.current === recognition) recognitionRef.current = null;
         wantListeningRef.current = false;
-        setVoiceState("idle");
+        setVoiceState(requireLocal ? "localUnavailable" : "idle");
       }
     };
     void begin();
   }, [clearRestartTimer]);
 
-  const toggleVoice = useCallback(() => {
-    if (voiceState === "listening") {
-      wantListeningRef.current = false;
-      clearRestartTimer();
-      const recognition = recognitionRef.current;
-      if (recognition) {
-        try {
-          recognition.stop();
-        } catch {
-          // Not started yet (still probing availability): drop it so `begin`
-          // bails out and the next toggle starts fresh.
-          if (recognitionRef.current === recognition) recognitionRef.current = null;
-          interimRef.current = "";
-          setInterimText("");
-        }
+  /** Stop dictation at the user's request (click / push-to-talk release). */
+  const stopVoiceUser = useCallback(() => {
+    wantListeningRef.current = false;
+    clearRestartTimer();
+    const recognition = recognitionRef.current;
+    if (recognition) {
+      try {
+        recognition.stop();
+      } catch {
+        // Not started yet (still probing availability): drop it so `begin`
+        // bails out and the next start begins fresh.
+        if (recognitionRef.current === recognition) recognitionRef.current = null;
+        interimRef.current = "";
+        setInterimText("");
       }
-      setVoiceState("idle");
-      return;
     }
+    setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
+  }, [clearRestartTimer]);
+
+  /** Start dictation at the user's request (click / push-to-talk press). */
+  const startVoiceUser = useCallback(() => {
     const Ctor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
     if (!Ctor) {
       setVoiceState("unsupported");
       return;
     }
+    if (wantListeningRef.current) return;
     basePromptRef.current = prompt.trim() ? `${prompt.trimEnd()} ` : "";
     committedRef.current = basePromptRef.current;
     restartsRef.current = 0;
@@ -423,7 +468,7 @@ export default function App() {
     setInterimText("");
     setVoiceState("listening");
     startRecognition();
-  }, [clearRestartTimer, prompt, startRecognition, voiceState]);
+  }, [prompt, startRecognition]);
 
   const openMicPage = useCallback(() => {
     void browser.tabs.create({ url: browser.runtime.getURL("/permission.html") });
@@ -630,7 +675,8 @@ export default function App() {
           canCancel={busy}
           voiceState={voiceState}
           interimText={interimText}
-          onToggleVoice={toggleVoice}
+          onStartVoice={startVoiceUser}
+          onStopVoice={stopVoiceUser}
           onOpenMicPage={openMicPage}
         />
 

@@ -177,6 +177,13 @@ export function SettingsDrawer({
             onChange={(checked) => onChange({ visionFallback: checked })}
             accent="cyan"
           />
+          <ToggleRow
+            label={t.onDeviceOnly}
+            note={t.onDeviceOnlyNote}
+            checked={settings.onDeviceOnly}
+            onChange={(checked) => onChange({ onDeviceOnly: checked })}
+            accent="cyan"
+          />
 
           {/* Language */}
           <div className="space-y-1.5">

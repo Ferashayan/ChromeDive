@@ -8,6 +8,7 @@ import {
   DEFAULT_SETTINGS,
   DomSnapshotPayloadSchema,
   PendingConfirmSchema,
+  SettingsSchema,
   SidepanelToBgMessageSchema,
   getAgentPlanJsonSchema,
   parseSettings,
@@ -211,6 +212,30 @@ describe("message contracts", () => {
       demoMode: false,
     });
     expect(parseSettings("not-an-object")).toEqual(DEFAULT_SETTINGS);
+  });
+
+  it("defaults onDeviceOnly to false and parses it tolerantly", () => {
+    expect(DEFAULT_SETTINGS.onDeviceOnly).toBe(false);
+    // Stored settings written before the field existed keep the default.
+    expect(parseSettings({ apiKey: "fw_test", language: "ar" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiKey: "fw_test",
+      language: "ar",
+      onDeviceOnly: false,
+    });
+    expect(parseSettings({ onDeviceOnly: true })).toEqual({
+      ...DEFAULT_SETTINGS,
+      onDeviceOnly: true,
+    });
+    // Invalid values fall back to the default instead of discarding other fields.
+    expect(parseSettings({ onDeviceOnly: "yes", apiKey: "fw_keep" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiKey: "fw_keep",
+    });
+    expect(SettingsSchema.safeParse(DEFAULT_SETTINGS).success).toBe(true);
+    expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, onDeviceOnly: "yes" }).success).toBe(false);
+    const { onDeviceOnly: _omit, ...withoutField } = DEFAULT_SETTINGS;
+    expect(SettingsSchema.safeParse(withoutField).success).toBe(false);
   });
 
   it("state snapshot carries the recorded targetOrigin (nullable, bounded)", () => {

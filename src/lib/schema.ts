@@ -296,6 +296,8 @@ export const SettingsSchema = z.strictObject({
   visionFallback: z.boolean(),
   demoMode: z.boolean(),
   language: LanguageSchema,
+  /** Require on-device speech recognition (no audio to Google); never fall back to cloud. */
+  onDeviceOnly: z.boolean(),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -314,6 +316,7 @@ export const DEFAULT_SETTINGS: Settings = {
   visionFallback: false,
   demoMode: true,
   language: "en",
+  onDeviceOnly: false,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -449,5 +452,6 @@ export function parseSettings(input: unknown): Settings {
     visionFallback: pickField(z.boolean(), source.visionFallback, DEFAULT_SETTINGS.visionFallback),
     demoMode: pickField(z.boolean(), source.demoMode, DEFAULT_SETTINGS.demoMode),
     language: pickField(LanguageSchema, source.language, DEFAULT_SETTINGS.language),
+    onDeviceOnly: pickField(z.boolean(), source.onDeviceOnly, DEFAULT_SETTINGS.onDeviceOnly),
   };
 }
