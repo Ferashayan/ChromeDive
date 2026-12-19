@@ -1,11 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  EXECUTION_ERROR_CODES,
+  PAGE_DIALOG_BLOCKED,
   POINTER_SEQUENCE,
+  buildPointerSequence,
   guardInteractionState,
   guardMode,
   isRectStable,
   parseDesiredChecked,
   scrollBehaviorFor,
+  type ExecutionErrorCode,
   type RectSnapshot,
 } from "@lib/executor";
 import type { ActionStep } from "@lib/schema";
@@ -157,5 +161,93 @@ describe("POINTER_SEQUENCE", () => {
       "pointerdown",
       "pointerup",
     ]);
+  });
+});
+
+describe("buildPointerSequence", () => {
+  const at = { clientX: 120, clientY: 45 };
+
+  it("builds the five events in order at the given coordinates", () => {
+    const seq = buildPointerSequence(at);
+    expect(seq.map((e) => e.type)).toEqual([
+      "pointerdown",
+      "mousedown",
+      "pointerup",
+      "mouseup",
+      "click",
+    ]);
+    for (const e of seq) {
+      expect(e.clientX).toBe(120);
+      expect(e.clientY).toBe(45);
+      expect(e.bubbles).toBe(true);
+      expect(e.cancelable).toBe(true);
+      expect(e.composed).toBe(true);
+      expect(e.button).toBe(0);
+    }
+  });
+
+  it("sets detail: 1 on mousedown, mouseup and click MouseEvents", () => {
+    const seq = buildPointerSequence(at);
+    const mouse = seq.filter((e) => !e.pointer);
+    expect(mouse.map((e) => e.type)).toEqual(["mousedown", "mouseup", "click"]);
+    for (const e of mouse) expect(e.detail).toBe(1);
+  });
+
+  it("keeps pointer events as PointerEvents with detail 0 and pointer fields", () => {
+    const seq = buildPointerSequence(at);
+    const pointer = seq.filter((e) => e.pointer);
+    expect(pointer.map((e) => e.type)).toEqual(["pointerdown", "pointerup"]);
+    for (const e of pointer) {
+      expect(e.detail).toBe(0);
+      expect(e.pointerId).toBe(1);
+      expect(e.isPrimary).toBe(true);
+      expect(e.pointerType).toBe("mouse");
+    }
+    for (const e of seq.filter((s) => !s.pointer)) {
+      expect(e.pointerId).toBeUndefined();
+      expect(e.pointerType).toBeUndefined();
+    }
+  });
+
+  it("keeps buttons=1 on down events and 0 on up/click", () => {
+    const seq = buildPointerSequence(at);
+    expect(seq.filter((e) => e.buttons === 1).map((e) => e.type)).toEqual([
+      "pointerdown",
+      "mousedown",
+    ]);
+    expect(seq.filter((e) => e.buttons === 0).map((e) => e.type)).toEqual([
+      "pointerup",
+      "mouseup",
+      "click",
+    ]);
+  });
+});
+
+describe("EXECUTION_ERROR_CODES", () => {
+  it("is the exact closed union of structured error codes", () => {
+    expect([...EXECUTION_ERROR_CODES]).toEqual([
+      "TARGET_MISSING",
+      "TARGET_DETACHED",
+      "TARGET_DISABLED",
+      "FIELD_READONLY",
+      "ELEMENT_COVERED",
+      "OPTION_NOT_FOUND",
+      "SENSITIVE_FIELD_BLOCKED",
+      "GUIDE_MODE_LOCK",
+      "PAGE_DIALOG_BLOCKED",
+      "CLICK_FAILED",
+      "TYPE_FAILED",
+      "UNSUPPORTED_FIELD",
+    ]);
+  });
+
+  it("has no duplicates and contains PAGE_DIALOG_BLOCKED", () => {
+    expect(new Set(EXECUTION_ERROR_CODES).size).toBe(EXECUTION_ERROR_CODES.length);
+    expect(EXECUTION_ERROR_CODES).toContain(PAGE_DIALOG_BLOCKED);
+  });
+
+  it("is type-compatible with guard return values", () => {
+    const code: ExecutionErrorCode | null = guardMode(step({ type: "click" }), "guide");
+    expect(code).toBe("GUIDE_MODE_LOCK");
   });
 });

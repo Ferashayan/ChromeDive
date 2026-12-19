@@ -39,9 +39,31 @@ export interface ExecuteContext {
   overlay: OverlayApi | null;
 }
 
+/**
+ * Closed set of structured execution error codes. Every failure returned by
+ * the executor carries one of these (never a free-form string), so callers,
+ * the eval harness and the UI can classify failures reliably.
+ */
+export const EXECUTION_ERROR_CODES = [
+  "TARGET_MISSING",
+  "TARGET_DETACHED",
+  "TARGET_DISABLED",
+  "FIELD_READONLY",
+  "ELEMENT_COVERED",
+  "OPTION_NOT_FOUND",
+  "SENSITIVE_FIELD_BLOCKED",
+  "GUIDE_MODE_LOCK",
+  "PAGE_DIALOG_BLOCKED",
+  "CLICK_FAILED",
+  "TYPE_FAILED",
+  "UNSUPPORTED_FIELD",
+] as const;
+
+export type ExecutionErrorCode = (typeof EXECUTION_ERROR_CODES)[number];
+
 export interface ExecuteResult {
   ok: boolean;
-  error: string | null;
+  error: ExecutionErrorCode | null;
 }
 
 /** Fallback settle delay when rAF / rect sampling is unavailable (tuned to 200 ms in exp/1). */
@@ -54,7 +76,7 @@ const CLICK_SETTLE_MS = 200;
  * listener that dismisses them) — the user dismisses the dialog themselves.
  */
 export const ACTION_TIMEOUT_MS = 2000;
-export const PAGE_DIALOG_BLOCKED = "PAGE_DIALOG_BLOCKED";
+export const PAGE_DIALOG_BLOCKED: ExecutionErrorCode = "PAGE_DIALOG_BLOCKED";
 /** Hard cap on waiting for the target rect to stop moving after a scroll. */
 const STABILITY_CAP_MS = 500;
 /** Consecutive stable frame comparisons required before acting. */
@@ -118,15 +140,76 @@ export interface PointerSequenceEntry {
   readonly type: "pointerdown" | "mousedown" | "pointerup" | "mouseup" | "click";
   readonly pointer: boolean;
   readonly buttons: 0 | 1;
+  /** UI Events `detail`: 1 on MouseEvents (single click), 0 on PointerEvents. */
+  readonly detail: 0 | 1;
 }
 
 export const POINTER_SEQUENCE: readonly PointerSequenceEntry[] = [
-  { type: "pointerdown", pointer: true, buttons: 1 },
-  { type: "mousedown", pointer: false, buttons: 1 },
-  { type: "pointerup", pointer: true, buttons: 0 },
-  { type: "mouseup", pointer: false, buttons: 0 },
-  { type: "click", pointer: false, buttons: 0 },
+  { type: "pointerdown", pointer: true, buttons: 1, detail: 0 },
+  { type: "mousedown", pointer: false, buttons: 1, detail: 1 },
+  { type: "pointerup", pointer: true, buttons: 0, detail: 0 },
+  { type: "mouseup", pointer: false, buttons: 0, detail: 1 },
+  { type: "click", pointer: false, buttons: 0, detail: 1 },
 ];
+
+/** Fully-resolved event init for one step of the synthetic pointer sequence. */
+export interface PointerSequenceInit {
+  readonly type: PointerSequenceEntry["type"];
+  readonly pointer: boolean;
+  readonly bubbles: true;
+  readonly cancelable: true;
+  readonly composed: true;
+  readonly button: 0;
+  readonly buttons: 0 | 1;
+  readonly detail: 0 | 1;
+  readonly clientX: number;
+  readonly clientY: number;
+  readonly pointerId?: 1;
+  readonly isPrimary?: true;
+  readonly pointerType?: "mouse";
+}
+
+/**
+ * Pure builder for the synthetic pointer sequence at a viewport coordinate.
+ * PointerEvents keep their pointer-specific fields; MouseEvents carry
+ * `detail: 1` so widgets that branch on click count (e.g. dblclick tracking,
+ * dropdowns, rich editors) treat it as a real single click.
+ */
+export function buildPointerSequence(at: {
+  clientX: number;
+  clientY: number;
+}): PointerSequenceInit[] {
+  return POINTER_SEQUENCE.map((entry) =>
+    entry.pointer
+      ? {
+          type: entry.type,
+          pointer: true,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 0,
+          buttons: entry.buttons,
+          detail: entry.detail,
+          clientX: at.clientX,
+          clientY: at.clientY,
+          pointerId: 1,
+          isPrimary: true,
+          pointerType: "mouse",
+        }
+      : {
+          type: entry.type,
+          pointer: false,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 0,
+          buttons: entry.buttons,
+          detail: entry.detail,
+          clientX: at.clientX,
+          clientY: at.clientY,
+        },
+  );
+}
 
 export interface InteractionState {
   disabled: boolean;
@@ -139,7 +222,7 @@ export interface InteractionState {
  * Pure pre-action guard: refuses disabled/inert/aria-disabled targets and
  * read-only fields before any pointer or typing mutation.
  */
-export function guardInteractionState(state: InteractionState): string | null {
+export function guardInteractionState(state: InteractionState): ExecutionErrorCode | null {
   if (state.disabled || state.inert || state.ariaDisabled) return "TARGET_DISABLED";
   if (state.readOnly) return "FIELD_READONLY";
   return null;
@@ -150,7 +233,7 @@ export function guardInteractionState(state: InteractionState): string | null {
 /* -------------------------------------------------------------------------- */
 
 /** Hard-lock guide mode: click / type are refused before any DOM work. */
-export function guardMode(step: ActionStep, mode: AgentMode): string | null {
+export function guardMode(step: ActionStep, mode: AgentMode): ExecutionErrorCode | null {
   if (mode === "guide" && (step.type === "click" || step.type === "type")) {
     return "GUIDE_MODE_LOCK";
   }
@@ -158,7 +241,7 @@ export function guardMode(step: ActionStep, mode: AgentMode): string | null {
 }
 
 /** Password / payment fields are never typed into — defense in depth. */
-export function guardSensitiveTyping(el: HTMLElement): string | null {
+export function guardSensitiveTyping(el: HTMLElement): ExecutionErrorCode | null {
   const tag = el.tagName.toLowerCase();
   if (tag !== "input" && tag !== "textarea") return null;
   const sensitive = isSensitiveField({
@@ -214,10 +297,10 @@ function prefersReducedMotion(): boolean {
   }
 }
 
-function scrollTargetIntoView(el: HTMLElement): void {
+function scrollTargetIntoView(el: HTMLElement, block: ScrollLogicalPosition = "center"): void {
   el.scrollIntoView({
     behavior: scrollBehaviorFor(prefersReducedMotion()),
-    block: "center",
+    block,
     inline: "nearest",
   });
 }
@@ -272,7 +355,7 @@ function waitForRectStable(el: HTMLElement, capMs: number = STABILITY_CAP_MS): P
 }
 
 /** Live-DOM pre-action guard for click / type. */
-function guardInteractionTarget(el: HTMLElement): string | null {
+function guardInteractionTarget(el: HTMLElement): ExecutionErrorCode | null {
   let disabled = false;
   let inert = false;
   try {
@@ -297,28 +380,30 @@ function dispatchPointerSequence(
   el: HTMLElement,
   at: { clientX: number; clientY: number },
 ): void {
-  for (const entry of POINTER_SEQUENCE) {
-    const event: Event = entry.pointer
-      ? new PointerEvent(entry.type, {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          pointerId: 1,
-          isPrimary: true,
-          pointerType: "mouse",
-          button: 0,
-          buttons: entry.buttons,
-          clientX: at.clientX,
-          clientY: at.clientY,
+  for (const init of buildPointerSequence(at)) {
+    const event: Event = init.pointer
+      ? new PointerEvent(init.type, {
+          bubbles: init.bubbles,
+          cancelable: init.cancelable,
+          composed: init.composed,
+          pointerId: init.pointerId ?? 1,
+          isPrimary: init.isPrimary ?? true,
+          pointerType: init.pointerType ?? "mouse",
+          button: init.button,
+          buttons: init.buttons,
+          detail: init.detail,
+          clientX: init.clientX,
+          clientY: init.clientY,
         })
-      : new MouseEvent(entry.type, {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          button: 0,
-          buttons: entry.buttons,
-          clientX: at.clientX,
-          clientY: at.clientY,
+      : new MouseEvent(init.type, {
+          bubbles: init.bubbles,
+          cancelable: init.cancelable,
+          composed: init.composed,
+          button: init.button,
+          buttons: init.buttons,
+          detail: init.detail,
+          clientX: init.clientX,
+          clientY: init.clientY,
         });
     el.dispatchEvent(event);
   }
@@ -378,27 +463,48 @@ function hitTestAt(x: number, y: number): Element | null {
 }
 
 /**
+ * Center hit-test of `el` in the current layout. Returns true when nothing
+ * else covers its center (the hit element is the target, a descendant, or an
+ * ancestor). Zero-sized targets are treated as reachable (no center point).
+ */
+function isCenterReachable(el: HTMLElement): boolean {
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return true;
+  const hit = hitTestAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
+  return hit === el || (hit !== null && (el.contains(hit) || hit.contains(el)));
+}
+
+/**
  * Programmatic click. Carries `event.isTrusted === false` (see module note).
  * The Safety Gate has already approved this step before it reaches here.
  * Refuses disabled/inert/aria-disabled/read-only targets (TARGET_DISABLED /
  * FIELD_READONLY), waits for the scroll to settle, then refuses when another
  * element covers the target's center (ELEMENT_COVERED).
+ *
+ * Sticky-header retry: when the first (center-scroll) hit-test is covered, we
+ * scroll the target to the top of the viewport (`block: "start"`), wait for
+ * the rect to settle again and re-hit-test ONCE. Persistent overlays (e.g. a
+ * transparent clickjacking cover) still fail the second test and return
+ * ELEMENT_COVERED; neither the target nor the overlay is clicked.
  */
 export async function executeClick(el: HTMLElement | null): Promise<ExecuteResult> {
   if (!el) return { ok: false, error: "TARGET_MISSING" };
   const preGuard = guardInteractionTarget(el);
   if (preGuard) return { ok: false, error: preGuard };
   try {
-    scrollTargetIntoView(el);
+    scrollTargetIntoView(el, "center");
     await waitForRectStable(el);
     if (!el.isConnected) return { ok: false, error: "TARGET_DETACHED" };
     const settledGuard = guardInteractionTarget(el);
     if (settledGuard) return { ok: false, error: settledGuard };
-    const rect = el.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      const hit = hitTestAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
-      const reachable = hit === el || (hit !== null && (el.contains(hit) || hit.contains(el)));
-      if (!reachable) return { ok: false, error: "ELEMENT_COVERED" };
+    if (!isCenterReachable(el)) {
+      // Retry once: re-position at the top of the viewport, re-settle, re-test.
+      scrollTargetIntoView(el, "start");
+      await waitForRectStable(el);
+      if (!el.isConnected) return { ok: false, error: "TARGET_DETACHED" };
+      const retryGuard = guardInteractionTarget(el);
+      if (retryGuard) return { ok: false, error: retryGuard };
+      if (!isCenterReachable(el)) return { ok: false, error: "ELEMENT_COVERED" };
     }
     dispatchClick(el);
     return { ok: true, error: null };
