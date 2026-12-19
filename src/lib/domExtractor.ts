@@ -194,6 +194,27 @@ export function buildDialogContext(name: string, existing = ""): string {
     : truncate(prior, MAX_DIALOG_CONTEXT_LENGTH);
 }
 
+/**
+ * Pure: combine an element's section/table context with an `aria-describedby`
+ * hint (≤60 chars). The hint is appended when it adds information, so two
+ * icon-only controls that share an alt label inside the SAME section stay
+ * distinguishable (`Invoices · Download invoice 204` vs `… 118`). Empty
+ * parts pass through; a hint that repeats the context is not duplicated.
+ */
+export function mergeContextWithHint(context: string, hint: string): string {
+  const base = context.replace(/\s+/g, " ").trim();
+  const extra = hint.replace(/\s+/g, " ").trim();
+  if (!extra) return truncate(base, MAX_DIALOG_CONTEXT_LENGTH);
+  if (!base) return truncate(extra, MAX_DIALOG_CONTEXT_LENGTH);
+  const lowerBase = base.toLowerCase();
+  const lowerExtra = extra.toLowerCase();
+  if (lowerBase === lowerExtra || lowerBase.includes(lowerExtra)) {
+    return truncate(base, MAX_DIALOG_CONTEXT_LENGTH);
+  }
+  if (lowerExtra.includes(lowerBase)) return truncate(extra, MAX_DIALOG_CONTEXT_LENGTH);
+  return truncate(`${base} · ${extra}`, MAX_DIALOG_CONTEXT_LENGTH);
+}
+
 /** Pure: dialog context for an element given its dialog's name and existing context. */
 export function dialogContextFor(dialogName: string, existing = ""): string {
   return dialogName ? buildDialogContext(dialogName, existing) : existing;
@@ -767,9 +788,12 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   const dialogName = dialog ? dialogNameFor(dialog) : "";
   let context = nearbyContext(el);
   if (!context) context = tableContextForElement(el);
-  // Icon-only / unlabeled controls: aria-describedby hint text disambiguates
-  // them when neither section nor table context is available.
-  if (!context && describedBy) context = truncate(describedBy, 60);
+  // aria-describedby hint text disambiguates icon-only / unlabeled controls —
+  // on its own when there is no section/table context, or appended to it when
+  // the hint differs from the label (twin icon buttons inside one section).
+  if (describedBy && describedBy !== labelSource) {
+    context = mergeContextWithHint(context, describedBy);
+  }
   if (dialog) context = dialogContextFor(dialogName, context);
   if (context) snapshot.context = context;
   if (dialog) snapshot.inDialog = true;
