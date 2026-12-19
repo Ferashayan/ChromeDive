@@ -115,13 +115,17 @@ function parseElements(domText) {
     const id = Number(fields[0]);
     if (!Number.isInteger(id) || id <= 0) continue;
     const flags = fields[6] ?? "";
+    // Elision markers from serializeDomForPrompt: a bare `=` in the tag slot
+    // repeats the role, and in the text slot repeats the label.
+    const tagField = fields[2] ?? "";
+    const textField = fields[5] ?? "";
     const el = {
       id,
       role: fields[1] ?? "other",
-      tag: decodeToken(fields[2] ?? ""),
+      tag: tagField === "=" ? (fields[1] ?? "other") : decodeToken(tagField),
       type: fields[3] === "-" ? undefined : decodeToken(fields[3] ?? ""),
       label: decodeToken(fields[4] ?? ""),
-      text: decodeToken(fields[5] ?? ""),
+      text: textField === "=" ? decodeToken(fields[4] ?? "") : decodeToken(textField),
       valueMasked: flags.includes("M"),
       disabled: flags.includes("D"),
       inViewport: flags.includes("V"),

@@ -216,7 +216,7 @@ describe("prompt construction", () => {
     const bodyLines = body.split("\n");
     // header + "elements[...]" + exactly one line for the single element
     expect(bodyLines.length).toBe(3);
-    expect(bodyLines[2]).toMatch(/^2\|button\|button\|-\|/);
+    expect(bodyLines[2]).toMatch(/^2\|button\|=\|-\|/);
     expect(bodyLines[2]).toContain("Line1\\nLine2");
     expect(bodyLines[2]).toContain('quote \\" and \\\\ slash');
     expect(user.split("</untrusted_page_dom>").length - 1).toBe(1);
@@ -252,13 +252,15 @@ describe("prompt construction", () => {
     expect(lines[0]).toBe("page|https://shop.example.com/cart|Cart|1280x720|0,0|delta=false");
     expect(lines[1]).toBe("elements[1]:");
     expect(lines[2]).toBe(
-      '9|select|select|select-one|Team|""|MVU|p="Choose team"|ac=organization|o=[Design,Engineering]|s=Design|ctx="Registration form"',
+      '9|select|=|select-one|Team|""|MVU|p="Choose team"|ac=organization|o=[Design,Engineering]|s=Design|ctx="Registration form"',
     );
     // Every field of the rich element is recoverable from its positional line.
     const fields = splitPositional(lines[2]!);
     expect(Number(fields[0])).toBe(9);
     expect(fields[1]).toBe("select");
-    expect(decodeValue(fields[2]!)).toBe("select");
+    // `=` in the tag slot repeats the role.
+    expect(fields[2]).toBe("=");
+    expect(fields[2] === "=" ? fields[1] : decodeValue(fields[2]!)).toBe("select");
     expect(decodeValue(fields[3]!)).toBe("select-one");
     expect(decodeValue(fields[4]!)).toBe("Team");
     expect(decodeValue(fields[5]!)).toBe("");
@@ -276,7 +278,7 @@ describe("prompt construction", () => {
     expect(plain).not.toContain("|o=");
     expect(plain).not.toContain("|s=");
     expect(plain).not.toContain("|ctx=");
-    expect(plain.split("\n")[2]).toBe('2|button|button|-|"Add to cart"|"Add to cart"|-');
+    expect(plain.split("\n")[2]).toBe('2|button|=|-|"Add to cart"|=|-');
     // The prompt embeds the same serialization.
     expect(buildUserPrompt("x", rich, "act")).toContain(text);
   });
@@ -295,7 +297,7 @@ describe("prompt construction", () => {
     };
     const lines = serializeDomForPrompt(inDialog).split("\n");
     expect(lines[2]).toBe(
-      '2|button|button|-|"Add to cart"|"Add to cart"|VG|ctx="Dialog: Checkout"',
+      '2|button|=|-|"Add to cart"|=|VG|ctx="Dialog: Checkout"',
     );
     const fields = splitPositional(lines[2]!);
     expect(fields[6]).toBe("VG");
@@ -313,6 +315,68 @@ describe("prompt construction", () => {
     expect(notInDialog.split("\n")[2]).not.toContain("G");
     // The system prompt documents the new flag letter.
     expect(buildSystemPrompt("act", "en")).toContain("G=inDialog");
+  });
+
+  it("elides redundant values (= tag/text, duplicate placeholder, noise autocomplete)", () => {
+    const elided: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          // button whose tag equals its role and text equals its label;
+          // autocomplete "off" carries no planning signal.
+          ...snapshot.elements[1]!,
+          autocomplete: "off",
+        },
+        // input whose placeholder is identical to its label.
+        snapshot.elements[0]!,
+      ],
+    };
+    const lines = serializeDomForPrompt(elided).split("\n");
+    expect(lines[2]).toBe('2|button|=|-|"Add to cart"|=|-');
+    expect(lines[3]).toBe('1|input|=|text|"Search products"|""|M');
+
+    // A tag that differs from the role stays literal.
+    const div: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          id: 3,
+          role: "button",
+          tag: "div",
+          label: "Open menu",
+          text: "Open menu",
+          valueMasked: false,
+          disabled: false,
+          rect: { x: 0, y: 0, width: 10, height: 10 },
+        },
+      ],
+    };
+    expect(serializeDomForPrompt(div).split("\n")[2]).toBe('3|button|div|-|"Open menu"|=|-');
+
+    // Literal `=` / `-` values are quoted, so the bare markers stay unambiguous.
+    const literal: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        { ...snapshot.elements[1]!, label: "=", text: "x" },
+        { ...snapshot.elements[1]!, label: "y", text: "-" },
+      ],
+    };
+    const litLines = serializeDomForPrompt(literal).split("\n");
+    expect(litLines[2]).toContain('|"="|');
+    expect(litLines[3]).toContain('|"-"|');
+
+    // A different placeholder still gets its `p=` field.
+    const kept: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        { ...snapshot.elements[0]!, placeholder: "Search products in catalog" },
+      ],
+    };
+    const keptLine = serializeDomForPrompt(kept).split("\n")[2]!;
+    expect(keptLine).toContain('p="Search products in catalog"');
+
+    // The system prompt documents the `=` elision.
+    expect(buildSystemPrompt("act", "en")).toContain("same as role/label");
   });
 
   it("round-trips hostile page text through the positional encoding", () => {
@@ -1836,16 +1900,16 @@ describe("buildPlanCacheKey", () => {
   });
 
   it("includes promptVersion: a template bump invalidates every cached key", () => {
-    const v3 = buildPlanCacheKey({ ...base, promptVersion: "p3" });
     const v4 = buildPlanCacheKey({ ...base, promptVersion: "p4" });
-    expect(v3).not.toBe(v4);
+    const v5 = buildPlanCacheKey({ ...base, promptVersion: "p5" });
+    expect(v4).not.toBe(v5);
     // Omitting promptVersion uses the current PROMPT_VERSION constant.
-    expect(PROMPT_VERSION).toBe("p3");
-    expect(buildPlanCacheKey({ ...base })).toBe(v3);
-    expect(buildPlanCacheKey({ ...base, promptVersion: PROMPT_VERSION })).toBe(v3);
+    expect(PROMPT_VERSION).toBe("p4");
+    expect(buildPlanCacheKey({ ...base })).toBe(v4);
+    expect(buildPlanCacheKey({ ...base, promptVersion: PROMPT_VERSION })).toBe(v4);
     // Different language + different version both change the key.
-    expect(buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p4" })).not.toBe(
-      buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p3" }),
+    expect(buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p5" })).not.toBe(
+      buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p4" }),
     );
   });
 
@@ -1869,7 +1933,7 @@ describe("buildPlanCacheKey", () => {
     const cache = new PlanCache({ now: () => 1_000 });
     const enKey = buildPlanCacheKey({ ...base, language: "en" });
     const arKey = buildPlanCacheKey({ ...base, language: "ar" });
-    const nextVersionKey = buildPlanCacheKey({ ...base, promptVersion: "p4" });
+    const nextVersionKey = buildPlanCacheKey({ ...base, promptVersion: "p5" });
     cache.set(enKey, value);
     expect(cache.get(enKey)).not.toBeNull();
     expect(cache.get(arKey)).toBeNull();
