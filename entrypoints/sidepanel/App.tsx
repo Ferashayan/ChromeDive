@@ -461,9 +461,12 @@ export default function App() {
         clearPauseTimer();
         pauseTimerRef.current = window.setTimeout(() => {
           pauseTimerRef.current = null;
-          if (!wantListeningRef.current || busyRef.current || recognitionRef.current !== recognition) {
-            return;
-          }
+          // Do NOT require the original `recognition` instance here: with
+          // continuous=false Chrome ends the session right after finalizing
+          // the utterance and `onend` restarts a new one, so the old instance
+          // is gone by the time the pause fires. Listening state is tracked by
+          // wantListeningRef instead.
+          if (!wantListeningRef.current || busyRef.current) return;
           const text = liveCandidateRef.current.trim();
           const words = text.split(/\s+/).filter(Boolean).length;
           if (words >= 2 && text !== liveSubmittedRef.current) {

@@ -1100,3 +1100,15 @@ every word is unreliable; the achievable design is **act on a pause**:
   AR/EN text follows UI language). Cancelled on cancel/stop/unmount.
 - Settings toggles added (EN/AR); 541 unit tests; typecheck/builds green;
   2-task demo smoke 2/2. Interim text is still never acted on while changing.
+
+---
+
+## Iteration 19 — fix live-voice pause-act never firing
+
+**Bug:** the pause-act timer required `recognitionRef.current === recognition`,
+but with `continuous=false` Chrome ends the session right after finalizing the
+utterance and `onend` restarts a new instance — so at fire time the old
+instance was gone and the auto-run was skipped (only tap-to-stop worked).
+**Fix:** the timer now checks `wantListeningRef && !busyRef` only. Added an
+in-listening hint ("pause ~1 s to run automatically · tap mic to stop", EN/AR).
+541 tests, builds, 1-task demo smoke green.

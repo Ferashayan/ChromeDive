@@ -226,6 +226,7 @@ export function PromptComposer({
             ) : (
               <span className="text-slate-500">{t.micListeningHint}</span>
             )}
+            <span className="text-slate-500">· {t.micLiveHint}</span>
           </p>
         ) : null}
       </div>

@@ -40,6 +40,7 @@ export const EN = {
   micError: "Voice recognition failed — the browser's speech service may be offline or unavailable here. Check your connection or type instead.",
   micRetriesExhausted: "Voice recognition kept stopping. Tap Voice to try again, or type your prompt instead.",
   micListeningHint: "Speak now — interim words appear in italics until finalized.",
+  micLiveHint: "pause ~1 s to run automatically · tap mic to stop",
   micPttHint: "Hold to talk — tap to toggle.",
   micOnDeviceUnavailable:
     "On-device speech is not available for this language. Install the Chrome 138+ on-device language pack, or turn off “On-device speech only” in Settings.",
@@ -271,6 +272,7 @@ export const AR: Record<UiKey, string> = {
   micError: "فشل التعرّف على الصوت — قد تكون خدمة الكلام في المتصفح غير متاحة أو بلا اتصال. تحقق من الاتصال أو اكتب طلبك بدلاً من ذلك.",
   micRetriesExhausted: "توقّف التعرّف على الصوت عدة مرات. اضغط «صوت» لإعادة المحاولة أو اكتب طلبك بدلاً من ذلك.",
   micListeningHint: "تحدّث الآن — تظهر الكلمات المؤقتة بخط مائل حتى تثبيتها.",
+  micLiveHint: "توقّف نحو ثانية لبدء التنفيذ تلقائياً · اضغط الميكروفون للإيقاف",
   micPttHint: "اضغط مطوّلاً للحديث — نقرة للتبديل.",
   micOnDeviceUnavailable:
     "التعرّف على الكلام على الجهاز غير متاح لهذه اللغة. ثبّت حزمة اللغة على الجهاز في Chrome 138+ أو عطّل «التعرّف على الكلام على الجهاز فقط» من الإعدادات.",
