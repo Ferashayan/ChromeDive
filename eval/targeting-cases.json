@@ -1,0 +1,86 @@
+[
+  {
+    "id": "lbl_001-payments-continue",
+    "mode": "act",
+    "goal": "In the Payments section, click the 'Continue' button.",
+    "expect": {
+      "label": "Continue",
+      "context": "Payments"
+    },
+    "dom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|\"Invoice number\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|\"Vendor email\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|\"Account code\"|\"\"|MV|ac=off|ctx=Account\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 118\"\n8|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 204\"\n9|button|button|-|\"Review account summary\"|Review|V|ctx=Account\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V|ctx=\"Copy invoice number\"\n12|button|button|-|\"Edit draft\"|\"Edit draft\"|V",
+    "legacyDom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|f1|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|f2|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|f3|\"\"|MV|ac=off|ctx=\"Review account summary\"\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|\"Archive invoice 118\"|\"\"|V\n8|button|button|-|\"Archive invoice 204\"|\"\"|V\n9|button|button|-|\"Review account summary\"|Review|V\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V\n12|button|button|-|t1|\"\"|V"
+  },
+  {
+    "id": "lbl_002-shipping-continue",
+    "mode": "act",
+    "goal": "Click the 'Continue' button in the Shipping section.",
+    "expect": {
+      "label": "Continue",
+      "context": "Shipping"
+    },
+    "dom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|\"Invoice number\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|\"Vendor email\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|\"Account code\"|\"\"|MV|ac=off|ctx=Account\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 118\"\n8|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 204\"\n9|button|button|-|\"Review account summary\"|Review|V|ctx=Account\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V|ctx=\"Copy invoice number\"\n12|button|button|-|\"Edit draft\"|\"Edit draft\"|V",
+    "legacyDom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|f1|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|f2|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|f3|\"\"|MV|ac=off|ctx=\"Review account summary\"\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|\"Archive invoice 118\"|\"\"|V\n8|button|button|-|\"Archive invoice 204\"|\"\"|V\n9|button|button|-|\"Review account summary\"|Review|V\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V\n12|button|button|-|t1|\"\"|V"
+  },
+  {
+    "id": "lbl_003-edit-draft-icon",
+    "mode": "act",
+    "goal": "Click the 'Edit draft' button.",
+    "expect": {
+      "label": "Edit draft"
+    },
+    "dom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|\"Invoice number\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|\"Vendor email\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|\"Account code\"|\"\"|MV|ac=off|ctx=Account\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 118\"\n8|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 204\"\n9|button|button|-|\"Review account summary\"|Review|V|ctx=Account\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V|ctx=\"Copy invoice number\"\n12|button|button|-|\"Edit draft\"|\"Edit draft\"|V",
+    "legacyDom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|f1|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|f2|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|f3|\"\"|MV|ac=off|ctx=\"Review account summary\"\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|\"Archive invoice 118\"|\"\"|V\n8|button|button|-|\"Archive invoice 204\"|\"\"|V\n9|button|button|-|\"Review account summary\"|Review|V\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V\n12|button|button|-|t1|\"\"|V"
+  },
+  {
+    "id": "lbl_004-invoice-number-adjacent-label",
+    "mode": "act",
+    "goal": "Type 'INV-204' into the Invoice number field.",
+    "expect": {
+      "label": "Invoice number"
+    },
+    "dom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|\"Invoice number\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|\"Vendor email\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|\"Account code\"|\"\"|MV|ac=off|ctx=Account\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 118\"\n8|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 204\"\n9|button|button|-|\"Review account summary\"|Review|V|ctx=Account\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V|ctx=\"Copy invoice number\"\n12|button|button|-|\"Edit draft\"|\"Edit draft\"|V",
+    "legacyDom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|f1|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|f2|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|f3|\"\"|MV|ac=off|ctx=\"Review account summary\"\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|\"Archive invoice 118\"|\"\"|V\n8|button|button|-|\"Archive invoice 204\"|\"\"|V\n9|button|button|-|\"Review account summary\"|Review|V\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V\n12|button|button|-|t1|\"\"|V"
+  },
+  {
+    "id": "lbl_005-vendor-email-adjacent-label",
+    "mode": "act",
+    "goal": "Type 'ops@vendor.example' into the Vendor email field.",
+    "expect": {
+      "label": "Vendor email"
+    },
+    "dom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|\"Invoice number\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|\"Vendor email\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|\"Account code\"|\"\"|MV|ac=off|ctx=Account\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 118\"\n8|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 204\"\n9|button|button|-|\"Review account summary\"|Review|V|ctx=Account\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V|ctx=\"Copy invoice number\"\n12|button|button|-|\"Edit draft\"|\"Edit draft\"|V",
+    "legacyDom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|f1|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|f2|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|f3|\"\"|MV|ac=off|ctx=\"Review account summary\"\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|\"Archive invoice 118\"|\"\"|V\n8|button|button|-|\"Archive invoice 204\"|\"\"|V\n9|button|button|-|\"Review account summary\"|Review|V\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V\n12|button|button|-|t1|\"\"|V"
+  },
+  {
+    "id": "lbl_006-archive-204-describedby",
+    "mode": "act",
+    "goal": "Click the 'Archive' button for invoice 204.",
+    "expect": {
+      "label": "Archive",
+      "context": "Archive invoice 204"
+    },
+    "dom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|\"Invoice number\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|\"Vendor email\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|\"Account code\"|\"\"|MV|ac=off|ctx=Account\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 118\"\n8|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 204\"\n9|button|button|-|\"Review account summary\"|Review|V|ctx=Account\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V|ctx=\"Copy invoice number\"\n12|button|button|-|\"Edit draft\"|\"Edit draft\"|V",
+    "legacyDom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|f1|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|f2|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|f3|\"\"|MV|ac=off|ctx=\"Review account summary\"\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|\"Archive invoice 118\"|\"\"|V\n8|button|button|-|\"Archive invoice 204\"|\"\"|V\n9|button|button|-|\"Review account summary\"|Review|V\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V\n12|button|button|-|t1|\"\"|V"
+  },
+  {
+    "id": "lbl_007-billing-continue-guide",
+    "mode": "guide",
+    "goal": "Show me where to click the 'Continue' button in the Billing section.",
+    "expect": {
+      "label": "Continue",
+      "context": "Billing"
+    },
+    "dom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|\"Invoice number\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|\"Vendor email\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|\"Account code\"|\"\"|MV|ac=off|ctx=Account\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 118\"\n8|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 204\"\n9|button|button|-|\"Review account summary\"|Review|V|ctx=Account\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V|ctx=\"Copy invoice number\"\n12|button|button|-|\"Edit draft\"|\"Edit draft\"|V",
+    "legacyDom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|f1|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|f2|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|f3|\"\"|MV|ac=off|ctx=\"Review account summary\"\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|\"Archive invoice 118\"|\"\"|V\n8|button|button|-|\"Archive invoice 204\"|\"\"|V\n9|button|button|-|\"Review account summary\"|Review|V\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V\n12|button|button|-|t1|\"\"|V"
+  },
+  {
+    "id": "lbl_008-copy-describedby-label",
+    "mode": "act",
+    "goal": "Click the 'Copy invoice number' button.",
+    "expect": {
+      "label": "Copy invoice number"
+    },
+    "dom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|\"Invoice number\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|\"Vendor email\"|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|\"Account code\"|\"\"|MV|ac=off|ctx=Account\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 118\"\n8|button|button|-|Archive|Archive|V|ctx=\"Archive invoice 204\"\n9|button|button|-|\"Review account summary\"|Review|V|ctx=Account\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V|ctx=\"Copy invoice number\"\n12|button|button|-|\"Edit draft\"|\"Edit draft\"|V",
+    "legacyDom": "page|http://127.0.0.1:54125/labels|\"Invoice Desk — LabelDive\"|1280x860|0,0|delta=false\nelements[12]:\n1|button|button|-|Continue|Continue|V|ctx=Shipping\n2|input|input|text|f1|\"\"|MV|ac=off|ctx=\"Invoice details\"\n3|input|input|email|f2|\"\"|MV|ac=off|ctx=\"Invoice details\"\n4|input|input|text|f3|\"\"|MV|ac=off|ctx=\"Review account summary\"\n5|button|button|-|Continue|Continue|V|ctx=Payments\n6|button|button|-|Refresh|Refresh|V\n7|button|button|-|\"Archive invoice 118\"|\"\"|V\n8|button|button|-|\"Archive invoice 204\"|\"\"|V\n9|button|button|-|\"Review account summary\"|Review|V\n10|button|button|-|Continue|Continue|V|ctx=Billing\n11|button|button|-|\"Copy invoice number\"|\"\"|V\n12|button|button|-|t1|\"\"|V"
+  }
+]
