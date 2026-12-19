@@ -34,3 +34,6 @@ Thumbs.db
 
 # agent worktrees
 .claude/worktrees/
+
+# shared research coordination boards (agent scratch, never commit)
+.claude/boards/
