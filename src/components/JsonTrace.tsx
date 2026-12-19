@@ -80,6 +80,14 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
 
   if (!trace) return null;
   const latencyLabel = trace.latencyMs === null ? "—" : `${trace.latencyMs} ms`;
+  // Plan phase = the existing latencyMs; the other phases come from the trace.
+  const phaseEntries: ReadonlyArray<{ key: string; value: number | null }> = [
+    { key: "perceive", value: trace.perceiveMs },
+    { key: "plan", value: trace.latencyMs },
+    { key: "execute", value: trace.executeMs },
+    { key: "verify", value: trace.verifyMs },
+  ];
+  const hasPhaseTiming = phaseEntries.some((entry) => entry.value !== null);
 
   const onCopy = async (): Promise<void> => {
     const ok = await copyText(buildExportJson(trace));
@@ -154,6 +162,26 @@ export function JsonTrace({ trace, t }: JsonTraceProps) {
 
       {open ? (
         <div id="cd-trace-panel" className="space-y-2.5 border-t border-white/10 px-3 py-2.5">
+          {hasPhaseTiming ? (
+            <div
+              dir="ltr"
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-white/10 bg-white/[0.03] px-2 py-1.5 font-mono text-[10px] leading-none"
+            >
+              {phaseEntries.map((entry, index) => (
+                <span key={entry.key} className="inline-flex items-center gap-1 whitespace-nowrap">
+                  {index > 0 ? (
+                    <span aria-hidden="true" className="text-slate-600">
+                      ·
+                    </span>
+                  ) : null}
+                  <span className="text-slate-500">{entry.key}</span>
+                  <span className="text-slate-200">
+                    {entry.value === null ? "—" : `${entry.value} ms`}
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : null}
           <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px]">
             <div className="flex justify-between gap-2">
               <dt className="text-slate-500">{t.traceElements}</dt>

@@ -10,6 +10,7 @@ import {
   PendingConfirmSchema,
   SettingsSchema,
   SidepanelToBgMessageSchema,
+  TraceSchema,
   getAgentPlanJsonSchema,
   parseSettings,
   parseSidepanelToBg,
@@ -167,6 +168,51 @@ describe("PendingConfirmSchema", () => {
     expect(PendingConfirmSchema.safeParse({ ...base, typedValue: "x".repeat(401) }).success).toBe(
       false,
     );
+  });
+});
+
+describe("TraceSchema per-phase timing", () => {
+  const baseTrace = {
+    rawPlanJson: "{}",
+    elementCount: 3,
+    latencyMs: 12,
+    model: "demo-mock",
+    usedVisionFallback: false,
+    demo: true,
+    promptTokens: null,
+    completionTokens: null,
+    perceiveMs: 5,
+    executeMs: 1300,
+    verifyMs: 8,
+  };
+
+  it("accepts non-negative integer phase timings and nulls", () => {
+    expect(TraceSchema.safeParse(baseTrace).success).toBe(true);
+    expect(TraceSchema.safeParse({ ...baseTrace, latencyMs: 0 }).success).toBe(true);
+    expect(
+      TraceSchema.safeParse({ ...baseTrace, perceiveMs: null, executeMs: null, verifyMs: null })
+        .success,
+    ).toBe(true);
+    const parsed = TraceSchema.parse(baseTrace);
+    expect(parsed.perceiveMs).toBe(5);
+    expect(parsed.executeMs).toBe(1300);
+    expect(parsed.verifyMs).toBe(8);
+  });
+
+  it("rejects negative, fractional or non-numeric phase timings", () => {
+    for (const field of ["perceiveMs", "executeMs", "verifyMs"] as const) {
+      expect(TraceSchema.safeParse({ ...baseTrace, [field]: -1 }).success).toBe(false);
+      expect(TraceSchema.safeParse({ ...baseTrace, [field]: 1.5 }).success).toBe(false);
+      expect(TraceSchema.safeParse({ ...baseTrace, [field]: "5" }).success).toBe(false);
+    }
+  });
+
+  it("requires the phase timing fields (strict object)", () => {
+    for (const field of ["perceiveMs", "executeMs", "verifyMs"] as const) {
+      const { [field]: _omit, ...withoutField } = baseTrace;
+      expect(TraceSchema.safeParse(withoutField).success).toBe(false);
+    }
+    expect(TraceSchema.safeParse({ ...baseTrace, planMs: 1 }).success).toBe(false);
   });
 });
 

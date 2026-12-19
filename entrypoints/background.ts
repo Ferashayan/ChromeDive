@@ -129,6 +129,29 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Non-negative whole milliseconds elapsed since `startedAt` (monotonic clock). */
+function elapsedMs(startedAt: number): number {
+  return Math.max(0, Math.round(performance.now() - startedAt));
+}
+
+/**
+ * Accumulate a per-phase duration onto the live trace. Phase timing definitions:
+ *  - perceiveMs: start of runPrompt -> validated DOM snapshot (tab lookup,
+ *    settings load, content-script injection, EXTRACT_DOM, Zod parse).
+ *  - latencyMs (PLAN): the model call; 0 on a plan-cache hit.
+ *  - executeMs: accumulated wall time inside executeCurrentStep from
+ *    EXECUTING entry until the action reply + overlay dwell finish (excludes
+ *    target resolution, safety gate, verification and inter-step delays).
+ *  - verifyMs: accumulated time of the VERIFYING EXTRACT_DOM round-trips
+ *    (click/type steps only).
+ */
+function addTraceMs(field: "executeMs" | "verifyMs", startedAt: number): void {
+  if (!session.trace) return;
+  const delta = elapsedMs(startedAt);
+  const current = session.trace[field] ?? 0;
+  session.trace = { ...session.trace, [field]: Math.max(0, current + delta) };
+}
+
 function snapshot(): BgStateSnapshot {
   return BgStateSnapshotSchema.parse({
     tabId: session.tabId,
@@ -495,6 +518,7 @@ async function failOriginChanged(tabId: number, index: number): Promise<void> {
 
 async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   const token = ++runToken;
+  const perceiveStart = performance.now();
   const tab = await getActiveTab();
   if (!tab) {
     session = { ...createEmptySession(), mode };
@@ -540,6 +564,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     return;
   }
   const domSnapshot: DomSnapshotPayload = snapshotResult.data;
+  const perceiveMs = elapsedMs(perceiveStart);
 
   // Deterministic indirect-prompt-injection scan over page-derived text.
   // Advisory only — it never blocks the run; the notice survives until DONE
@@ -643,6 +668,9 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     demo: planResult.demo,
     promptTokens: planResult.promptTokens,
     completionTokens: planResult.completionTokens,
+    perceiveMs,
+    executeMs: 0,
+    verifyMs: 0,
   };
   session.currentStepIndex = 0;
   broadcast();
@@ -793,6 +821,7 @@ async function executeCurrentStep(token: number): Promise<void> {
   }
 
   setState("EXECUTING");
+  const executeStart = performance.now();
 
   const tone: OverlayTone = session.mode === "guide" ? "guide" : "act";
   await sendToContent(tabId, {
@@ -819,6 +848,7 @@ async function executeCurrentStep(token: number): Promise<void> {
   if (token !== runToken) return;
 
   if (res === EXECUTE_TIMED_OUT) {
+    addTraceMs("executeMs", executeStart);
     markStep(index, "error", "PAGE_DIALOG_BLOCKED");
     session.notice = {
       code: "PAGE_DIALOG_BLOCKED",
@@ -835,6 +865,7 @@ async function executeCurrentStep(token: number): Promise<void> {
   const result = res?.result;
   if (!result?.ok) {
     const code = result?.error ?? "EXECUTION_FAILED";
+    addTraceMs("executeMs", executeStart);
     markStep(index, "error", code);
     session.notice = {
       code,
@@ -851,6 +882,7 @@ async function executeCurrentStep(token: number): Promise<void> {
   const dwell = step.type === "highlight" ? 1300 : step.type === "scroll" ? 600 : 450;
   await sleep(dwell);
   if (token !== runToken) return;
+  addTraceMs("executeMs", executeStart);
 
   markStep(index, "done", "OK");
 
@@ -860,16 +892,18 @@ async function executeCurrentStep(token: number): Promise<void> {
   const mutatesPage = step.type === "click" || step.type === "type";
   if (mutatesPage) {
     setState("VERIFYING");
+    const verifyStart = performance.now();
     const verifyRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
       type: "EXTRACT_DOM",
       requestId: crypto.randomUUID(),
     });
     if (token !== runToken) return;
+    addTraceMs("verifyMs", verifyStart);
     const verified = DomSnapshotPayloadSchema.safeParse(verifyRes?.payload);
     if (verified.success && session.trace) {
       session.trace = { ...session.trace, elementCount: verified.data.elements.length };
-      broadcast();
     }
+    broadcast();
   }
 
   await advance(token);

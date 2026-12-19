@@ -265,6 +265,13 @@ export const TraceSchema = z.strictObject({
   /** Token usage reported by Fireworks (null in Demo Mock / when unavailable). */
   promptTokens: z.number().int().nonnegative().nullable(),
   completionTokens: z.number().int().nonnegative().nullable(),
+  /**
+   * Per-phase timing breakdown (ms). `latencyMs` is the PLAN phase (model call;
+   * 0 on a plan-cache hit). All three are nullable for older/partial traces.
+   */
+  perceiveMs: z.number().int().nonnegative().nullable(),
+  executeMs: z.number().int().nonnegative().nullable(),
+  verifyMs: z.number().int().nonnegative().nullable(),
 });
 export type Trace = z.infer<typeof TraceSchema>;
 
