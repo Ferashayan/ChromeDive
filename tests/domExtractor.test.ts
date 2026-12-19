@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   buildDialogContext,
   buildTableContext,
@@ -6,10 +6,13 @@ import {
   describedByLabel,
   dialogContextFor,
   dialogNameFor,
+  extractElementMeta,
   hashSnapshotSignatures,
+  pickLabelSource,
   shouldSkipHiddenAncestor,
   tableContextForCell,
   type AncestorVisibilityDescriptor,
+  type LabelSourceDescriptor,
 } from "@lib/domExtractor";
 import { DomSnapshotPayloadSchema, type DomElementSnapshot } from "@lib/schema";
 
@@ -128,6 +131,148 @@ describe("describedByLabel (aria-describedby fallback)", () => {
     const long = describedByLabel(["x".repeat(200)]);
     expect(long.length).toBe(120);
     expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("pickLabelSource (shared label priority)", () => {
+  const full: Required<Omit<LabelSourceDescriptor, "maxLength">> = {
+    ariaLabel: "aria-label",
+    labelledBy: "labelled-by",
+    labelText: "label",
+    text: "text",
+    title: "title",
+    placeholder: "placeholder",
+    name: "name",
+    describedBy: "described-by",
+    id: "id",
+  };
+  const order: readonly (keyof typeof full)[] = [
+    "ariaLabel",
+    "labelledBy",
+    "labelText",
+    "text",
+    "title",
+    "placeholder",
+    "name",
+    "describedBy",
+    "id",
+  ];
+
+  it("follows the documented priority order", () => {
+    const remaining: LabelSourceDescriptor = { ...full };
+    for (const key of order) {
+      expect(pickLabelSource(remaining)).toBe(full[key]);
+      delete remaining[key];
+    }
+    expect(pickLabelSource(remaining)).toBe("");
+  });
+
+  it("skips missing, empty and whitespace-only sources", () => {
+    expect(
+      pickLabelSource({
+        ariaLabel: "   ",
+        labelledBy: "",
+        labelText: "\n\t",
+        text: "Save changes",
+        title: "Title",
+      }),
+    ).toBe("Save changes");
+    expect(pickLabelSource({ ariaLabel: undefined, text: "  Save   changes " })).toBe(
+      "Save changes",
+    );
+    expect(pickLabelSource({})).toBe("");
+  });
+
+  it("collapses whitespace and truncates to maxLength", () => {
+    expect(pickLabelSource({ ariaLabel: "  Delete\n  all  ", maxLength: 120 })).toBe(
+      "Delete all",
+    );
+    const long = pickLabelSource({ text: "x".repeat(200), maxLength: 120 });
+    expect(long.length).toBe(120);
+    expect(long.endsWith("…")).toBe(true);
+    expect(pickLabelSource({ text: "y".repeat(200) }).length).toBe(200);
+  });
+});
+
+describe("extractElementMeta (label parity with snapshot)", () => {
+  class FakeDocument {
+    private readonly byId: Map<string, { innerText: string }>;
+    constructor(byId: Record<string, string>) {
+      this.byId = new Map(Object.entries(byId).map(([key, value]) => [key, { innerText: value }]));
+    }
+    getElementById(id: string): { innerText: string } | null {
+      return this.byId.get(id) ?? null;
+    }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubGlobals(): void {
+    vi.stubGlobal("Document", FakeDocument);
+    vi.stubGlobal("window", {
+      getComputedStyle: () => ({
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+        pointerEvents: "auto",
+      }),
+    });
+  }
+
+  function fakeElement(
+    attrs: Record<string, string>,
+    opts: { id?: string; text?: string; labels?: { innerText: string }[]; root?: FakeDocument } = {},
+  ): HTMLElement {
+    const root = opts.root ?? new FakeDocument({});
+    return {
+      tagName: "BUTTON",
+      id: opts.id ?? "",
+      labels: opts.labels,
+      innerText: opts.text ?? "",
+      textContent: opts.text ?? "",
+      hidden: false,
+      parentElement: null,
+      getAttribute: (name: string) => attrs[name] ?? null,
+      hasAttribute: (name: string) => name in attrs,
+      getBoundingClientRect: () => ({ width: 80, height: 24 }),
+      getRootNode: () => root,
+    } as unknown as HTMLElement;
+  }
+
+  it("resolves aria-labelledby for label and meta.ariaLabel when aria-label is absent", () => {
+    stubGlobals();
+    const root = new FakeDocument({ "lbl-1": "Delete  all", "lbl-2": "items" });
+    const meta = extractElementMeta(
+      fakeElement({ "aria-labelledby": "lbl-1 lbl-2", "aria-describedby": "desc-1" }, { root }),
+    );
+    expect(meta.label).toBe("Delete all items");
+    expect(meta.ariaLabel).toBe("Delete all items");
+  });
+
+  it("keeps aria-label primary and surfaces the title attribute", () => {
+    stubGlobals();
+    const meta = extractElementMeta(
+      fakeElement({ "aria-label": "Archive message", title: "Archive now" }),
+    );
+    expect(meta.label).toBe("Archive message");
+    expect(meta.ariaLabel).toBe("Archive message");
+    expect(meta.title).toBe("Archive now");
+  });
+
+  it("falls back through <label>, name and aria-describedby like the snapshot", () => {
+    stubGlobals();
+    const root = new FakeDocument({ "help-1": "Press to submit order" });
+    expect(extractElementMeta(fakeElement({}, { labels: [{ innerText: "Email address" }] })).label).toBe(
+      "Email address",
+    );
+    expect(extractElementMeta(fakeElement({ name: "submit_order", "aria-describedby": "help-1" }, { root })).label).toBe(
+      "submit_order",
+    );
+    expect(extractElementMeta(fakeElement({ "aria-describedby": "help-1" }, { root })).label).toBe(
+      "Press to submit order",
+    );
   });
 });
 

@@ -287,6 +287,59 @@ export function describedByLabel(texts: readonly (string | null | undefined)[]):
   return truncate(joined, MAX_DESCRIBED_BY_LENGTH);
 }
 
+/** Plain-object description of an element's label sources for {@link pickLabelSource}. */
+export interface LabelSourceDescriptor {
+  /** `aria-label` attribute value. */
+  ariaLabel?: string | null | undefined;
+  /** Text of the ids referenced by `aria-labelledby`. */
+  labelledBy?: string | null | undefined;
+  /** Associated `<label>` text. */
+  labelText?: string | null | undefined;
+  /** Visible element text (empty for form fields). */
+  text?: string | null | undefined;
+  /** `title` attribute value. */
+  title?: string | null | undefined;
+  /** `placeholder` attribute value. */
+  placeholder?: string | null | undefined;
+  /** Joined text of the ids referenced by `aria-describedby`. */
+  describedBy?: string | null | undefined;
+  /** `name` attribute value. */
+  name?: string | null | undefined;
+  /** Element `id` attribute value. */
+  id?: string | null | undefined;
+  /** Optional cap applied to the chosen label (via {@link truncate}). */
+  maxLength?: number | undefined;
+}
+
+/**
+ * Pure: shared label priority for both snapshot labels (`toSnapshot`) and live
+ * Safety Gate metadata (`extractElementMeta`):
+ * aria-label → aria-labelledby → `<label>` → visible text → title → placeholder
+ * → name → aria-describedby → id.
+ * Empty / whitespace-only sources are skipped. The first non-empty source is
+ * whitespace-collapsed and optionally truncated to `maxLength`.
+ */
+export function pickLabelSource(sources: LabelSourceDescriptor): string {
+  const candidates = [
+    sources.ariaLabel,
+    sources.labelledBy,
+    sources.labelText,
+    sources.text,
+    sources.title,
+    sources.placeholder,
+    sources.name,
+    sources.describedBy,
+    sources.id,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate !== "string") continue;
+    const collapsed = candidate.replace(/\s+/g, " ").trim();
+    if (!collapsed) continue;
+    return sources.maxLength !== undefined ? truncate(collapsed, sources.maxLength) : collapsed;
+  }
+  return "";
+}
+
 /** Visibility-relevant traits of a single ancestor element. */
 export interface AncestorVisibilityDescriptor {
   ariaHidden: boolean;
@@ -413,6 +466,13 @@ function fieldDescriptorFromElement(el: HTMLElement) {
   };
 }
 
+/** First associated `<label>`'s text (empty for elements without labels). */
+function firstLabelText(el: HTMLElement): string {
+  if (!("labels" in el)) return "";
+  const labels = (el as HTMLInputElement).labels;
+  return labels && labels.length > 0 ? (labels[0]?.innerText ?? "") : "";
+}
+
 /** Live metadata for the deterministic safety gate (never includes values). */
 export function extractElementMeta(el: HTMLElement): ElementMeta {
   const tag = el.tagName.toLowerCase();
@@ -421,20 +481,30 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
   const isFormField = tag === "input" || tag === "textarea" || tag === "select";
   const text = isFormField ? "" : visibleText(el, role);
 
-  const ariaLabel = el.getAttribute("aria-label") ?? undefined;
+  const ariaLabelAttr = el.getAttribute("aria-label") ?? "";
+  const labelledBy = labelledByText(el);
   const title = el.getAttribute("title") ?? undefined;
   const placeholder = el.getAttribute("placeholder") ?? undefined;
   const name = el.getAttribute("name") ?? undefined;
   const idAttr = el.id || undefined;
 
-  // Human-readable label priority: aria-label -> <label> -> visible text ->
-  // title -> placeholder -> name -> id. (Visible button text beats an id.)
-  let labelSource = ariaLabel ?? "";
-  if (!labelSource && "labels" in el) {
-    const labels = (el as HTMLInputElement).labels;
-    if (labels && labels.length > 0) labelSource = labels[0]?.innerText ?? "";
-  }
-  if (!labelSource) labelSource = text || title || placeholder || name || idAttr || "";
+  // Same label priority as toSnapshot, so the Safety Gate and the
+  // snapshot/model never disagree about an element's label.
+  const labelSource = pickLabelSource({
+    ariaLabel: ariaLabelAttr,
+    labelledBy,
+    labelText: firstLabelText(el),
+    text,
+    title,
+    placeholder,
+    describedBy: describedByText(el),
+    name,
+    id: idAttr,
+    maxLength: 200,
+  });
+  // Surface aria-labelledby text as ariaLabel so the Safety Gate's keyword
+  // scan sees it even when aria-label is absent.
+  const ariaLabel = ariaLabelAttr || labelledBy;
 
   const style = window.getComputedStyle(el);
   const rect = el.getBoundingClientRect();
@@ -453,7 +523,7 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
   const meta: ElementMeta = {
     role,
     tag: tag.slice(0, 24),
-    label: truncate(labelSource, 200),
+    label: labelSource,
     text: truncate(text, 200),
     disabled,
     hidden,
@@ -481,25 +551,20 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   const name = el.getAttribute("name") ?? "";
   const text = visibleText(el, role);
 
-  // Priority: aria-label → aria-labelledby → <label> → visible text → title → placeholder → name → id.
-  let labelSource = ariaLabel;
-  if (!labelSource) {
-    const labelledBy = el.getAttribute("aria-labelledby") ?? "";
-    if (labelledBy) {
-      labelSource = labelledBy
-        .split(/\s+/)
-        .map((id) => getElementByIdInScope(el, id)?.innerText ?? "")
-        .join(" ")
-        .trim();
-    }
-  }
-  if (!labelSource && "labels" in el) {
-    const labels = (el as HTMLInputElement).labels;
-    if (labels && labels.length > 0) labelSource = labels[0]?.innerText ?? "";
-  }
-  if (!labelSource) labelSource = text || title || placeholder || name;
-  if (!labelSource) labelSource = describedByText(el);
-  if (!labelSource) labelSource = el.id || "";
+  // Shared priority with extractElementMeta: aria-label → aria-labelledby →
+  // <label> → visible text → title → placeholder → name → aria-describedby → id.
+  const labelSource = pickLabelSource({
+    ariaLabel,
+    labelledBy: labelledByText(el),
+    labelText: firstLabelText(el),
+    text,
+    title,
+    placeholder,
+    name,
+    describedBy: describedByText(el),
+    id: el.id || "",
+    maxLength: 120,
+  });
 
   const disabled =
     ("disabled" in el && Boolean((el as { disabled?: boolean }).disabled)) ||
@@ -509,7 +574,7 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     id,
     role,
     tag: tag.slice(0, 24),
-    label: truncate(labelSource, 120),
+    label: labelSource,
     text,
     // No raw values ever leave the content script. Sensitive fields are
     // flagged so the UI / prompt can show them as redacted.
@@ -557,6 +622,20 @@ function getElementByIdInScope(el: Element, id: string): HTMLElement | null {
     return root.getElementById(id) as HTMLElement | null;
   }
   return null;
+}
+
+/** Text of the elements referenced by aria-labelledby (same tree scope). */
+function labelledByText(el: HTMLElement): string {
+  const ids = (el.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean);
+  if (ids.length === 0) return "";
+  return ids
+    .map((id) => {
+      const target = getElementByIdInScope(el, id);
+      return target ? target.innerText || target.textContent || "" : "";
+    })
+    .map((text) => text.replace(/\s+/g, " ").trim())
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** Text of the elements referenced by aria-describedby (same tree scope), ≤120 chars. */
