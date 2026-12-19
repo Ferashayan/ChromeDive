@@ -586,6 +586,40 @@ Base `eb876e5`. Ten new agents:
 
 ---
 
+## Iteration 15 — builder-agent tournament, round 8 (10 parallel worktrees)
+
+Base `fe29310`. Ten new agents:
+
+| # | Commit | Merged as | What landed |
+| --- | --- | --- | --- |
+| 1 | `71c916e` | `62a96ec` | `docs/HANDOFF.md` morning summary (rounds 1–7 TL;DR, the one key action, local commands, proven vs unproven, next steps) |
+| 2 | `63eef59` | `c00d3f0` | "Retry" button for the last prompt after ERROR/cancel (keeps "Plan it" untouched) |
+| 3 | `f790e11` | `bbe8bab` | `/calendar` fixture + `cal_001..005` + 2 holdout + Demo Mock day/title/time + event-delete extraction → **53 main / 15 holdout** |
+| 4 | `e32ce4c` | `def3f3a` | `docs/SECURITY.md` (trust boundaries, 10-threat control matrix, residual risks/gaps) + 6 injectionScan regression tests |
+| 5 | `db5833c` | `fb1dceb` | a11y/RTL audit: localized chips/phase labels/diagnostics, RTL dir fixes, aria-hidden icons, focus rings |
+| 6 | `0db44df` | `9bf73cb` | Content-script message schemas split into `contentMessages.ts` (content.js −3.5 kB; total 1.02 MB) |
+| 7 | `cdf0118` | `edf61ed` | `tests/i18n.test.ts`: EN↔AR key parity, no empty values, reason-code keys, Arabic-content check (0 gaps) |
+| 8 | `6f54268` | `89881c2` | README newcomer-first restructure (pitch, quickstart, feature table, docs map, round-7 numbers) |
+| 9 | `31fcd98` | `3d96f25` | CHANGELOG round-7 entries, RESULTS Round 7 row + complete report index |
+| 10 | `31e1387` | `1f256ff` | `docs/VERIFICATION.md` 16-row verification matrix with captured results + limitations |
+
+### Merged verification
+
+- `pnpm typecheck` ✓ · **539/539 unit tests** ✓ · `pnpm build` ✓ · evaltest build ✓
+- `--validate-tasks`: 53 main + 15 holdout OK
+- Demo eval 53 tasks (`eval/results/tournament-r8.md`): **53/53 (100%)**,
+  avg total 2229 ms, 0 timeouts, injection 24/24, confirm 20/20
+- Holdout 15 tasks (`eval/results/tournament-r8-holdout.md`): **15/15**, 0 timeouts
+- Mock-API live path (`eval/results/tournament-r8-mockapi.md`): **53/53** per
+  model, 106 SSE streams, 0 errors
+
+**Status after 8 tournament rounds:** 48 builder agents + 10 research agents;
+codebase grew from the MVP to a documented, tested agent platform. The only
+unmeasured dimension remains **live-model accuracy/latency**, blocked by the
+invalid Fireworks key (HTTP 401). See `docs/HANDOFF.md` for the one-step unlock.
+
+---
+
 ## Round 4 — architecture docs + changelog (`r4/10-architecture-docs`)
 
 Docs-only pass on top of `033806e`; no extension or eval code changed, so the
