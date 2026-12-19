@@ -923,8 +923,8 @@ async function advance(token: number): Promise<void> {
   if (session.currentStepIndex === null) return;
   session.currentStepIndex += 1;
   // Fast-act: Act mode steps are already paced by the overlay dwell
-  // (120–150 ms); the extra between-step sleep is only kept for the slower
-  // Guide-mode callouts.
+  // (ACT_DWELL_*_MS); the extra between-step sleep is only kept for the
+  // slower Guide-mode callouts.
   if (session.mode !== "act") {
     await sleep(120);
     if (token !== runToken) return;
