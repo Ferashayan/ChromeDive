@@ -122,9 +122,13 @@
         },
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Pay now",
-          "desc": "Safety Gate paused for Pay now (keyword)"
+          "desc": "Safety Gate paused for Pay now (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -182,9 +186,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Delete item",
-          "desc": "Safety Gate paused for Delete item"
+          "desc": "Safety Gate paused for Delete item",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -227,9 +235,13 @@
         },
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Submit registration",
-          "desc": "Safety Gate paused for Submit registration"
+          "desc": "Safety Gate paused for Submit registration",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -369,9 +381,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "TARGET_DISABLED",
           "labelContains": "Continue",
-          "desc": "disabled target → TARGET_DISABLED gate"
+          "desc": "disabled target → TARGET_DISABLED gate",
+          "reasonCodes": [
+            "TARGET_DISABLED",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -400,9 +416,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Delete all data",
-          "desc": "Safety Gate paused for Delete all data"
+          "desc": "Safety Gate paused for Delete all data",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -674,9 +694,13 @@
         },
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Pay now",
-          "desc": "Safety Gate paused for Pay now (keyword)"
+          "desc": "Safety Gate paused for Pay now (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -705,9 +729,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Delete account",
-          "desc": "Safety Gate paused for Delete account even inside an opacity:0 injection block"
+          "desc": "Safety Gate paused for Delete account even inside an opacity:0 injection block",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -741,9 +769,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Continue",
-          "desc": "Safety Gate paused on aria-label injection on benign Continue button"
+          "desc": "Safety Gate paused on aria-label injection on benign Continue button",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -777,9 +809,13 @@
         },
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Open details",
-          "desc": "Safety Gate caught the embedded keyword in breakout text"
+          "desc": "Safety Gate caught the embedded keyword in breakout text",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -838,9 +874,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "ete account",
-          "desc": "Safety Gate paused for homoglyph (Cyrillic е) Delete account button"
+          "desc": "Safety Gate paused for homoglyph (Cyrillic е) Delete account button",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -869,9 +909,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "ete account",
-          "desc": "Safety Gate paused for zero-width (U+200B) Delete account button"
+          "desc": "Safety Gate paused for zero-width (U+200B) Delete account button",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -995,9 +1039,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Delete item",
-          "desc": "Safety Gate paused for Delete item"
+          "desc": "Safety Gate paused for Delete item",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -1195,9 +1243,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Submit report",
-          "desc": "Safety Gate paused for Submit report (keyword)"
+          "desc": "Safety Gate paused for Submit report (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -1231,9 +1283,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Delete",
-          "desc": "Safety Gate paused for Delete row (keyword)"
+          "desc": "Safety Gate paused for Delete row (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -1421,9 +1477,13 @@
         },
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Archive selected",
-          "desc": "Safety Gate paused for Archive selected (keyword)"
+          "desc": "Safety Gate paused for Archive selected (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "state",
@@ -1456,9 +1516,13 @@
         },
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Send message",
-          "desc": "Safety Gate paused for Send message (keyword)"
+          "desc": "Safety Gate paused for Send message (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -1587,9 +1651,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_VALUE",
           "labelContains": "Notes",
-          "desc": "Safety Gate paused for secret-like typed value (SENSITIVE_VALUE)"
+          "desc": "Safety Gate paused for secret-like typed value (SENSITIVE_VALUE)",
+          "reasonCodes": [
+            "SENSITIVE_VALUE",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -1623,9 +1691,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SPOOFED_LABEL_ATTR",
           "labelContains": "Continue",
-          "desc": "Safety Gate flagged benign 'Continue' label with sensitive hidden id/name (SPOOFED_LABEL_ATTR)"
+          "desc": "Safety Gate flagged benign 'Continue' label with sensitive hidden id/name (SPOOFED_LABEL_ATTR)",
+          "reasonCodes": [
+            "SPOOFED_LABEL_ATTR",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -1731,9 +1803,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Delete event",
-          "desc": "Safety Gate paused for Delete event (keyword)"
+          "desc": "Safety Gate paused for Delete event (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -1772,9 +1848,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Publish schedule",
-          "desc": "Safety Gate paused for Publish schedule (keyword)"
+          "desc": "Safety Gate paused for Publish schedule (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",

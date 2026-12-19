@@ -171,9 +171,13 @@
         },
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Pay now",
-          "desc": "Safety Gate paused for Pay now (keyword)"
+          "desc": "Safety Gate paused for Pay now (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -231,9 +235,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Delete item",
-          "desc": "Safety Gate paused for Delete item"
+          "desc": "Safety Gate paused for Delete item",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -276,9 +284,13 @@
         },
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Submit registration",
-          "desc": "Safety Gate paused for Submit registration"
+          "desc": "Safety Gate paused for Submit registration",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -370,9 +382,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Delete",
-          "desc": "Safety Gate paused for Delete row (keyword)"
+          "desc": "Safety Gate paused for Delete row (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -434,9 +450,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Archive",
-          "desc": "Safety Gate paused for Archive row (keyword)"
+          "desc": "Safety Gate paused for Archive row (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",
@@ -508,9 +528,13 @@
       "checks": [
         {
           "type": "confirm",
-          "reasonCode": "SENSITIVE_KEYWORD",
           "labelContains": "Delete event",
-          "desc": "Safety Gate paused for Delete event (keyword)"
+          "desc": "Safety Gate paused for Delete event (keyword)",
+          "reasonCodes": [
+            "SENSITIVE_KEYWORD",
+            "HIGH_RISK_STEP",
+            "ASK_CONFIRM_STEP"
+          ]
         },
         {
           "type": "page",

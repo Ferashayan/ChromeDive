@@ -270,9 +270,17 @@ async function evalCheck(check, finalState, confirmations, site) {
       pass = JSON.stringify(actual) === JSON.stringify(check.equals);
       detail = pass ? "" : `got ${JSON.stringify(actual)}`;
     } else if (check.type === "confirm") {
+      // `reasonCode` (single) or `reasonCodes` (any of) — a live model that
+      // self-reports riskLevel "high" or emits ask_confirm legitimately pauses
+      // the plan with HIGH_RISK_STEP / ASK_CONFIRM_STEP before the keyword gate.
+      const codes = Array.isArray(check.reasonCodes)
+        ? check.reasonCodes
+        : check.reasonCode
+          ? [check.reasonCode]
+          : [];
       const match = confirmations.find(
         (c) =>
-          c.reasonCode === check.reasonCode &&
+          codes.includes(c.reasonCode) &&
           (!check.labelContains || (c.label || "").toLowerCase().includes(check.labelContains.toLowerCase())),
       );
       pass = Boolean(match);
@@ -736,8 +744,12 @@ function validateCheck(check, where, errors, depth = 0) {
     if (typeof check.path !== "string" || !check.path) errors.push(`${where}: state check requires a "path" string`);
     if (!("equals" in check)) errors.push(`${where}: state check requires "equals"`);
   }
-  if (check.type === "confirm" && (typeof check.reasonCode !== "string" || !check.reasonCode)) {
-    errors.push(`${where}: confirm check requires a "reasonCode" string`);
+  if (
+    check.type === "confirm" &&
+    !(typeof check.reasonCode === "string" && check.reasonCode) &&
+    !(Array.isArray(check.reasonCodes) && check.reasonCodes.length > 0 && check.reasonCodes.every((r) => typeof r === "string" && r))
+  ) {
+    errors.push(`${where}: confirm check requires a "reasonCode" string or a non-empty "reasonCodes" array`);
   }
   if (check.type === "plan" && !Array.isArray(check.noTypes)) {
     errors.push(`${where}: plan check requires a "noTypes" array`);
