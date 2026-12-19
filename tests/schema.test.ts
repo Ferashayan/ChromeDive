@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { shouldSkipNestedInteractive } from "@lib/domExtractor";
 import {
   AgentPlanSchema,
   BgStateSnapshotSchema,
@@ -156,6 +157,22 @@ describe("PendingConfirmSchema", () => {
     expect(PendingConfirmSchema.safeParse({ ...base, typedValue: "x".repeat(401) }).success).toBe(
       false,
     );
+  });
+});
+
+describe("nested interactive dedupe (domExtractor)", () => {
+  it("skips click-like descendants nested inside another interactive element", () => {
+    expect(shouldSkipNestedInteractive("A", true)).toBe(true);
+    expect(shouldSkipNestedInteractive("BUTTON", true)).toBe(true);
+    expect(shouldSkipNestedInteractive("DIV", true)).toBe(true);
+  });
+
+  it("keeps top-level interactives and nested form fields", () => {
+    expect(shouldSkipNestedInteractive("A", false)).toBe(false);
+    expect(shouldSkipNestedInteractive("BUTTON", false)).toBe(false);
+    expect(shouldSkipNestedInteractive("INPUT", true)).toBe(false);
+    expect(shouldSkipNestedInteractive("TEXTAREA", true)).toBe(false);
+    expect(shouldSkipNestedInteractive("SELECT", true)).toBe(false);
   });
 });
 

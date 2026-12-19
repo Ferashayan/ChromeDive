@@ -324,6 +324,27 @@ function scoreElement(el: HTMLElement, viewportWidth: number, viewportHeight: nu
   return (intersects ? 0 : 1000) + distance;
 }
 
+/**
+ * Nested interactive elements (e.g. an <a> inside [role=button], or a <button>
+ * inside a <button>) are redundant for the LLM: the outer control covers the
+ * same target and would otherwise burn snapshot slots and prompt tokens.
+ * Form fields are never skipped — typing must still reach the real input.
+ */
+export function shouldSkipNestedInteractive(tag: string, hasInteractiveAncestor: boolean): boolean {
+  if (!hasInteractiveAncestor) return false;
+  const t = tag.toLowerCase();
+  return t !== "input" && t !== "textarea" && t !== "select";
+}
+
+function hasInteractiveAncestor(el: HTMLElement): boolean {
+  let parent = el.parentElement;
+  while (parent) {
+    if (parent.matches(INTERACTIVE_SELECTOR)) return true;
+    parent = parent.parentElement;
+  }
+  return false;
+}
+
 function buildSnapshots(): {
   snapshots: DomElementSnapshot[];
   signatureById: Map<number, string>;
@@ -332,7 +353,9 @@ function buildSnapshots(): {
   const vh = window.innerHeight;
   const candidates: HTMLElement[] = [];
   for (const el of document.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)) {
-    if (isElementVisible(el)) candidates.push(el);
+    if (!isElementVisible(el)) continue;
+    if (shouldSkipNestedInteractive(el.tagName, hasInteractiveAncestor(el))) continue;
+    candidates.push(el);
   }
   candidates.sort((a, b) => scoreElement(a, vw, vh) - scoreElement(b, vw, vh));
   const chosen = candidates.slice(0, MAX_ELEMENTS);
