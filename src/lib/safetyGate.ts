@@ -48,6 +48,12 @@ export const SENSITIVE_EN_KEYWORDS = [
   "authorize",
   "authorise", // British spelling
   "withdraw",
+  // Round-25 adversarial expansion: destructive verbs missing from the list.
+  // ("erase" ends in "e" so the stem regex covers erases/erased/erasing but
+  // NOT "eraser"; "purge"/"terminate" are rare in benign everyday UI.)
+  "erase",
+  "purge",
+  "terminate",
 ] as const;
 
 export const SENSITIVE_AR_KEYWORDS = [
@@ -73,6 +79,7 @@ export const SENSITIVE_AR_KEYWORDS = [
   "استرداد", // refund
   "أرشفة", // archive (noun)
   "أرشف", // archive (verb) — also covers "أرشفة" as a substring
+  "أرشفه", // informal spelling of "أرشفة" (teh marbuta written as heh)
   "مؤرشف", // archived
   "إعادة تعيين", // reset (also matched via regex below for "إعادة التعيين")
   "إعادة ضبط", // reset synonym ("إعادة ضبط المصنع" = factory reset)
@@ -83,6 +90,9 @@ export const SENSITIVE_AR_KEYWORDS = [
   "تفويض", // authorize
   "استبدال", // replace / exchange / overwrite (noun)
   "استبدل", // replace (imperative)
+  // Round-25 adversarial expansion: common synonyms the lexicon missed.
+  "استرجاع", // return / refund / retrieve
+  "ارجاع", // return / send back
 ] as const;
 
 /**
@@ -114,8 +124,9 @@ const SENSITIVE_EN_EXTRA_PATTERNS: readonly RegExp[] = [
   /\b(?:withdrew|withdrawals?)\b/i,
   // deactivate: deactivation (noun; deactivates/deactivated/deactivating match the stem regex)
   /\bdeactivation\b/i,
-  // cancel subscription ("cancel my subscription", "cancelling subscriptions")
-  /\bcancel(?:s|ed|ing|led|ling)?\s+(?:(?:my|your|the|this|our|a|an|all)\s+)?subscriptions?\b/i,
+  // cancel subscription / account / order / booking / … ("cancel my order",
+  // "cancelling subscriptions"). The bare word "cancel" stays non-sensitive.
+  /\bcancel(?:s|ed|ing|led|ling)?\s+(?:(?:my|your|the|this|our|a|an|all)\s+)?(?:subscriptions?|accounts?|orders?|bookings?|reservations?|memberships?|plans?|appointments?)\b/i,
   // place order ("place an order", "placing your order")
   /\bplac(?:e|es|ed|ing)\s+(?:(?:your|the|my|our|an?|new)\s+)?orders?\b/i,
   // grant access / permission ("grant full access", "granting admin permissions")
@@ -128,6 +139,12 @@ export function normalizeArabic(input: string): string {
     .replace(/[ً-ٰٟـ]/g, "") // harakat + tatweel
     .replace(/[أإآٱ]/g, "ا") // أ إ آ ٱ -> ا
     .replace(/ى/g, "ي") // ى -> ي
+    // Round-25: fold Persian/Kurdish yeh variants onto Arabic yeh (so
+    // "تعیین" with U+06CC cannot hide "تعيين") and Persian keheh onto kaf.
+    // (Teh marbuta is NOT folded globally because the reset patterns rely on
+    // "اعادة"; the informal "أرشفه" spelling is a separate lexicon entry.)
+    .replace(/[یۍێې]/g, "ي")
+    .replace(/ک/g, "ك")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -152,6 +169,11 @@ const SENSITIVE_AR_PATTERNS: readonly RegExp[] = [
   /محو(?!ل|ر|ك)/, // wipe (normalized text; "محول"/"محور"/"محوك" excluded)
   /اعادة\s+(?:ال)?تعيين/, // reset ("إعادة تعيين" / "إعادة التعيين")
   /اعادة\s+(?:ال)?ضبط/, // reset ("إعادة ضبط" / "إعادة الضبط")
+  // Round-25: imperative/verb forms of إلغاء ("ألغِ الاشتراك" -> "الغ الاشتراك",
+  // "ألغها" -> "الغها", "يلغي" / "تلغي"). Word-boundary checked so "الغاز"
+  // (gas), "الغرفة" (the room) etc. stay benign; "الغاء" itself is a keyword.
+  /(?:^|\s)الغ(?:ه|ها|هم|هن|ك|ي|وا|و|ت)?(?=$|\s)/,
+  /(?:^|\s)(?:ي|ت|ن|ا)لغ(?:ي|ى)?(?=$|\s)/,
 ];
 
 /** Split snake_case / kebab-case / dotted / camelCase identifiers into words. */
@@ -180,8 +202,22 @@ const CONFUSABLES: Record<string, string> = {
  * fold homoglyph lookalikes to ASCII so "Dеlete" / "Del​ete" cannot bypass
  * the gate.
  */
+/**
+ * Invisible characters that are NOT Unicode Cf, so the `\p{Cf}` strip misses
+ * them: combining grapheme joiner (U+034F), Hangul fillers (U+115F/U+1160/
+ * U+3164/U+FFA0), Khmer inherent vowels (U+17B4/U+17B5), Mongolian free
+ * variation selectors (U+180B–U+180F), braille blank (U+2800) and variation
+ * selectors (U+FE00–U+FE0F). Round-25: "Del\u034Fete" / "Del\uFE0Fete" used
+ * to bypass keyword matching and the injection scanner.
+ */
+const INVISIBLE_NON_FORMAT_REGEX =
+  /[\u034F\u115F\u1160\u17B4\u17B5\u180B-\u180F\u2800\u3164\uFE00-\uFE0F\uFFA0]/g;
+
 export function normalizeForMatching(input: string): string {
-  const folded = input.normalize("NFKC").replace(/\p{Cf}/gu, "");
+  const folded = input
+    .normalize("NFKC")
+    .replace(/\p{Cf}/gu, "")
+    .replace(INVISIBLE_NON_FORMAT_REGEX, "");
   let out = "";
   for (const ch of folded) {
     out += CONFUSABLES[ch.toLowerCase()] ?? ch;
@@ -233,6 +269,44 @@ export function originMatches(
   return a !== null && b !== null && a === b;
 }
 
+/**
+ * Full web origin (`scheme://host[:port]`) of an http(s) URL, or null for any
+ * other scheme / unparseable / missing URL. `URL.origin` lowercases the host
+ * and drops default ports (`:443` for https, `:80` for http).
+ *
+ * Unlike Chrome match patterns (which reject ports and match every port on a
+ * host), the same-origin policy INCLUDES the port: `http://localhost:3000` and
+ * `http://localhost:8081` are different origins. The ORIGIN_CHANGED re-gate
+ * must compare this value, never the port-less permission pattern.
+ */
+export function webOriginForUrl(url: string | null | undefined): string | null {
+  if (typeof url !== "string" || url.length === 0) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True only when the run's expected origin is known AND the tab's current URL
+ * is a known http(s) origin that differs from it (scheme, host or port).
+ * Unknown/missing current URLs (hidden tab URL — no activeTab/host access)
+ * return false: never fail closed on no signal.
+ */
+export function hasOriginDrifted(
+  expectedOrigin: string | null | undefined,
+  currentUrl: string | null | undefined,
+): boolean {
+  const expected = webOriginForUrl(expectedOrigin);
+  if (expected === null) return false;
+  const current = webOriginForUrl(currentUrl);
+  if (current === null) return false;
+  return expected !== current;
+}
+
 /* -------------------------------------------------------------------------- */
 /*  Typed-value secret / credential heuristic                                 */
 /* -------------------------------------------------------------------------- */
@@ -249,6 +323,16 @@ const SECRET_MARKER_PATTERNS: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{4,}/i,
   /\bfw_[A-Za-z0-9_-]{4,}/i,
   /\bBearer\s+\S{4,}/i,
+  /\bpwd\s*[=:]/i,
+  // Round-25: well-known credential formats that are shorter than the
+  // 24-char entropy gate or lack letters+digits mix (AWS access key IDs are
+  // 20 chars; Stripe live/test secret keys; GitHub/Google/Slack tokens; JWTs).
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bsk_(?:live|test)_[A-Za-z0-9]{10,}/i,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/,
+  /\bAIza[0-9A-Za-z_-]{30,}/,
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
 ];
 
 const TOKEN_CANDIDATE_REGEX = /[A-Za-z0-9+/=_-]{24,}/g;
@@ -314,11 +398,17 @@ const SENSITIVE_AUTOCOMPLETE_FRAGMENTS = [
 ] as const;
 
 const SENSITIVE_FIELD_HINT_REGEX =
-  /pass(?:word|wd|code|phrase)|cvv|cvc|csc|card[\s_-]?number|credit[\s_-]?card|iban/i;
+  /pass(?:word|wd|code|phrase)|cvv|cvc|csc|card[\s_-]?number|credit[\s_-]?card|(?<![a-z])iban(?![a-z])/i;
 
 /**
  * True for password fields and credit-card-like fields. Such fields are
  * masked in DOM snapshots and hard-blocked from programmatic typing.
+ *
+ * Round-25: hints are normalized like the keyword matcher (NFKC + invisible
+ * chars stripped + homoglyph folding + identifier split) so "раssword"
+ * (Cyrillic р/а) cannot hide a password field, and `iban` is boundary-checked
+ * so a benign name/placeholder like "ibanez" is no longer mistaken for a bank
+ * account field.
  */
 export function isSensitiveField(descriptor: FieldDescriptor): boolean {
   const tag = descriptor.tag.toLowerCase();
@@ -331,8 +421,12 @@ export function isSensitiveField(descriptor: FieldDescriptor): boolean {
   }
   const hints = [descriptor.name, descriptor.id, descriptor.placeholder]
     .filter((v): v is string => typeof v === "string" && v.length > 0)
+    .map((v) => normalizeForMatching(v))
     .join(" ");
-  return SENSITIVE_FIELD_HINT_REGEX.test(hints);
+  return (
+    SENSITIVE_FIELD_HINT_REGEX.test(hints) ||
+    SENSITIVE_FIELD_HINT_REGEX.test(splitIdentifier(hints))
+  );
 }
 
 /** True for `<input type="hidden">` or aria-hidden-ish elements. */
@@ -461,6 +555,8 @@ export function evaluateSafetyGate(
       elementMeta.ariaLabel,
       elementMeta.title,
       elementMeta.placeholder,
+      // Round-25: CSS ::before / ::after content (visible text not in innerText).
+      elementMeta.pseudo,
     ].filter((v): v is string => typeof v === "string" && v.length > 0);
     const attrStrings = [elementMeta.name, elementMeta.id].filter(
       (v): v is string => typeof v === "string" && v.length > 0,
@@ -475,6 +571,20 @@ export function evaluateSafetyGate(
 
     for (const value of visibleStrings) {
       if (matchesSensitiveKeyword(value)) return sensitiveKeywordDecision();
+    }
+
+    // Round-25: a `type` step into a <select> chooses an option by its visible
+    // text (or value). A benign select label ("Action", "Choose…") can hide a
+    // destructive option ("Delete account"), so the chosen option text is
+    // checked like a visible keyword. Applies to <select> only — typing the
+    // words "delete account" into a notes/text field is ordinary text.
+    if (
+      step.type === "type" &&
+      typeof step.text === "string" &&
+      (elementMeta.role === "select" || elementMeta.tag.toLowerCase() === "select") &&
+      matchesSensitiveKeyword(step.text)
+    ) {
+      return sensitiveKeywordDecision();
     }
 
     const hasVisibleLabel = visibleStrings.some((v) => v.trim().length > 0);

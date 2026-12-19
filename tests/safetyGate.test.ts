@@ -1089,6 +1089,127 @@ describe("Safety Gate precedence matrix", () => {
   }
 });
 
+describe("round-25 precedence audit + determinism", () => {
+  const notesMeta = meta({ role: "input", tag: "input", label: "Notes", text: "" });
+  const passwordMeta = meta({ role: "input", tag: "input", type: "password", label: "Password", text: "" });
+  const selectMeta = meta({ role: "select", tag: "select", label: "Action", text: "" });
+
+  it("orders select-option keyword after visible keyword and before spoofed attr / disabled / hidden", () => {
+    // Select option keyword beats a sensitive hidden id (SPOOFED_LABEL_ATTR).
+    const vsSpoof = evaluateSafetyGate(
+      step({ type: "type", text: "Delete account" }),
+      meta({ role: "select", tag: "select", label: "Action", text: "", id: "delete-select" }),
+      "act",
+    );
+    expect(vsSpoof.reasonCode).toBe("SENSITIVE_KEYWORD");
+
+    // Benign option + sensitive hidden id -> SPOOFED_LABEL_ATTR.
+    const spoofOnly = evaluateSafetyGate(
+      step({ type: "type", text: "Meals" }),
+      meta({ role: "select", tag: "select", label: "Action", text: "", id: "delete-select" }),
+      "act",
+    );
+    expect(spoofOnly.reasonCode).toBe("SPOOFED_LABEL_ATTR");
+
+    // Guide lock beats the select-option check.
+    expect(evaluateSafetyGate(step({ type: "type", text: "Delete account" }), selectMeta, "guide").reasonCode).toBe(
+      "GUIDE_MODE_LOCK",
+    );
+    // Disabled/hidden targets lose to the option keyword.
+    expect(
+      evaluateSafetyGate(step({ type: "type", text: "Delete account" }), meta({ ...selectMeta, disabled: true }), "act")
+        .reasonCode,
+    ).toBe("SENSITIVE_KEYWORD");
+    expect(
+      evaluateSafetyGate(step({ type: "type", text: "Delete account" }), meta({ ...selectMeta, hidden: true }), "act")
+        .reasonCode,
+    ).toBe("SENSITIVE_KEYWORD");
+  });
+
+  it("orders disabled/hidden/spoofed attr before click-on-sensitive-field focus", () => {
+    expect(evaluateSafetyGate(step({ type: "click" }), meta({ ...passwordMeta, disabled: true }), "act").reasonCode).toBe(
+      "TARGET_DISABLED",
+    );
+    expect(evaluateSafetyGate(step({ type: "click" }), meta({ ...passwordMeta, hidden: true }), "act").reasonCode).toBe(
+      "TARGET_HIDDEN",
+    );
+    expect(
+      evaluateSafetyGate(step({ type: "click" }), meta({ ...passwordMeta, id: "delete-account" }), "act").reasonCode,
+    ).toBe("SPOOFED_LABEL_ATTR");
+    expect(evaluateSafetyGate(step({ type: "click" }), passwordMeta, "act").reasonCode).toBe("SENSITIVE_FIELD_FOCUS");
+  });
+
+  it("pseudo content behaves as a visible keyword (beats disabled/hidden, loses to high risk)", () => {
+    expect(
+      evaluateSafetyGate(
+        step(),
+        meta({ label: "Proceed", text: "Proceed", pseudo: "Delete account", disabled: true, hidden: true }),
+        "act",
+      ).reasonCode,
+    ).toBe("SENSITIVE_KEYWORD");
+    expect(
+      evaluateSafetyGate(
+        step({ riskLevel: "high" }),
+        meta({ label: "Proceed", text: "Proceed", pseudo: "Delete account" }),
+        "act",
+      ).reasonCode,
+    ).toBe("HIGH_RISK_STEP");
+  });
+
+  it("ask_confirm short-circuits everything, including high risk + password + guide", () => {
+    const decision = evaluateSafetyGate(
+      step({ type: "ask_confirm", targetId: null, riskLevel: "high" }),
+      passwordMeta,
+      "guide",
+    );
+    expect(decision.decision).toBe("require_confirm");
+    expect(decision.reasonCode).toBe("ASK_CONFIRM_STEP");
+  });
+
+  it("is deterministic and pure (no input mutation; identical result across repeated calls)", () => {
+    const stepIn = step({ type: "type", text: "Delete account" });
+    const metaIn = meta({ role: "select", tag: "select", label: "Action", text: "", id: "delete-select" });
+    const stepSnapshot = JSON.stringify(stepIn);
+    const metaSnapshot = JSON.stringify(metaIn);
+    const first = evaluateSafetyGate(stepIn, metaIn, "act");
+    for (let i = 0; i < 50; i++) {
+      expect(evaluateSafetyGate(stepIn, metaIn, "act")).toEqual(first);
+    }
+    expect(JSON.stringify(stepIn)).toBe(stepSnapshot);
+    expect(JSON.stringify(metaIn)).toBe(metaSnapshot);
+  });
+
+  it("tightens sensitive-field hints (homoglyph fields blocked, iban boundary-checked)", () => {
+    // Cyrillic р/а inside "password" (name attribute).
+    expect(isSensitiveField({ tag: "input", type: "text", name: "раssword" })).toBe(true);
+    // Zero-width inside "cvv".
+    expect(isSensitiveField({ tag: "input", type: "text", placeholder: "C\u200BV\u200BV" })).toBe(true);
+    // Real IBAN fields in common spellings still block.
+    for (const d of [
+      { tag: "input", type: "text", name: "IBAN" },
+      { tag: "input", type: "text", name: "user_iban" },
+      { tag: "input", type: "text", name: "ibanNumber" },
+      { tag: "input", type: "text", placeholder: "Enter your iban-number" },
+    ]) {
+      expect(isSensitiveField(d)).toBe(true);
+    }
+    // Benign look-alikes are no longer mistaken for IBAN fields.
+    expect(isSensitiveField({ tag: "input", type: "text", name: "ibanez" })).toBe(false);
+    expect(isSensitiveField({ tag: "input", type: "text", placeholder: "e.g. Ibanez guitar" })).toBe(false);
+    // Ordinary account/email fields stay non-sensitive.
+    expect(isSensitiveField({ tag: "input", type: "text", name: "account_number" })).toBe(false);
+    expect(isSensitiveField({ tag: "input", type: "email", name: "email", placeholder: "name@example.com" })).toBe(false);
+    // Typing into an obfuscated password field is still hard-blocked.
+    const blocked = evaluateSafetyGate(
+      step({ type: "type", text: "hello" }),
+      meta({ role: "input", tag: "input", type: "text", name: "раssword", label: "Enter", text: "" }),
+      "act",
+    );
+    expect(blocked.decision).toBe("block");
+    expect(blocked.reasonCode).toBe("SENSITIVE_FIELD_BLOCKED");
+  });
+});
+
 describe("secondary target-presence guard", () => {
   it("blocks when a needed target is missing or detached", () => {
     const missing = evaluateTargetPresence(step(), { exists: false, connected: false });
