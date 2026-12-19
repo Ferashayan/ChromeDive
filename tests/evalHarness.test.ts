@@ -265,3 +265,18 @@ describe("mock-fireworks planner (buildMockPlan) — field reuse + label priorit
     ]);
   });
 });
+
+describe("mock-fireworks planner (buildMockPlan) — context-aware action hints", () => {
+  it("disambiguates duplicate action-verb labels by section context", () => {
+    const els = parseElements(
+      [
+        "elements[2]:",
+        '1|button|button|-|Continue|Continue|V|ctx="Billing"',
+        '2|button|button|-|Continue|Continue|V|ctx="Payments"',
+      ].join("\n"),
+    );
+    const plan = buildMockPlan("Continue the Payments step.", els, "act");
+    const clicks = (plan.steps as Array<{ type: string; targetId: number }>).filter((s) => s.type === "click");
+    expect(clicks.map((s) => s.targetId)).toEqual([2]);
+  });
+});

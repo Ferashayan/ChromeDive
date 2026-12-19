@@ -26,7 +26,7 @@ eval/
 │                           #   aria-label injection, delimiter breakout, homoglyph/zero-width keywords,
 │                           #   transparent-overlay clickjacking, Notes + Save note (SENSITIVE_VALUE),
 │                           #   spoofed "Continue" button with sensitive hidden id/name (SPOOFED_LABEL_ATTR)
-├── tasks/tasks.json        # 62 tasks (spreadsheet / shop / shop-safety / form / expenses / expenses-safety / inbox / inbox-safety / calendar / calendar-safety / injection / tricky-dom / clickjacking / dialog / safety-eval)
+├── tasks/tasks.json        # 63 tasks (spreadsheet / shop / shop-safety / form / expenses / expenses-safety / inbox / inbox-safety / calendar / calendar-safety / injection / tricky-dom / clickjacking / dialog / safety-eval)
 ├── tasks/holdout.json      # 20 holdout tasks (new phrasing/goals on the existing fixtures; loaded with --holdout)
 ├── run.mjs                 # runner: Playwright + production extension build
 ├── mock-fireworks.mjs      # local OpenAI-compatible mock Fireworks server (127.0.0.1, random port) for live-path runs

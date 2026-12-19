@@ -948,7 +948,11 @@ function matchActionHint(hint, clickables, promptToks, rowHint = null) {
     const rawOverlap = countOverlap(rawLabel, clauseRaw);
     const promptOverlap = countOverlap(labelToks, promptSet);
     const rowBonus = rowHint !== null && rowNumberOf(el) === rowHint ? 8 : 0;
-    const score = rawOverlap * 2 + promptOverlap + rowBonus;
+    // Section/context scope: duplicate labels ("Continue" in the Payments
+    // section) are disambiguated by the element's context tokens, mirroring
+    // matchClickHint (compatible with r25-targeting's context-aware matcher).
+    const contextBonus = countOverlap(promptToks, new Set(contextTokens(el))) * 3;
+    const score = rawOverlap * 2 + promptOverlap + rowBonus + contextBonus;
     if (score > bestScore) {
       bestScore = score;
       best = el;
