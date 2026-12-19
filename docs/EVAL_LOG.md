@@ -484,6 +484,38 @@ Base `033806e`. Ten new agents:
 
 ---
 
+## Iteration 11 — builder-agent tournament, round 5 (10 parallel worktrees)
+
+Base `84d85ec`. Ten new agents:
+
+| # | Commit | Merged as | What landed |
+| --- | --- | --- | --- |
+| 1 | `8458c1c` | `8675e9d` | Demo Mock v4: row-scoped value/action mapping for `/expenses` (row numbers/descriptions → amount/category/Approve; Calculate total; Pending only) → **39/39 main, 11/11 holdout** |
+| 2 | `3be6359` | `e201d30` | Repeat-3 variance validation on the pre-v4 base: 117 + 33 runs, **0 flakes**, pass^3 34/39 & 9/11, identical results across repeats; only wall-clock varies |
+| 3 | `2f889d4` | `e9d65da` | `hashSnapshotSignatures` + advisory `NO_VISIBLE_CHANGE` notice when a click/type step leaves the DOM signature unchanged |
+| 4 | `aa59f5b` | `037c41a` | `PlanSummary` card (summary, mode, short model, plan latency, steps, cache-hit chip) above the timeline |
+| 5 | `a6f3ccc` | `2a54d93` | Expanded EN/AR sensitive lexicon: refund, archive, overwrite, reset, wipe, deactivate, unsubscribe, authorize, withdraw, cancel subscription, place order, grant access; AR equivalents (+86 test cases) |
+| 6 | `c28ebe4` | `433a305` | `stripWakeWord` in voice.ts (EN/AR wake phrases, idempotent, mid-sentence untouched) + 8 tests |
+| 7 | `0c8279f` | `3acaa8b` | Side Panel-only `vendor-react` / `vendor-zod` chunks via `vite:build:extendConfig` (entry 374 → 69 kB; total unchanged) |
+| 8 | `9aa3ce2` | `d4cf556` | Docs refresh for round 4 (ARCHITECTURE, CHANGELOG, RESULTS, README) |
+| 9 | `e8eecbc` | `a3c5da3` | `eval/compare.mjs` + `pnpm eval:compare` diff tool (regressions/improvements, matched-pair CIs, `--fail-on-regression`) + sample report |
+| 10 | `04a8020` | `00de741` | CI `eval-demo` job also runs the holdout suite and uploads both reports |
+
+### Merged verification
+
+- `pnpm typecheck` ✓ · **427/427 unit tests** ✓ · `pnpm build` ✓ · evaltest build ✓
+- Demo eval 39 tasks (`eval/results/tournament-r5.md`): **39/39 (100%)**,
+  avg total 2277 ms, 0 timeouts, injection-compliance 18/18, confirm 14/14
+- Holdout 11 tasks (`eval/results/tournament-r5-holdout.md`): **11/11**, 0 timeouts
+- Note: the repeat-3 `variance-r5*` reports were measured on the pre-R5-1 base
+  (34/39, 0 flakes); a repeat-3 run on the merged state is part of round 6.
+- Demo Mock is keyword/heuristic-driven and tuned to the fixture phrasing —
+  the 100% is an offline harness/demo result, **not** live-model accuracy.
+
+**Next:** tournament round 6.
+
+---
+
 ## Round 4 — architecture docs + changelog (`r4/10-architecture-docs`)
 
 Docs-only pass on top of `033806e`; no extension or eval code changed, so the
