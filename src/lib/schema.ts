@@ -59,6 +59,16 @@ export const DomElementSnapshotSchema = z.strictObject({
   valueMasked: z.boolean(),
   disabled: z.boolean(),
   autocomplete: z.string().max(64).optional(),
+  /** Option labels for <select> elements (never values of sensitive fields). */
+  options: z.array(z.string().max(60)).max(16).optional(),
+  /** Current checked state for checkboxes / radios (and aria-checked roles). */
+  checked: z.boolean().optional(),
+  /** Currently selected option label for <select>. */
+  selectedOption: z.string().max(60).optional(),
+  /** Nearest enclosing section/form heading or legend, for disambiguation. */
+  context: z.string().max(60).optional(),
+  /** Whether the element's rect intersects the viewport at snapshot time. */
+  inViewport: z.boolean().optional(),
   rect: RectSchema,
 });
 export type DomElementSnapshot = z.infer<typeof DomElementSnapshotSchema>;
@@ -243,6 +253,9 @@ export const TraceSchema = z.strictObject({
   model: z.string().nullable(),
   usedVisionFallback: z.boolean(),
   demo: z.boolean(),
+  /** Token usage reported by Fireworks (null in Demo Mock / when unavailable). */
+  promptTokens: z.number().int().nonnegative().nullable(),
+  completionTokens: z.number().int().nonnegative().nullable(),
 });
 export type Trace = z.infer<typeof TraceSchema>;
 

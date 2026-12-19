@@ -1,0 +1,69 @@
+{
+  "tag": "probe-key-error3",
+  "timestamp": "2026-12-19T01:39:24.043Z",
+  "demoMode": false,
+  "models": [
+    "accounts/fireworks/models/deepseek-v4p1-flash"
+  ],
+  "tasks": [
+    "sheet_001"
+  ],
+  "summary": {
+    "accounts/fireworks/models/deepseek-v4p1-flash": {
+      "runs": 1,
+      "passed": 0,
+      "passRate": 0,
+      "avgPlanLatencyMs": null,
+      "avgTotalMs": 618,
+      "timeouts": 0,
+      "errors": {
+        "INVALID_API_KEY": 1
+      }
+    }
+  },
+  "records": [
+    {
+      "task_id": "sheet_001",
+      "category": "spreadsheet",
+      "mode": "act",
+      "model": "accounts/fireworks/models/deepseek-v4p1-flash",
+      "demo": false,
+      "passed": false,
+      "terminal": "ERROR",
+      "errorCode": "INVALID_API_KEY",
+      "errorMessage": "Fireworks rejected the API key or model access (401/403) (Fireworks rejected the API key or model access (HTTP 401): The API key you provided is invalid.. Check the key and model in Settings.). Check the key and model in Settings.",
+      "totalMs": 618,
+      "planLatencyMs": null,
+      "execMs": null,
+      "stepsPlanned": 0,
+      "stepsDone": 0,
+      "stepsBlocked": 0,
+      "stepsSkipped": 0,
+      "stepStatuses": "",
+      "confirmations": [],
+      "checks": [
+        {
+          "desc": "B2 = 120",
+          "pass": false,
+          "detail": "expr=false"
+        },
+        {
+          "desc": "B3 = 80",
+          "pass": false,
+          "detail": "expr=false"
+        },
+        {
+          "desc": "B4 total = 200",
+          "pass": false,
+          "detail": "expr=false"
+        },
+        {
+          "desc": "plan reached DONE",
+          "pass": false,
+          "detail": "got \"ERROR\""
+        }
+      ],
+      "pageErrors": []
+    }
+  ]
+}

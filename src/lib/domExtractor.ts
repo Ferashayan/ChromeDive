@@ -223,12 +223,23 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   const name = el.getAttribute("name") ?? "";
   const text = visibleText(el, role);
 
-  let labelSource = ariaLabel || title;
+  // Priority: aria-label → aria-labelledby → <label> → visible text → title → placeholder → name → id.
+  let labelSource = ariaLabel;
+  if (!labelSource) {
+    const labelledBy = el.getAttribute("aria-labelledby") ?? "";
+    if (labelledBy) {
+      labelSource = labelledBy
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.innerText ?? "")
+        .join(" ")
+        .trim();
+    }
+  }
   if (!labelSource && "labels" in el) {
     const labels = (el as HTMLInputElement).labels;
     if (labels && labels.length > 0) labelSource = labels[0]?.innerText ?? "";
   }
-  if (!labelSource) labelSource = text || placeholder || name || (el.id || "");
+  if (!labelSource) labelSource = text || title || placeholder || name || (el.id || "");
 
   const disabled =
     ("disabled" in el && Boolean((el as { disabled?: boolean }).disabled)) ||
@@ -249,7 +260,38 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   if (descriptor.type) snapshot.type = descriptor.type.slice(0, 32);
   if (placeholder) snapshot.placeholder = truncate(placeholder, 120);
   if (descriptor.autocomplete) snapshot.autocomplete = descriptor.autocomplete.slice(0, 64);
+  if (el instanceof HTMLSelectElement) {
+    snapshot.options = Array.from(el.options)
+      .slice(0, 16)
+      .map((option) => truncate(option.textContent ?? option.label ?? "", 60));
+    const selected = el.selectedOptions[0];
+    if (selected && selected.value !== "") {
+      snapshot.selectedOption = truncate(selected.textContent ?? selected.label ?? "", 60);
+    }
+  }
+  if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) {
+    snapshot.checked = el.checked;
+  } else {
+    const ariaChecked = el.getAttribute("aria-checked");
+    if (ariaChecked === "true" || ariaChecked === "false") snapshot.checked = ariaChecked === "true";
+  }
+  const context = nearbyContext(el);
+  if (context) snapshot.context = context;
+  const r = snapshot.rect;
+  snapshot.inViewport = r.y + r.height > 0 && r.x + r.width > 0 && r.y < window.innerHeight && r.x < window.innerWidth;
   return snapshot;
+}
+
+/** Short disambiguating context: nearest enclosing section/form heading, legend, or aria-label. */
+function nearbyContext(el: HTMLElement): string {
+  const container = el.closest("form, section, fieldset, dialog, [role='dialog'], [role='group']");
+  if (!container) return "";
+  const heading = container.querySelector("h1, h2, h3, h4, legend, [aria-label]");
+  const raw =
+    heading && heading !== el
+      ? heading.getAttribute("aria-label") || (heading as HTMLElement).innerText || ""
+      : container.getAttribute("aria-label") ?? "";
+  return truncate(raw, 60);
 }
 
 /** Signature used for delta detection — intentionally excludes geometry. */
@@ -264,6 +306,9 @@ function signatureOf(snapshot: DomElementSnapshot): string {
     snapshot.disabled,
     snapshot.valueMasked,
     snapshot.autocomplete ?? "",
+    snapshot.checked ?? "",
+    snapshot.selectedOption ?? "",
+    (snapshot.options ?? []).join("|"),
   ]);
 }
 

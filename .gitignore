@@ -14,6 +14,10 @@ web-ext.config.ts
 .env.*
 !.env.example
 
+# eval browser profile (holds the extension's stored API key — never commit)
+eval/.profile/
+eval/.output-evaltest/
+
 # logs & caches
 *.log
 npm-debug.log*

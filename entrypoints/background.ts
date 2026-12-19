@@ -158,8 +158,8 @@ function errorInfo(code: string, detail?: string): ErrorInfo {
     case "INVALID_API_KEY":
       return {
         code,
-        messageEn: "Fireworks rejected the API key (401/403). Check it in Settings.",
-        messageAr: "رفض Fireworks مفتاح API (401/403). تحقق منه في الإعدادات.",
+        messageEn: `Fireworks rejected the API key or model access (401/403)${suffix}. Check the key and model in Settings.`,
+        messageAr: `رفض Fireworks مفتاح API أو الوصول للنموذج (401/403)${suffix}. تحقق من المفتاح والنموذج في الإعدادات.`,
       };
     case "RATE_LIMITED":
       return {
@@ -505,6 +505,8 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     model: planResult.model,
     usedVisionFallback: planResult.usedVisionFallback,
     demo: planResult.demo,
+    promptTokens: planResult.promptTokens,
+    completionTokens: planResult.completionTokens,
   };
   session.currentStepIndex = 0;
   broadcast();
@@ -517,7 +519,7 @@ async function advance(token: number): Promise<void> {
   if (token !== runToken) return;
   if (session.currentStepIndex === null) return;
   session.currentStepIndex += 1;
-  await sleep(350);
+  await sleep(200);
   if (token !== runToken) return;
   await processCurrentStep(token);
 }
@@ -657,7 +659,8 @@ async function executeCurrentStep(token: number): Promise<void> {
   }
 
   // Let the overlay callout breathe (and smooth scroll settle) before advancing.
-  const dwell = step.type === "highlight" ? 1700 : step.type === "scroll" ? 850 : 650;
+  // Tuned in iteration 1 (docs/EVAL_LOG.md): was highlight 1700 / scroll 850 / act 650.
+  const dwell = step.type === "highlight" ? 1300 : step.type === "scroll" ? 600 : 450;
   await sleep(dwell);
   if (token !== runToken) return;
 

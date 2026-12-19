@@ -132,9 +132,21 @@ export function executeScroll(el: HTMLElement | null): ExecuteResult {
   return { ok: true, error: null };
 }
 
+/** elementFromPoint that also descends into open shadow roots. */
+function hitTestAt(x: number, y: number): Element | null {
+  let hit = document.elementFromPoint(x, y);
+  while (hit?.shadowRoot) {
+    const inner = hit.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }
+  return hit;
+}
+
 /**
  * Programmatic click. Carries `event.isTrusted === false` (see module note).
  * The Safety Gate has already approved this step before it reaches here.
+ * Refuses when another element covers the target's center (ELEMENT_COVERED).
  */
 export async function executeClick(el: HTMLElement | null): Promise<ExecuteResult> {
   if (!el) return { ok: false, error: "TARGET_MISSING" };
@@ -142,11 +154,40 @@ export async function executeClick(el: HTMLElement | null): Promise<ExecuteResul
     el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
     await delay(CLICK_SETTLE_MS);
     if (!el.isConnected) return { ok: false, error: "TARGET_DETACHED" };
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const hit = hitTestAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      const reachable = hit === el || (hit !== null && (el.contains(hit) || hit.contains(el)));
+      if (!reachable) return { ok: false, error: "ELEMENT_COVERED" };
+    }
     el.click();
     return { ok: true, error: null };
   } catch {
     return { ok: false, error: "CLICK_FAILED" };
   }
+}
+
+/** Resolve a <select> option by value first, then by visible label (case-insensitive). */
+function findSelectOption(
+  el: HTMLSelectElement,
+  value: string,
+): HTMLOptionElement | null {
+  const wanted = value.trim();
+  const byValue = Array.from(el.options).find((o) => o.value === wanted);
+  if (byValue) return byValue;
+  const lower = wanted.toLowerCase();
+  return (
+    Array.from(el.options).find((o) => (o.textContent ?? o.label ?? "").trim().toLowerCase() === lower) ??
+    null
+  );
+}
+
+/** Parse a desired checked state from typed text; undefined means "toggle". */
+function parseDesiredChecked(value: string): boolean | undefined {
+  const v = value.trim().toLowerCase();
+  if (["true", "1", "yes", "on", "checked"].includes(v)) return true;
+  if (["false", "0", "no", "off", "unchecked"].includes(v)) return false;
+  return undefined;
 }
 
 /**
@@ -162,20 +203,49 @@ export async function executeType(
   const blocked = guardSensitiveTyping(el);
   if (blocked) return { ok: false, error: blocked };
   try {
-    el.focus();
+    el.focus({ preventScroll: true });
+    if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) {
+      // "Typing" into a checkbox/radio sets its state: click only when a change is needed.
+      const desired = parseDesiredChecked(value);
+      if (el.type === "radio") {
+        if (!el.checked) el.click();
+        return { ok: true, error: null };
+      }
+      if (desired === undefined || el.checked !== desired) el.click();
+      return { ok: true, error: null };
+    }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       if (!setNativeValue(el, value)) return { ok: false, error: "UNSUPPORTED_FIELD" };
       dispatchBubblingEvents(el, ["input", "change"]);
       return { ok: true, error: null };
     }
     if (el instanceof HTMLSelectElement) {
-      setNativeValue(el, value);
+      const option = findSelectOption(el, value);
+      if (!option) return { ok: false, error: "OPTION_NOT_FOUND" };
+      if (!setNativeValue(el, option.value)) return { ok: false, error: "UNSUPPORTED_FIELD" };
       dispatchBubblingEvents(el, ["input", "change"]);
       return { ok: true, error: null };
     }
     if (el.isContentEditable) {
-      el.textContent = value;
-      dispatchBubblingEvents(el, ["input", "change"]);
+      // execCommand fires beforeinput/input the way editors expect; fall back to textContent.
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      let inserted = false;
+      try {
+        inserted = document.execCommand("insertText", false, value);
+      } catch {
+        inserted = false;
+      }
+      if (!inserted || el.textContent !== value) {
+        el.textContent = value;
+        el.dispatchEvent(
+          new InputEvent("input", { bubbles: true, inputType: "insertText", data: value }),
+        );
+      }
+      dispatchBubblingEvents(el, ["change"]);
       return { ok: true, error: null };
     }
     return { ok: false, error: "UNSUPPORTED_FIELD" };

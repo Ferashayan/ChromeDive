@@ -22,7 +22,7 @@ const COPY: Record<
   en: {
     title: "Microphone access",
     subtitle:
-      "ChromeDive uses your microphone only for voice prompts through the browser's Web Speech API. Audio is handled by your browser — nothing is recorded or stored by ChromeDive.",
+      "ChromeDive uses your microphone only for voice prompts through the browser's Web Speech API. Speech recognition may send audio to your browser's speech service (typically Google) for transcription — ChromeDive itself never records, stores, or transmits audio.",
     requesting: "Requesting microphone permission…",
     granted: "Microphone enabled — you can close this tab and return to ChromeDive.",
     denied:
@@ -33,7 +33,7 @@ const COPY: Record<
   ar: {
     title: "الوصول إلى الميكروفون",
     subtitle:
-      "يستخدم ChromeDive الميكروفون فقط للأوامر الصوتية عبر Web Speech API في المتصفح. الصوت يعالجه المتصفح — لا يسجّل ChromeDive أو يخزّن أي شيء.",
+      "يستخدم ChromeDive الميكروفون فقط للأوامر الصوتية عبر Web Speech API في المتصفح. قد يرسل التعرّف على الكلام الصوت إلى خدمة الكلام في متصفحك (غالباً Google) لتحويله إلى نص — أما ChromeDive نفسه فلا يسجّل الصوت ولا يخزّنه ولا يرسله.",
     requesting: "جارٍ طلب إذن الميكروفون…",
     granted: "تم تفعيل الميكروفون — يمكنك إغلاق هذا التبويب والعودة إلى ChromeDive.",
     denied:

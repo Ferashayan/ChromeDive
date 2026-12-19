@@ -2,7 +2,7 @@ import { ExternalLink, Loader2, Mic, MicOff, Send, Square } from "lucide-react";
 import type { Strings } from "@lib/i18n";
 import type { Language } from "@lib/schema";
 
-export type VoiceState = "idle" | "listening" | "unsupported" | "denied";
+export type VoiceState = "idle" | "listening" | "unsupported" | "denied" | "error";
 
 interface PromptComposerProps {
   t: Strings;
@@ -50,7 +50,7 @@ export function PromptComposer({
           }}
           rows={3}
           maxLength={1000}
-          dir={language === "ar" ? "rtl" : "ltr"}
+          dir="auto"
           placeholder={t.promptPlaceholder}
           disabled={busy}
           className="w-full resize-none bg-transparent px-1.5 py-1 text-[13px] text-slate-100 placeholder:text-slate-500 focus:outline-none disabled:opacity-60"
@@ -96,6 +96,12 @@ export function PromptComposer({
       {voiceState === "unsupported" ? (
         <p className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
           {t.micUnsupported}
+        </p>
+      ) : null}
+
+      {voiceState === "error" ? (
+        <p className="rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+          {t.micError}
         </p>
       ) : null}
 

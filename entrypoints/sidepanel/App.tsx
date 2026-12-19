@@ -138,8 +138,11 @@ export default function App() {
         event.error === "audio-capture"
       ) {
         setVoiceState("denied");
-      } else if (event.error !== "aborted" && event.error !== "no-speech") {
+      } else if (event.error === "no-speech" || event.error === "aborted") {
         setVoiceState("idle");
+      } else {
+        // network / language-not-supported / other engine failures
+        setVoiceState("error");
       }
     };
     recognition.onend = () => {

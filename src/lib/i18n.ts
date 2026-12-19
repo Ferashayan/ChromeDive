@@ -30,6 +30,7 @@ export const EN = {
   listening: "Listening…",
   micUnsupported: "Speech recognition is not available in this browser.",
   micDenied: "Microphone access was blocked. Open the microphone setup page to grant it.",
+  micError: "Voice recognition failed — the browser's speech service may be offline or unavailable here. Check your connection or type instead.",
   openMicPage: "Open microphone setup",
 
   settings: "Settings",
@@ -126,6 +127,7 @@ export const AR: Record<UiKey, string> = {
   listening: "أستمع…",
   micUnsupported: "التعرّف على الكلام غير متاح في هذا المتصفح.",
   micDenied: "تم حظر إذن الميكروفون. افتح صفحة إعداد الميكروفون لمنحه.",
+  micError: "فشل التعرّف على الصوت — قد تكون خدمة الكلام في المتصفح غير متاحة أو بلا اتصال. تحقق من الاتصال أو اكتب طلبك بدلاً من ذلك.",
   openMicPage: "فتح إعداد الميكروفون",
 
   settings: "الإعدادات",

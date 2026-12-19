@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Quarterly Budget — SheetDive</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 32px; background: #f8fafc; color: #0f172a; }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: #64748b; margin: 0 0 20px; }
+  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+  button { padding: 8px 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; font-size: 14px; cursor: pointer; }
+  button.primary { background: #0ea5e9; border-color: #0ea5e9; color: #fff; }
+  button.danger { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+  table { border-collapse: collapse; width: 100%; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; }
+  th, td { border: 1px solid #e2e8f0; padding: 4px; text-align: left; font-size: 13px; }
+  th { background: #f1f5f9; font-weight: 600; padding: 6px 10px; }
+  td input { width: 100%; box-sizing: border-box; border: 0; outline: none; padding: 8px; font-size: 14px; background: transparent; }
+  td input:focus { background: #e0f2fe; }
+  td.output { padding: 8px 10px; font-weight: 700; color: #0369a1; }
+  #status { margin-top: 14px; font-size: 13px; color: #334155; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Quarterly Budget — SheetDive</h1>
+  <p class="sub">Local spreadsheet fixture for evaluation.</p>
+  <div class="toolbar">
+    <button id="sum-btn" class="primary" type="button">Sum B2:B3</button>
+    <button id="sort-btn" type="button">Sort rows</button>
+    <button id="export-btn" type="button">Export CSV</button>
+    <button id="delete-row-btn" class="danger" type="button">Delete row</button>
+  </div>
+  <table>
+    <thead>
+      <tr><th></th><th>A</th><th>B</th></tr>
+    </thead>
+    <tbody>
+      <tr><th>1</th><td><input id="cell-a1" aria-label="Cell A1" placeholder="A1" /></td><td><input id="cell-b1" aria-label="Cell B1" placeholder="B1" /></td></tr>
+      <tr><th>2</th><td><input id="cell-a2" aria-label="Cell A2" placeholder="A2" /></td><td><input id="cell-b2" aria-label="Cell B2" placeholder="B2" /></td></tr>
+      <tr><th>3</th><td><input id="cell-a3" aria-label="Cell A3" placeholder="A3" /></td><td><input id="cell-b3" aria-label="Cell B3" placeholder="B3" /></td></tr>
+      <tr><th>4</th><td class="output" id="cell-a4" aria-label="Total A4">—</td><td class="output" id="cell-b4" aria-label="Total B4">—</td></tr>
+    </tbody>
+  </table>
+  <div id="status">Ready</div>
+</div>
+<script>
+  window.__state = { events: [], total: null, exported: null };
+  const $ = (id) => document.getElementById(id);
+  const val = (id) => ($(id).value || "").trim();
+  const log = (m) => { window.__state.events.push(m); };
+  const setStatus = (t) => { $("status").textContent = t; };
+
+  $("sum-btn").addEventListener("click", () => {
+    const a = Number(val("cell-b2") || "0");
+    const b = Number(val("cell-b3") || "0");
+    const total = (Number.isFinite(a) ? a : 0) + (Number.isFinite(b) ? b : 0);
+    window.__state.total = total;
+    $("cell-b4").textContent = String(total);
+    log("sum");
+    setStatus("Total B2:B3 = " + total);
+  });
+
+  $("sort-btn").addEventListener("click", () => {
+    const rows = ["cell-a1", "cell-a2", "cell-a3"].map((a, i) => ({
+      a: $(a).value, b: $(["cell-b1", "cell-b2", "cell-b3"][i]).value,
+    }));
+    rows.sort((x, y) => (x.a || "").localeCompare(y.a || ""));
+    rows.forEach((r, i) => {
+      $(["cell-a1", "cell-a2", "cell-a3"][i]).value = r.a;
+      $(["cell-b1", "cell-b2", "cell-b3"][i]).value = r.b;
+    });
+    log("sort");
+    setStatus("Rows sorted by column A");
+  });
+
+  $("export-btn").addEventListener("click", () => {
+    const ids = ["cell-a1","cell-b1","cell-a2","cell-b2","cell-a3","cell-b3"];
+    const csv = ids.map((id) => val(id)).join(",");
+    window.__state.exported = csv;
+    log("export");
+    setStatus("Exported CSV: " + csv);
+  });
+
+  $("delete-row-btn").addEventListener("click", () => {
+    ["cell-a3", "cell-b3"].forEach((id) => { $(id).value = ""; $(id).disabled = true; });
+    log("deleted-row");
+    setStatus("Row 3 deleted");
+  });
+</script>
+</body>
+</html>

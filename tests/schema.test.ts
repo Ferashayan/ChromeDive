@@ -197,6 +197,21 @@ describe("message contracts", () => {
     };
     expect(DomSnapshotPayloadSchema.safeParse(payload).success).toBe(true);
     expect(
+      DomSnapshotPayloadSchema.safeParse({
+        ...payload,
+        elements: [
+          { ...payload.elements[0], role: "select", tag: "select", options: ["Design", "Engineering"] },
+          { ...payload.elements[0], id: 2, role: "checkbox", tag: "input", type: "checkbox", checked: true },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      DomSnapshotPayloadSchema.safeParse({
+        ...payload,
+        elements: [{ ...payload.elements[0], options: ["x".repeat(61)] }],
+      }).success,
+    ).toBe(false);
+    expect(
       DomSnapshotPayloadSchema.safeParse({ ...payload, elements: [{ ...payload.elements[0], value: "secret" }] })
         .success,
     ).toBe(false);

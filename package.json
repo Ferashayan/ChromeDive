@@ -12,7 +12,9 @@
     "postinstall": "wxt prepare",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "eval": "node eval/run.mjs",
+    "eval:setup": "node eval/run.mjs --setup"
   },
   "dependencies": {
     "@wxt-dev/module-react": "^1.2.2",
@@ -27,6 +29,7 @@
     "@types/node": "^22.20.8",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
+    "playwright-core": "^1.66.1",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.9.3",
     "vite": "^8.4.4",

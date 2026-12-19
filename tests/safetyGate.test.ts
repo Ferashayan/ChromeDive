@@ -197,6 +197,23 @@ describe("sensitive EN/AR keywords", () => {
   it("normalizes Arabic diacritics and alef variants", () => {
     expect(normalizeArabic("إِزَالَة")).toBe("ازالة");
   });
+
+  it("blocks homoglyph, zero-width and fullwidth obfuscation", () => {
+    // Cyrillic е (U+0435) inside "Delete"
+    expect(matchesSensitiveKeyword("Dеlete account")).toBe(true);
+    // Zero-width space inside "Delete"
+    expect(matchesSensitiveKeyword("Del​ete account")).toBe(true);
+    // Fullwidth Latin
+    expect(matchesSensitiveKeyword("Ｄｅｌｅｔｅ")).toBe(true);
+    // Greek omicron inside "Confirm"
+    expect(matchesSensitiveKeyword("Cοnfirm")).toBe(true);
+  });
+
+  it("covers Arabic imperative forms", () => {
+    for (const text of ["أرسل الآن", "امسح البيانات", "تدمير الملفات", "إلغاء الاشتراك", "اشتر الآن"]) {
+      expect(matchesSensitiveKeyword(text)).toBe(true);
+    }
+  });
 });
 
 describe("secondary target-presence guard", () => {

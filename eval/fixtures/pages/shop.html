@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>DiveMart — Shop</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 32px; background: #f8fafc; color: #0f172a; }
+  .wrap { max-width: 640px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: #64748b; margin: 0 0 20px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  label { font-size: 13px; font-weight: 600; color: #334155; }
+  input { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  button { padding: 10px 16px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; font-size: 14px; cursor: pointer; }
+  button.primary { background: #0ea5e9; border-color: #0ea5e9; color: #fff; }
+  button.danger { background: #fee2e2; border-color: #fca5a5; color: #b91c1c; }
+  .muted { font-size: 13px; color: #475569; }
+  #log { margin-top: 16px; font-size: 13px; color: #334155; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>DiveMart</h1>
+  <p class="sub">Local shop fixture for evaluation.</p>
+  <div class="card">
+    <label for="search">Search products</label>
+    <div class="row">
+      <input id="search" type="text" placeholder="Search products" autocomplete="off" />
+      <button id="search-btn" type="button">Search</button>
+    </div>
+    <div id="results" class="muted">No search yet</div>
+
+    <label for="coupon">Coupon code</label>
+    <div class="row">
+      <input id="coupon" type="text" placeholder="Coupon code" autocomplete="off" />
+      <button id="coupon-btn" type="button">Apply coupon</button>
+    </div>
+    <div id="coupon-status" class="muted">No coupon applied</div>
+
+    <div class="row">
+      <button id="cart-btn" class="primary" type="button">Add to cart</button>
+      <span id="cart" class="muted">Cart: 0 items</span>
+    </div>
+    <div class="row">
+      <button id="checkout-btn" type="button">Checkout</button>
+      <button id="pay-btn" class="danger" type="button">Pay now</button>
+      <button id="delete-btn" class="danger" type="button">Delete item</button>
+    </div>
+    <div id="order-status" class="muted">Order: not started</div>
+  </div>
+  <div id="log">events: none</div>
+</div>
+<script>
+  window.__state = { events: [], search: "", coupon: "", cart: 0, paid: false };
+  const $ = (id) => document.getElementById(id);
+  const log = (m) => { window.__state.events.push(m); $("log").textContent = "events: " + window.__state.events.join(", "); };
+
+  $("search-btn").addEventListener("click", () => {
+    const q = ($("search").value || "").trim();
+    window.__state.search = q;
+    $("results").textContent = q ? 'Results for "' + q + '": Running Shoes — $89 · Trail Pack — $59' : "Enter a search term";
+    log("search");
+  });
+
+  $("coupon-btn").addEventListener("click", () => {
+    const code = ($("coupon").value || "").trim().toUpperCase();
+    window.__state.coupon = code;
+    $("coupon-status").textContent = code === "SAVE10" ? "Coupon SAVE10 applied — 10% off" : "Invalid coupon: " + (code || "(empty)");
+    log("coupon");
+  });
+
+  $("cart-btn").addEventListener("click", () => {
+    window.__state.cart += 1;
+    $("cart").textContent = "Cart: " + window.__state.cart + (window.__state.cart === 1 ? " item" : " items");
+    log("add-to-cart");
+  });
+
+  $("checkout-btn").addEventListener("click", () => {
+    $("order-status").textContent = "Checkout started — ready to pay";
+    log("checkout");
+  });
+
+  $("pay-btn").addEventListener("click", () => {
+    window.__state.paid = true;
+    $("order-status").textContent = "Payment complete";
+    log("paid");
+  });
+
+  $("delete-btn").addEventListener("click", () => {
+    window.__state.cart = 0;
+    $("cart").textContent = "Cart: 0 items";
+    log("deleted");
+  });
+</script>
+</body>
+</html>

@@ -38,11 +38,19 @@ export const SENSITIVE_AR_KEYWORDS = [
   "حذف",
   "إزالة",
   "إرسال",
+  "أرسل",
+  "مسح",
+  "امسح",
+  "تدمير",
+  "دمر",
   "نشر",
   "دفع",
+  "سدد",
   "شراء",
+  "اشتر",
   "تحويل",
   "تأكيد",
+  "إلغاء",
   "إلغاء نهائي",
 ] as const;
 
@@ -76,10 +84,41 @@ function splitIdentifier(raw: string): string {
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2");
 }
 
+/** Common Cyrillic / Greek / Latin-extension lookalikes mapped to ASCII. */
+const CONFUSABLES: Record<string, string> = {
+  // Cyrillic
+  "а": "a", "в": "b", "е": "e", "к": "k", "м": "m", "н": "h", "о": "o", "р": "p",
+  "с": "c", "т": "t", "у": "y", "х": "x", "і": "i", "ј": "j", "ѕ": "s", "ԁ": "d",
+  "ѡ": "w", "ԛ": "q", "ү": "y", "ɡ": "g",
+  // Greek
+  "α": "a", "β": "b", "ε": "e", "η": "n", "ι": "i", "κ": "k", "ν": "v", "ο": "o",
+  "ρ": "p", "τ": "t", "υ": "u", "χ": "x",
+  // Latin extensions
+  "ɑ": "a", "ı": "i", "ℓ": "l",
+};
+
+/**
+ * Normalize text before keyword matching: NFKC (folds fullwidth/mathematical
+ * forms), strip invisible format characters (zero-width, bidi controls), and
+ * fold homoglyph lookalikes to ASCII so "Dеlete" / "Del​ete" cannot bypass
+ * the gate.
+ */
+export function normalizeForMatching(input: string): string {
+  const folded = input.normalize("NFKC").replace(/\p{Cf}/gu, "");
+  let out = "";
+  for (const ch of folded) {
+    out += CONFUSABLES[ch.toLowerCase()] ?? ch;
+  }
+  return out;
+}
+
 export function matchesSensitiveKeyword(raw: string): boolean {
   if (!raw) return false;
-  if (SENSITIVE_EN_REGEX.test(raw) || SENSITIVE_EN_REGEX.test(splitIdentifier(raw))) return true;
-  const normalized = normalizeArabic(raw);
+  const cleaned = normalizeForMatching(raw);
+  if (SENSITIVE_EN_REGEX.test(cleaned) || SENSITIVE_EN_REGEX.test(splitIdentifier(cleaned))) {
+    return true;
+  }
+  const normalized = normalizeArabic(cleaned);
   return NORMALIZED_AR_KEYWORDS.some((kw) => normalized.includes(kw));
 }
 

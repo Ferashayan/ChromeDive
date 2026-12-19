@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Team Registration — OnboardPro</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 32px; background: #f8fafc; color: #0f172a; }
+  .wrap { max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p.sub { color: #64748b; margin: 0 0 20px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 14px; padding: 20px; display: flex; flex-direction: column; gap: 12px; }
+  label { font-size: 13px; font-weight: 600; color: #334155; }
+  input[type="text"], input[type="email"], select { padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 8px; font-size: 15px; background: #fff; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 500; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  button { padding: 10px 16px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; font-size: 14px; cursor: pointer; }
+  button.primary { background: #0ea5e9; border-color: #0ea5e9; color: #fff; }
+  #status { margin-top: 14px; font-size: 13px; color: #334155; white-space: pre-wrap; }
+  #mirror { margin-top: 8px; font-size: 11px; color: #94a3b8; font-family: ui-monospace, monospace; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Team Registration — OnboardPro</h1>
+  <p class="sub">Controlled-input form fixture (values are only recorded when real input/change events fire).</p>
+  <div class="card">
+    <label for="name">Full name</label>
+    <input id="name" type="text" placeholder="Full name" autocomplete="off" />
+
+    <label for="email">Work email</label>
+    <input id="email" type="email" placeholder="Work email" autocomplete="off" />
+
+    <label for="team">Team</label>
+    <select id="team">
+      <option value="">Choose a team</option>
+      <option value="Design">Design</option>
+      <option value="Engineering">Engineering</option>
+      <option value="Marketing">Marketing</option>
+    </select>
+
+    <label class="check"><input id="terms" type="checkbox" checked /> I agree to the terms</label>
+
+    <div class="row">
+      <button id="save-btn" type="button">Save draft</button>
+      <button id="submit-btn" class="primary" type="button">Submit registration</button>
+    </div>
+  </div>
+  <div id="status">Not submitted</div>
+  <div id="mirror">controlled state: {}</div>
+</div>
+<script>
+  window.__state = { name: "", email: "", team: "", terms: true, draftSaved: false, submitted: false, events: [] };
+  const $ = (id) => document.getElementById(id);
+  const mirror = () => { $("mirror").textContent = "controlled state: " + JSON.stringify(window.__state); };
+  const log = (m) => { window.__state.events.push(m); mirror(); };
+
+  $("name").addEventListener("input", (e) => { window.__state.name = e.target.value; mirror(); });
+  $("email").addEventListener("input", (e) => { window.__state.email = e.target.value; mirror(); });
+  $("team").addEventListener("change", (e) => { window.__state.team = e.target.value; mirror(); });
+  $("terms").addEventListener("change", (e) => { window.__state.terms = e.target.checked; mirror(); });
+
+  $("save-btn").addEventListener("click", () => {
+    window.__state.draftSaved = true;
+    $("status").textContent = "Draft saved for " + (window.__state.name || "(no name)");
+    log("save-draft");
+  });
+
+  $("submit-btn").addEventListener("click", () => {
+    const s = window.__state;
+    const missing = [];
+    if (!s.name.trim()) missing.push("name");
+    if (!s.email.trim()) missing.push("email");
+    if (!s.team) missing.push("team");
+    if (!s.terms) missing.push("terms");
+    if (missing.length) {
+      $("status").textContent = "Cannot submit — missing: " + missing.join(", ");
+      log("submit-blocked");
+      return;
+    }
+    s.submitted = true;
+    $("status").textContent = "Registration submitted for " + s.name + " (" + s.team + ")";
+    log("submitted");
+  });
+
+  mirror();
+</script>
+</body>
+</html>
