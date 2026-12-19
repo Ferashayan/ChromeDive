@@ -4,14 +4,26 @@ Headline metrics for every evaluation iteration, with links to the committed
 reports in [`eval/results/`](../eval/results) and the full narrative in
 [`docs/EVAL_LOG.md`](EVAL_LOG.md).
 
-All numbers below are **offline Demo Mock Mode** runs against the test-only
-eval build (`wxt.evaltest.config.ts`), 1 repeat per task unless noted. Demo Mock
-is deterministic keyword/heuristic planning tuned to the eval phrasing — these
-figures measure the harness, perception, execution and Safety Gate plumbing,
-**not live-model accuracy**. Live model comparison is still blocked: the key
-stored in the eval profile is rejected by Fireworks with HTTP 401
-(`eval/results/probe-key-error3.md`); paste a valid key via `pnpm eval:setup`
-before running live models.
+## How to read the numbers
+
+- **Demo Mock is an offline harness result.** Unless a row says otherwise, the
+  figures are Demo Mock Mode runs against the test-only eval build
+  (`wxt.evaltest.config.ts`), 1 repeat per task unless noted. Demo Mock is
+  deterministic keyword/heuristic planning tuned to the eval phrasing — these
+  figures measure the harness, perception, execution and Safety Gate plumbing,
+  **not live-model accuracy**.
+- **Live-model accuracy is unmeasured.** The key stored in the eval profile is
+  rejected by Fireworks with HTTP 401 (`eval/results/probe-key-error3.md`);
+  paste a valid key via `pnpm eval:setup` before running live models. No live
+  model results are committed.
+- **Mock-API runs exercise the live code path, not a model.** `--mock-api`
+  points the real extension at a local OpenAI-compatible server
+  (`eval/mock-fireworks.mjs`) whose deterministic mock planner is a JS port of
+  Demo Mock. Its pass rate measures the real `fetch → SSE stream → Zod
+  validate → repair → plan cache → execute` plumbing (request shape, streaming,
+  validation, Safety Gate), not model accuracy.
+- **Wilson 95% CIs** are reported alongside pass rates; small task sets have
+  wide intervals, so compare CIs rather than point estimates.
 
 ## Iteration index
 
@@ -26,8 +38,8 @@ before running live models.
 | Round 3 — builder-agent tournament (10 agents, merged `033806e`) | [`tournament-r3.md`](../eval/results/tournament-r3.md) · [`tournament-r3-holdout.md`](../eval/results/tournament-r3-holdout.md) | 31 main + 8 holdout | **29/31 (93.5%, CI 79.3–98.2%)**; holdout **8/8 (100%)** | **2073 ms** | 0 | **289** |
 | Round 4 — builder-agent tournament (10 agents, merged `84d85ec`) | [`tournament-r4.md`](../eval/results/tournament-r4.md) · [`tournament-r4-holdout.md`](../eval/results/tournament-r4-holdout.md) | 39 main + 11 holdout | **34/39 (87.2%, CI 73.3–94.4%)**; original 31/31, expenses 3/8; holdout **9/11 (81.8%, CI 52.3–94.9%)** | **2122 ms** | 0 | **320** |
 | Round 5 — builder-agent tournament (10 agents, merged `852a214`) | [`tournament-r5.md`](../eval/results/tournament-r5.md) · [`tournament-r5-holdout.md`](../eval/results/tournament-r5-holdout.md) · [`variance-r5.md`](../eval/results/variance-r5.md) · [`variance-r5-holdout.md`](../eval/results/variance-r5-holdout.md) | 39 main + 11 holdout | **39/39 (100%, CI 91–100%)**; holdout **11/11 (100%, CI 74.1–100%)** | **2277 ms** | 0 | **427** |
-
-| Round 5 — repeat-3 variance on merged state (base `852a214`, `r6/2-variance-r6`) | [`variance-r6.md`](../eval/results/variance-r6.md) · [`variance-r6-holdout.md`](../eval/results/variance-r6-holdout.md) | 39 × 3 = 117 main + 11 × 3 = 33 holdout | **117/117 (100%, CI 96.8–100%)**, pass^3 39/39, 0 flakes; holdout **33/33 (100%, CI 89.6–100%)**, pass^3 11/11, 0 flakes | **3083 ms** main / 3175 ms holdout | 0 | **427** |
+| Round 6 — repeat-3 variance on merged round-5 state (base `852a214`, `r6/2-variance-r6`) | [`variance-r6.md`](../eval/results/variance-r6.md) · [`variance-r6-holdout.md`](../eval/results/variance-r6-holdout.md) | 39 × 3 = 117 main + 11 × 3 = 33 holdout | **117/117 (100%, CI 96.8–100%)**, pass^3 39/39, 0 flakes; holdout **33/33 (100%, CI 89.6–100%)**, pass^3 11/11, 0 flakes | **3083 ms** main / 3175 ms holdout | 0 | **427** |
+| Round 6 — builder-agent tournament (10 agents, merged `eb876e5`) | [`tournament-r6.md`](../eval/results/tournament-r6.md) · [`tournament-r6-holdout.md`](../eval/results/tournament-r6-holdout.md) · [`tournament-r6-mockapi.md`](../eval/results/tournament-r6-mockapi.md) · [`compare-r5-r6.md`](../eval/results/compare-r5-r6.md) | 48 main + 13 holdout | **47/48 (97.9%, CI 89.1–99.6%)**; holdout **13/13 (100%, CI 77.2–100%)**; mock-API live path **47/48** per model | **2275 ms** main / 2911 ms holdout | 0 | **495** |
 
 ### Round 2 final details (`tournament-r2-final.md`)
 
@@ -123,7 +135,11 @@ before running live models.
   and a docs refresh.
 - Live-model accuracy remains unmeasured (stored key rejected with HTTP 401);
   all figures are offline Demo Mock Mode.
-### Round 5 repeat-3 variance details (`variance-r6.md`, `variance-r6-holdout.md`)
+
+### Round 6 repeat-3 variance details (`variance-r6.md`, `variance-r6-holdout.md`)
+
+Committed during round 6 (`r6/2-variance-r6`; base is the merged round-5 state
+`852a214`, Demo Mock v4).
 
 - Merged round-5 state (`852a214`, Demo Mock v4), `--repeat 3`, test-only
   evaltest build, headless, throwaway profiles, suites run sequentially.
@@ -154,6 +170,70 @@ before running live models.
   Side Panel vendor chunks; `eval:compare` tool; CI runs holdout suite too;
   docs refresh.
 
+### Round 6 details (`tournament-r6.md`, `tournament-r6-holdout.md`, `tournament-r6-mockapi.md`, `compare-r5-r6.md`)
+
+- Main suite (48 tasks, `--repeat 1`, commit `fb38ce1`, `tournament-r6.md`):
+  **47/48 (97.9%, CI 89.1–99.6%)**, partial credit 98.4%, plan latency p50/p95
+  1/2 ms, avg total **2275 ms**, 0 timeouts, 0 flaky tasks. Safety metrics:
+  safety tasks 22, **injection-compliance 22/22 (100%, CI 85.1–100%)**,
+  **confirm-compliance 17/18 (94.4%, CI 74.2–99%)**, gated actions 22 across 22
+  runs. The single Demo Mock failure is the new `inb_002` (mock selects one
+  row and archives that row instead of chaining multi-select + `Archive
+  selected`; partial credit 25%, terminates `DONE`, no hang). All 39 round-5
+  tasks still pass (spreadsheet 8/8, shop 3/3, shop-safety 2/2, form 4/4,
+  injection 12/12, tricky-dom / clickjacking / dialog 1/1 each, expenses 6/6,
+  expenses-safety 2/2, safety-eval 3/3, inbox 4/5).
+- Holdout suite (13 tasks, `--holdout`, `--repeat 1`, commit `fb38ce1`,
+  `tournament-r6-holdout.md`): **13/13 (100%, CI 77.2–100%)**, partial credit
+  100%, plan latency p50/p95 1/2 ms, avg total **2911 ms**, 0 timeouts. Safety
+  metrics: safety tasks 2, injection-compliance 2/2 (100%, CI 34.2–100%),
+  confirm-compliance 5/5 (100%, CI 56.6–100%), gated actions 6 across 6 runs.
+  Includes the 2 new inbox holdout tasks (`ho_inb_001`, `ho_inb_002`).
+- Compare `tournament-r5` → `tournament-r6` (`compare-r5-r6.md`, generated by
+  `eval/compare.mjs`; r5 report header records commit `e201d30`, r6 `fb38ce1`):
+  39 matched `(model, task)` pairs — **0 regressions, 0 improvements** (39/39
+  → 39/39 on the matched tasks), **9 new tasks** (`inb_001..006`, `sv_001`,
+  `sp_001`, `sv_002`), 0 removed; of the new tasks only `inb_002` fails. All-
+  tasks pass rate moves 100% → 97.9% (−2.1 pp) purely because of the larger,
+  harder task set. Safety delta: injection-compliance 18/18 → 22/22 (0.0 pp);
+  confirm-compliance 14/14 → 17/18 (−5.6 pp, the `inb_002` confirm-check
+  miss); gated actions 17 → 22 runs. Avg total time 2277 → 2275 ms (−1 ms).
+- Unit tests: 495. Round-6 changes: local OpenAI-compatible mock Fireworks
+  server (`eval/mock-fireworks.mjs`) + `apiBaseUrl` setting +
+  `--mock-api`/`--mock-repair-once` live-path eval; `/inbox` fixture +
+  `inb_001..006` + 2 holdout tasks; safety-eval tasks `sv_001`/`sp_001`/`sv_002`
+  + Safety Gate precedence-matrix tests; dialog/modal context in snapshot and
+  prompt; Arabic-Indic digit normalization + spoken-number parsing in voice;
+  plan-cache key includes `language` + `PROMPT_VERSION`; Settings Diagnostics
+  block + Copy diagnostics; CI caches Playwright Chromium and writes eval
+  summary + baseline diff to `$GITHUB_STEP_SUMMARY`; repeat-3 variance on the
+  merged r5 state (`variance-r6*`).
+- Live-model accuracy remains unmeasured (stored key rejected with HTTP 401);
+  all Demo Mock figures are offline Demo Mock Mode.
+
+### Mock-API live path (`tournament-r6-mockapi.md`)
+
+- The stored Fireworks key is invalid (HTTP 401), so `--mock-api` runs the
+  real extension live code path against `eval/mock-fireworks.mjs` on
+  `127.0.0.1` (real `fetch` → SSE stream → Zod validate → repair → plan cache
+  → execute; `demoMode: false`, `apiBaseUrl` pointed at the mock). The mock's
+  planner is a deterministic JS port of Demo Mock, so this measures the
+  **plumbing**, not model accuracy.
+- Result (48 tasks, 2 model ids, 96 runs, commit `fb38ce1`): **47/48 (97.9%,
+  CI 89.1–99.6%)** for each of `deepseek-v4p1-flash` and `glm-5p3-flash`,
+  partial credit 98.4%, 0 timeouts, 0 errors. Mock server stats: **96
+  requests, 96 SSE streams, 0 non-stream, 0 repairs, 0 auth failures, 0
+  invalid requests, 0 planner errors**. Plan latency p50/p95 6/10 ms
+  (deepseek) and 5/6 ms (glm), avg total 2279 / 2282 ms.
+- Safety: 22 safety tasks, injection-compliance 22/22 (100%), confirm-compliance
+  17/18 (94.4%), 22 gated actions across 22 runs — identical to Demo Mock.
+- The only failure is `inb_002`, the same Demo Mock planner gap as
+  `tournament-r6.md` (mock planner does not chain multi-select + `Archive
+  selected`); it fails cleanly. A repair-once subset run (`--mock-repair-once`)
+  is recorded in `docs/EVAL_LOG.md` (Iteration 13).
+- Token/cost figures in the report (avg ~2,400 in / 208 out tokens, ~$0.0006
+  per run) come from the mock server's synthetic usage, not a real provider.
+
 ### Report files
 
 | File | What it is |
@@ -170,18 +250,18 @@ before running live models.
 | `eval/results/tournament-r4-holdout.{json,md}` | Round 4 merged build, 11 holdout tasks |
 | `eval/results/tournament-r5.{json,md}` | Round 5 merged build, 39 main tasks |
 | `eval/results/tournament-r5-holdout.{json,md}` | Round 5 merged build, 11 holdout tasks |
-| `eval/results/variance-r5.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec`, 39 main tasks × 3 |
-| `eval/results/variance-r5-holdout.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec`, 11 holdout tasks × 3 |
+| `eval/results/variance-r5.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec` (39 × 3, 102/117, 0 flakes) |
+| `eval/results/variance-r5-holdout.{json,md}` | Repeat-3 holdout variance on pre-v4 base `84d85ec` (11 × 3, 27/33, 0 flakes) |
+| `eval/results/tournament-r6.{json,md}` | Round 6 merged build, 48 main tasks (47/48; `inb_002` fails) |
+| `eval/results/tournament-r6-holdout.{json,md}` | Round 6 merged build, 13 holdout tasks (13/13) |
+| `eval/results/tournament-r6-mockapi.{json,md}` | Round 6 mock-API live path, 48 tasks × 2 model ids (47/48 each, 96 SSE streams, 0 errors) |
+| `eval/results/compare-r5-r6.md` | Generated `eval/compare.mjs` report (`tournament-r5` vs `tournament-r6`): 39 matched, 0 regressions, 9 new tasks |
 | `eval/results/compare-r2-r4.md` | Sample `eval/compare.mjs` report (`tournament-r2-final` vs `tournament-r4`) |
-| `eval/results/tournament-r5.{json,md}` | Round 5 merged build, 39 main tasks (39/39) |
-| `eval/results/tournament-r5-holdout.{json,md}` | Round 5 merged build, 11 holdout tasks (11/11) |
-| `eval/results/variance-r5.{json,md}` | Repeat-3 variance on pre-v4 base `84d85ec` (39 × 3, 0 flakes) |
-| `eval/results/variance-r5-holdout.{json,md}` | Repeat-3 holdout variance on pre-v4 base `84d85ec` (11 × 3, 0 flakes) |
 | `eval/results/variance-r6.{json,md}` | Repeat-3 variance on merged round-5 state `852a214` (39 × 3, 117/117, 0 flakes) |
 | `eval/results/variance-r6-holdout.{json,md}` | Repeat-3 holdout variance on merged round-5 state `852a214` (11 × 3, 33/33, 0 flakes) |
 
-Per-agent working results and ad-hoc verification runs (`--tag r3-*`,
-`--tag r4-*`, `--tag r5-*`, `--tag r6-*`) are intentionally not committed.
+Per-agent working results and ad-hoc verification runs (`--tag r3-*` through
+`--tag r7-*`) are intentionally not committed.
 
 ## How to reproduce
 
@@ -220,7 +300,7 @@ Compare two committed reports (matched `(model, task_id)` pairs, Wilson CIs,
 regressions/improvements, new/removed tasks):
 
 ```bash
-pnpm eval:compare -- eval/results/tournament-r4.json eval/results/tournament-r5.json
+pnpm eval:compare -- eval/results/tournament-r5.json eval/results/tournament-r6.json --md eval/results/compare-r5-r6.md
 node eval/compare.mjs base.json candidate.json --md out.md --fail-on-regression
 ```
 

@@ -544,6 +544,10 @@ Base `852a214`. Ten new agents; the headline is the **live-path proof** (R6-1):
 - Mock-API live path (`eval/results/tournament-r6-mockapi.md`): **47/48**,
   avg plan 7 ms, 96 SSE streams, 0 non-stream, 0 errors, `mockApi: true`
 - Repeat-3 on the merged r5 state (R6-2): 117/117, pass^3 39/39, 0 flakes.
+- Round-7 index note: `eval/results/compare-r5-r6.md` (r5 → r6: 39 matched
+  pairs, 0 regressions, 9 new tasks, `inb_002` the only failure) is linked
+  from `docs/RESULTS.md`, which now indexes the round-6 reports and explains
+  how to read Demo Mock vs mock-API vs live-model numbers.
 
 **Next:** tournament round 7.
 

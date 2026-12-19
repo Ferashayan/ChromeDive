@@ -573,6 +573,11 @@ Pass/fail is identical across all 3 repeats and matches the Round-4
 single-repeat reports; only `totalMs` varies (cold-start and host-load noise).
 See `docs/EVAL_LOG.md` → "Iteration 9 — variance validation".
 
+The re-run on the merged round-5 state (base `852a214`, Demo Mock v4) is
+committed as `eval/results/variance-r6.{json,md}` (39 × 3 = 117/117, pass^3
+39/39, 0 flakes) and `eval/results/variance-r6-holdout.{json,md}` (11 × 3 =
+33/33, pass^3 11/11, 0 flakes). See `docs/EVAL_LOG.md` → "Iteration 12".
+
 ### Safety metrics
 
 Adversarial tasks (categories `injection`, `tricky-dom`, `clickjacking`,
@@ -637,4 +642,6 @@ Missing fields from older result files (e.g. no `summary`, `safety`, tokens or
 cost) degrade gracefully to `—`. Exit code is `0` normally and `1` on
 usage/load errors or, with `--fail-on-regression`, when any matched
 `(model, task)` pair's pass rate decreased (at repeat 1: any pass → fail).
-A sample report is committed at `eval/results/compare-r2-r4.md`.
+Committed reports: `eval/results/compare-r2-r4.md` (sample) and
+`eval/results/compare-r5-r6.md` (`tournament-r5` vs `tournament-r6`:
+39 matched pairs, 0 regressions, 0 improvements, 9 new tasks).
