@@ -19,7 +19,7 @@ import {
 } from "@components/runHistoryModel";
 import { StepsTimeline } from "@components/StepsTimeline";
 import { getStrings, type UiKey } from "@lib/i18n";
-import { mergeTranscript, pickSpeechVoice } from "@lib/voice";
+import { mergeTranscript } from "@lib/voice";
 import {
   BgStateSnapshotSchema,
   DEFAULT_SETTINGS,
@@ -201,11 +201,10 @@ export default function App() {
   const onDeviceOnlyRef = useRef(settings.onDeviceOnly);
   const voiceAutoRunRef = useRef(settings.voiceAutoRun);
   const voicePauseActRef = useRef(settings.voicePauseAct);
-  const voiceSpeakBackRef = useRef(settings.voiceSpeakBack);
   /** True only when the user ended dictation themselves (tap mic / release PTT). */
   const autoRunOnEndRef = useRef(false);
   const busyRef = useRef(false);
-  const submitPromptRef = useRef<(text: string, fromVoice?: boolean) => void>(() => {});
+  const submitPromptRef = useRef<(text: string) => void>(() => {});
   /** Live voice: pause-act timer + latest candidate text while speaking. */
   const pauseTimerRef = useRef<number | null>(null);
   const liveCandidateRef = useRef("");
@@ -213,9 +212,6 @@ export default function App() {
   /** True while the user wants live voice to resume listening after each run. */
   const liveLoopRef = useRef(false);
   const startFreshListeningRef = useRef<() => void>(() => {});
-  /** Speak-back (TTS) state. */
-  const speakRunRef = useRef(false);
-  const spokenKeyRef = useRef("");
   const prevBusyRef = useRef(false);
 
   const language = settings.language;
@@ -249,10 +245,6 @@ export default function App() {
   useEffect(() => {
     voicePauseActRef.current = settings.voicePauseAct;
   }, [settings.voicePauseAct]);
-
-  useEffect(() => {
-    voiceSpeakBackRef.current = settings.voiceSpeakBack;
-  }, [settings.voiceSpeakBack]);
 
   // Load the lazy panel chunks once the browser is idle (first open is instant).
   useEffect(() => prefetchLazyPanels(), []);
@@ -338,34 +330,6 @@ export default function App() {
     }
   }, []);
 
-  /** Text-to-speech for voice-started runs (plan summary, steps, outcome). */
-  const speak = useCallback((text: string) => {
-    if (!voiceSpeakBackRef.current || !text.trim()) return;
-    try {
-      if (typeof window.speechSynthesis === "undefined") return;
-      // Select an actual installed voice for the language; if none exists stay
-      // silent instead of letting Chrome fall back to a wrong-language voice.
-      const voice = pickSpeechVoice(voiceLangRef.current, window.speechSynthesis.getVoices());
-      if (!voice) return;
-      const utterance = new SpeechSynthesisUtterance(text.slice(0, 300));
-      utterance.voice = voice;
-      utterance.lang = voice.lang;
-      utterance.rate = 1.05;
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(utterance);
-    } catch {
-      /* TTS unavailable — ignore */
-    }
-  }, []);
-
-  const stopSpeaking = useCallback(() => {
-    try {
-      if (typeof window.speechSynthesis !== "undefined") window.speechSynthesis.cancel();
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
   /** Hard stop: user submitted a plan, cancelled, or the panel unmounted. */
   const stopVoice = useCallback(() => {
     wantListeningRef.current = false;
@@ -399,11 +363,6 @@ export default function App() {
         /* already ended */
       }
       recognitionRef.current = null;
-      try {
-        if (typeof window.speechSynthesis !== "undefined") window.speechSynthesis.cancel();
-      } catch {
-        /* ignore */
-      }
     },
     [],
   );
@@ -476,9 +435,9 @@ export default function App() {
           const words = text.split(/\s+/).filter(Boolean).length;
           if (words >= 2 && text !== liveSubmittedRef.current) {
             liveSubmittedRef.current = text;
-            submitPromptRef.current(text, true);
+            submitPromptRef.current(text);
           }
-        }, 1000);
+        }, 500);
       }
     };
 
@@ -652,7 +611,6 @@ export default function App() {
     liveLoopRef.current = false;
     clearPauseTimer();
     clearRestartTimer();
-    stopSpeaking();
     const recognition = recognitionRef.current;
     if (recognition) {
       try {
@@ -666,7 +624,7 @@ export default function App() {
       }
     }
     setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
-  }, [clearPauseTimer, clearRestartTimer, stopSpeaking]);
+  }, [clearPauseTimer, clearRestartTimer]);
 
   /** Start a fresh listening session with an empty prompt (live-loop next command). */
   const startFreshListening = useCallback(() => {
@@ -725,7 +683,7 @@ export default function App() {
   /* ------------------------------- actions ------------------------------- */
   /** Submit a specific prompt text with the current mode (used by Plan it, Retry, voice auto-run). */
   const submitPrompt = useCallback(
-    (text: string, fromVoice = false) => {
+    (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || busy) return;
       stopVoice();
@@ -733,8 +691,6 @@ export default function App() {
       setDismissedNotice(null);
       lastRunRef.current = { prompt: trimmed, mode };
       pendingPromptRef.current = trimmed;
-      speakRunRef.current = fromVoice;
-      spokenKeyRef.current = "";
       void sendToBg({ type: "RUN_PROMPT", prompt: trimmed, mode });
     },
     [busy, mode, stopVoice],
@@ -754,62 +710,13 @@ export default function App() {
       const timer = window.setTimeout(() => {
         if (!liveLoopRef.current || busyRef.current) return;
         startFreshListeningRef.current();
-      }, 700);
+      }, 300);
       return () => window.clearTimeout(timer);
     }
   }, [busy]);
 
-  // Speak-back: read the plan summary, each step, the confirmation prompt, and
-  // the outcome aloud for voice-started runs.
-  useEffect(() => {
-    if (!speakRunRef.current || !voiceSpeakBackRef.current) return;
-    const plan = snapshot?.plan;
-    // Speak the language of the TTS voice (Arabic instructions for an Arabic voice).
-    const arabic = voiceLangRef.current.toLowerCase().startsWith("ar");
-    if (agentState === "AWAITING_CONFIRM" && snapshot?.pendingConfirm) {
-      const key = `confirm:${snapshot.pendingConfirm.stepIndex}`;
-      if (spokenKeyRef.current !== key) {
-        spokenKeyRef.current = key;
-        speak(
-          arabic
-            ? `يتطلب تأكيدك: ${snapshot.pendingConfirm.step.instructionAr}`
-            : `Needs your approval: ${snapshot.pendingConfirm.step.instructionEn}`,
-        );
-      }
-      return;
-    }
-    if (agentState === "DONE") {
-      if (spokenKeyRef.current !== "done") {
-        spokenKeyRef.current = "done";
-        speak(arabic ? "تم." : "Done.");
-      }
-      return;
-    }
-    if (agentState === "ERROR" && snapshot?.error) {
-      const key = `error:${snapshot.error.code}`;
-      if (spokenKeyRef.current !== key) {
-        spokenKeyRef.current = key;
-        speak(arabic ? snapshot.error.messageAr : snapshot.error.messageEn);
-      }
-      return;
-    }
-    const index = snapshot?.currentStepIndex;
-    if (plan && index !== null && index !== undefined && plan.steps[index]) {
-      const key = `step:${index}:${plan.steps[index].type}`;
-      if (spokenKeyRef.current !== key) {
-        spokenKeyRef.current = key;
-        const step = plan.steps[index];
-        if (index === 0) {
-          speak(arabic ? `${plan.summary}. ${step.instructionAr}` : `${plan.summary}. ${step.instructionEn}`);
-        } else {
-          speak(arabic ? step.instructionAr : step.instructionEn);
-        }
-      }
-    }
-  }, [agentState, snapshot, language, speak]);
-
   const runPlan = useCallback(() => {
-    submitPrompt(prompt, false);
+    submitPrompt(prompt);
   }, [prompt, submitPrompt]);
 
   /** Re-submits the last prompt + mode even if the textarea was edited since. */
@@ -828,9 +735,8 @@ export default function App() {
   const cancelPlan = useCallback(() => {
     liveLoopRef.current = false;
     clearPauseTimer();
-    stopSpeaking();
     void sendToBg({ type: "CANCEL_PLAN" });
-  }, [clearPauseTimer, stopSpeaking]);
+  }, [clearPauseTimer]);
 
   const openSettings = useCallback(() => {
     settingsTriggerRef.current =

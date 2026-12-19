@@ -348,8 +348,6 @@ export const SettingsSchema = z.strictObject({
   voiceAutoRun: z.boolean(),
   /** Live voice: run the plan on a short pause while speaking, and keep listening after each run. */
   voicePauseAct: z.boolean(),
-  /** Speak the plan summary, each step, and the result aloud (TTS) for voice-started runs. */
-  voiceSpeakBack: z.boolean(),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -373,7 +371,6 @@ export const DEFAULT_SETTINGS: Settings = {
   onDeviceOnly: false,
   voiceAutoRun: true,
   voicePauseAct: true,
-  voiceSpeakBack: true,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -491,6 +488,5 @@ export function parseSettings(input: unknown): Settings {
     onDeviceOnly: pickField(z.boolean(), source.onDeviceOnly, DEFAULT_SETTINGS.onDeviceOnly),
     voiceAutoRun: pickField(z.boolean(), source.voiceAutoRun, DEFAULT_SETTINGS.voiceAutoRun),
     voicePauseAct: pickField(z.boolean(), source.voicePauseAct, DEFAULT_SETTINGS.voicePauseAct),
-    voiceSpeakBack: pickField(z.boolean(), source.voiceSpeakBack, DEFAULT_SETTINGS.voiceSpeakBack),
   };
 }

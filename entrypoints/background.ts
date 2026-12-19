@@ -800,7 +800,7 @@ async function advance(token: number): Promise<void> {
   if (token !== runToken) return;
   if (session.currentStepIndex === null) return;
   session.currentStepIndex += 1;
-  await sleep(120);
+  await sleep(session.mode === "act" ? 60 : 120);
   if (token !== runToken) return;
   await processCurrentStep(token);
 }
@@ -1009,9 +1009,20 @@ async function executeCurrentStep(token: number): Promise<void> {
     return;
   }
 
-  // Let the overlay callout breathe (and smooth scroll settle) before advancing.
-  // Tuned in iteration 1 (docs/EVAL_LOG.md): was highlight 1700 / scroll 850 / act 650.
-  const dwell = step.type === "highlight" ? 1300 : step.type === "scroll" ? 600 : 450;
+  // Fast-act: in Act mode steps run back-to-back (dwell <= 150 ms); in Guide
+  // mode the callout stays readable longer.
+  const dwell =
+    session.mode === "act"
+      ? step.type === "highlight"
+        ? 150
+        : step.type === "scroll"
+          ? 150
+          : 120
+      : step.type === "highlight"
+        ? 1300
+        : step.type === "scroll"
+          ? 600
+          : 450;
   await sleep(dwell);
   if (token !== runToken) return;
   addTraceMs("executeMs", executeStart);
@@ -1078,7 +1089,7 @@ async function skipStep(): Promise<void> {
   session.pendingConfirm = null;
   markStep(index, "skipped", "USER_SKIPPED");
   session.currentStepIndex = index + 1;
-  await sleep(150);
+  await sleep(80);
   if (token !== runToken) return;
   await processCurrentStep(token);
 }

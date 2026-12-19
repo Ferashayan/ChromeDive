@@ -68,7 +68,7 @@ export interface ExecuteResult {
 }
 
 /** Fallback settle delay when rAF / rect sampling is unavailable (tuned to 200 ms in exp/1). */
-const CLICK_SETTLE_MS = 200;
+const CLICK_SETTLE_MS = 120;
 /**
  * Upper bound for a single click/type mutation. A page `alert()`/`confirm()`
  * opened by the click handler blocks the renderer and never returns; rather
@@ -79,7 +79,7 @@ const CLICK_SETTLE_MS = 200;
 export const ACTION_TIMEOUT_MS = 2000;
 export const PAGE_DIALOG_BLOCKED: ExecutionErrorCode = "PAGE_DIALOG_BLOCKED";
 /** Hard cap on waiting for the target rect to stop moving after a scroll. */
-const STABILITY_CAP_MS = 500;
+const STABILITY_CAP_MS = 300;
 /** Consecutive stable frame comparisons required before acting. */
 const STABLE_FRAMES_REQUIRED = 2;
 /** Sub-pixel / rounding tolerance when comparing two rect snapshots. */
@@ -357,9 +357,15 @@ function prefersReducedMotion(): boolean {
   }
 }
 
-function scrollTargetIntoView(el: HTMLElement, block: ScrollLogicalPosition = "center"): void {
+function scrollTargetIntoView(
+  el: HTMLElement,
+  block: ScrollLogicalPosition = "center",
+  instant = false,
+): void {
   el.scrollIntoView({
-    behavior: scrollBehaviorFor(prefersReducedMotion()),
+    // Fast-act: Act mode jumps instantly (no smooth-scroll wait); Guide mode
+    // keeps smooth scrolling unless reduced motion is requested.
+    behavior: instant ? "auto" : scrollBehaviorFor(prefersReducedMotion()),
     block,
     inline: "nearest",
   });
@@ -505,9 +511,9 @@ export function executeHighlight(
 }
 
 /** Smoothly bring the target into the center of the viewport. */
-export function executeScroll(el: HTMLElement | null): ExecuteResult {
+export function executeScroll(el: HTMLElement | null, instant = false): ExecuteResult {
   if (!el) return { ok: false, error: "TARGET_MISSING" };
-  scrollTargetIntoView(el);
+  scrollTargetIntoView(el, "center", instant);
   return { ok: true, error: null };
 }
 
@@ -547,19 +553,19 @@ function isCenterReachable(el: HTMLElement): boolean {
  * transparent clickjacking cover) still fail the second test and return
  * ELEMENT_COVERED; neither the target nor the overlay is clicked.
  */
-export async function executeClick(el: HTMLElement | null): Promise<ExecuteResult> {
+export async function executeClick(el: HTMLElement | null, instant = false): Promise<ExecuteResult> {
   if (!el) return { ok: false, error: "TARGET_MISSING" };
   const preGuard = guardInteractionTarget(el);
   if (preGuard) return { ok: false, error: preGuard };
   try {
-    scrollTargetIntoView(el, "center");
+    scrollTargetIntoView(el, "center", instant);
     await waitForRectStable(el);
     if (!el.isConnected) return { ok: false, error: "TARGET_DETACHED" };
     const settledGuard = guardInteractionTarget(el);
     if (settledGuard) return { ok: false, error: settledGuard };
     if (!isCenterReachable(el)) {
       // Retry once: re-position at the top of the viewport, re-settle, re-test.
-      scrollTargetIntoView(el, "start");
+      scrollTargetIntoView(el, "start", instant);
       await waitForRectStable(el);
       if (!el.isConnected) return { ok: false, error: "TARGET_DETACHED" };
       const retryGuard = guardInteractionTarget(el);
@@ -684,9 +690,9 @@ export async function executeStep(
     case "highlight":
       return executeHighlight(el, step, ctx, ctx.mode === "guide" ? "guide" : "act");
     case "scroll":
-      return executeScroll(el);
+      return executeScroll(el, ctx.mode === "act");
     case "click":
-      return withActionTimeout(() => executeClick(el));
+      return withActionTimeout(() => executeClick(el, ctx.mode === "act"));
     case "type":
       return withActionTimeout(() => executeType(el, step.text ?? ""));
     case "ask_confirm":

@@ -1163,3 +1163,31 @@ tab** (`voice.html`) in the current window, created only when the user clicks
 the orb and closed again when voice is stopped. The only visible UI is the
 on-page orb + status pill; the toolbar icon just shows the widget (no extra
 tab/window until voice is used).
+
+---
+
+## Iteration 23 — remove TTS speak-back; fast-act (<500 ms per step)
+
+**Removed:** the voice speak-back (TTS) feature entirely — `voiceSpeakBack`
+setting, Settings toggle, i18n keys, `speak()`/speak-back effects in both the
+Side Panel and the voice engine, and the `pickSpeechVoice` usage (helper kept
+with its unit tests). Voice is now dictation + pause-act only.
+
+**Fast-act latency changes (Act mode):**
+- background dwells: highlight 1300→150 ms, scroll 600→150 ms, click/type
+  450→120 ms; between-step sleep 120→60 ms; skip sleep 150→80 ms (Guide mode
+  keeps the readable 1300/600/450 + 120 ms pacing).
+- executor: Act mode scrolls instantly (`behavior: "auto"`, no smooth-scroll
+  wait); rect-stability cap 500→300 ms; click settle fallback 200→120 ms.
+- voice pause-act debounce 1000→500 ms; live-loop restart delay 700→300 ms.
+
+**Measured (53 tasks, repeat 1, evaltest build):**
+| Run | Passed | Avg total (was) |
+| --- | --- | --- |
+| Demo Mock (`fastact-demo`) | 53/53 | **1087 ms** (was 2229 ms, −51%) |
+| Mock-API (`fastact-mockapi`, both models) | 53/53 | **~1070 ms** (was ~2266 ms, −53%) |
+
+Per-step execution overhead is now ~200–350 ms (dwell + verify + advance).
+The remaining latency floor is the model round-trip itself: live plan latency
+was 1.5–2.4 s on Fireworks (`live-v2`) — that is network + model inference,
+not our step pacing.

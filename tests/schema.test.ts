@@ -495,15 +495,13 @@ describe("message contracts", () => {
     expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, voiceAutoRun: "yes" }).success).toBe(false);
   });
 
-  it("defaults live-voice settings (voicePauseAct, voiceSpeakBack) to true and parses them tolerantly", () => {
+  it("defaults voicePauseAct to true and parses it tolerantly", () => {
     expect(DEFAULT_SETTINGS.voicePauseAct).toBe(true);
-    expect(DEFAULT_SETTINGS.voiceSpeakBack).toBe(true);
-    expect(parseSettings({ voicePauseAct: false, voiceSpeakBack: false })).toEqual({
+    expect(parseSettings({ voicePauseAct: false })).toEqual({
       ...DEFAULT_SETTINGS,
       voicePauseAct: false,
-      voiceSpeakBack: false,
     });
-    expect(parseSettings({ voicePauseAct: "x", voiceSpeakBack: 1, apiKey: "fw_keep" })).toEqual({
+    expect(parseSettings({ voicePauseAct: "x", apiKey: "fw_keep" })).toEqual({
       ...DEFAULT_SETTINGS,
       apiKey: "fw_keep",
     });

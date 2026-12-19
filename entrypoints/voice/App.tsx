@@ -10,7 +10,7 @@ import {
   type BgStateSnapshot,
   type Settings,
 } from "@lib/schema";
-import { mergeTranscript, pickSpeechVoice } from "@lib/voice";
+import { mergeTranscript } from "@lib/voice";
 import type {
   SpeechRecognitionAvailability,
   SpeechRecognitionCtor,
@@ -21,13 +21,13 @@ import type {
  * Compact floating voice bar (opened as a small popup window by the background
  * on toolbar-icon click or on the on-page widget's orb). It owns speech
  * recognition + TTS for the Skydive-style flow:
- *   speak → pause ~1 s → the plan runs → it speaks the steps → listens again.
+ *   speak → pause ~0.5 s → the plan runs → listens again for the next command.
  * The on-page widget mirrors the status; the full Side Panel is optional.
  */
 
 const MAX_RESTARTS = 3;
 const RESTART_BACKOFF_MS = 250;
-const PAUSE_ACT_MS = 1000;
+const PAUSE_ACT_MS = 500;
 const MAX_LENGTH = 1000;
 
 type VoiceState = "idle" | "listening" | "denied" | "error" | "unsupported" | "localUnavailable" | "exhausted";
@@ -89,8 +89,6 @@ export default function VoiceApp() {
   const restartTimerRef = useRef<number | null>(null);
   const restartsRef = useRef(0);
   const liveLoopRef = useRef(true);
-  const speakRunRef = useRef(false);
-  const spokenKeyRef = useRef("");
   const prevBusyRef = useRef(false);
   const langRef = useRef("en-US");
   const promptRef = useRef("");
@@ -119,33 +117,6 @@ export default function VoiceApp() {
     },
     [send],
   );
-
-  const speak = useCallback((text: string) => {
-    if (!settingsRef.current.voiceSpeakBack || !text.trim()) return;
-    try {
-      if (typeof window.speechSynthesis === "undefined") return;
-      // Select an actual installed voice for the language; if none exists stay
-      // silent instead of letting Chrome fall back to a wrong-language voice.
-      const voice = pickSpeechVoice(langRef.current, window.speechSynthesis.getVoices());
-      if (!voice) return;
-      const u = new SpeechSynthesisUtterance(text.slice(0, 300));
-      u.voice = voice;
-      u.lang = voice.lang;
-      u.rate = 1.05;
-      window.speechSynthesis.cancel();
-      window.speechSynthesis.speak(u);
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  const stopSpeaking = useCallback(() => {
-    try {
-      if (typeof window.speechSynthesis !== "undefined") window.speechSynthesis.cancel();
-    } catch {
-      /* ignore */
-    }
-  }, []);
 
   const clearPause = useCallback(() => {
     if (pauseTimerRef.current !== null) {
@@ -176,14 +147,12 @@ export default function VoiceApp() {
   }, [clearPause, clearRestart]);
 
   const submit = useCallback(
-    (text: string, fromVoice: boolean) => {
+    (text: string) => {
       const trimmed = text.trim();
       if (!trimmed || busyRef.current) return;
       hardStop();
       setPrompt(trimmed);
       reportVoice(false, "");
-      speakRunRef.current = fromVoice;
-      spokenKeyRef.current = "";
       send({ type: "RUN_PROMPT", prompt: trimmed, mode: modeRef.current });
     },
     [hardStop, reportVoice, send],
@@ -235,7 +204,7 @@ export default function VoiceApp() {
           const words = text.split(/\s+/).filter(Boolean).length;
           if (words >= 2 && text !== liveSubmittedRef.current) {
             liveSubmittedRef.current = text;
-            submit(text, true);
+            submit(text);
           }
         }, PAUSE_ACT_MS);
       }
@@ -387,10 +356,9 @@ export default function VoiceApp() {
         /* ignore */
       }
       recognitionRef.current = null;
-      stopSpeaking();
       reportVoice(false, "");
     };
-  }, [clearPause, clearRestart, reportVoice, send, startListening, stopSpeaking]);
+  }, [clearPause, clearRestart, reportVoice, send, startListening]);
 
   useEffect(() => {
     const onMessage = (raw: unknown) => {
@@ -421,58 +389,10 @@ export default function VoiceApp() {
           setPrompt("");
           startListening();
         }
-      }, 700);
+      }, 300);
       return () => window.clearTimeout(timer);
     }
   }, [busy, startListening]);
-
-  // Speak-back for voice-started runs.
-  useEffect(() => {
-    if (!speakRunRef.current || !settings.voiceSpeakBack || !snapshot) return;
-    // Speak the language of the TTS voice (Arabic instructions for an Arabic voice).
-    const speakArabic = langRef.current.toLowerCase().startsWith("ar");
-    const state = snapshot.state;
-    if (state === "AWAITING_CONFIRM" && snapshot.pendingConfirm) {
-      const key = `confirm:${snapshot.pendingConfirm.stepIndex}`;
-      if (spokenKeyRef.current !== key) {
-        spokenKeyRef.current = key;
-        speak(
-          speakArabic
-            ? `يتطلب تأكيدك: ${snapshot.pendingConfirm.step.instructionAr}`
-            : `Needs your approval: ${snapshot.pendingConfirm.step.instructionEn}`,
-        );
-      }
-      return;
-    }
-    if (state === "DONE") {
-      if (spokenKeyRef.current !== "done") {
-        spokenKeyRef.current = "done";
-        speak(speakArabic ? "تم." : "Done.");
-      }
-      return;
-    }
-    if (state === "ERROR" && snapshot.error) {
-      const key = `error:${snapshot.error.code}`;
-      if (spokenKeyRef.current !== key) {
-        spokenKeyRef.current = key;
-        speak(speakArabic ? snapshot.error.messageAr : snapshot.error.messageEn);
-      }
-      return;
-    }
-    const idx = snapshot.currentStepIndex;
-    if (snapshot.plan && idx !== null && snapshot.plan.steps[idx]) {
-      const key = `step:${idx}:${snapshot.plan.steps[idx].type}`;
-      if (spokenKeyRef.current !== key) {
-        spokenKeyRef.current = key;
-        const step = snapshot.plan.steps[idx];
-        if (idx === 0) {
-          speak(speakArabic ? `${snapshot.plan.summary}. ${step.instructionAr}` : `${snapshot.plan.summary}. ${step.instructionEn}`);
-        } else {
-          speak(speakArabic ? step.instructionAr : step.instructionEn);
-        }
-      }
-    }
-  }, [snapshot, settings.voiceSpeakBack, speak]);
 
   const listening = voiceState === "listening";
   const pending = snapshot?.state === "AWAITING_CONFIRM" && snapshot.pendingConfirm !== null;
