@@ -553,6 +553,39 @@ Base `852a214`. Ten new agents; the headline is the **live-path proof** (R6-1):
 
 ---
 
+## Iteration 14 — builder-agent tournament, round 7 (10 parallel worktrees)
+
+Base `eb876e5`. Ten new agents:
+
+| # | Commit | Merged as | What landed |
+| --- | --- | --- | --- |
+| 1 | `8f801b9` | `91ee73e` | Demo Mock inbox multi-select: `extractRowSelectionIntents` (row lists, ranges, "first two"), `findRowCheckbox`, `matchClickHint` exact-label bonus → click row checkboxes then sensitive "Archive selected"; same heuristic in `eval/mock-fireworks.mjs` → **48/48 main, 13/13 holdout, 48/48 mock-API** |
+| 2 | `a13c370` | `fc078f4` | CI: keyless mock-API live-path run in `eval-demo` + summary table + artifact (`ci-mock-api-<id>`) |
+| 3 | `fdb134c` | `138cd68` | Docs refresh for round 6 |
+| 4 | `3f61d91` | `7ce92db` | `resolveFireworksEndpoint` hardening: reject query/hash/userinfo, http only for 127.0.0.1/localhost/[::1], normalize `/chat/completions`; Settings invalid-URL hint |
+| 5 | `ef96ad3` | `e6f3224` | `repaired` flag in Trace + amber chip in JsonTrace |
+| 6 | `acf4177` | `9377845` | Shared `pickLabelSource` priority between snapshot and Safety Gate meta (aria-labelledby/describedby parity) |
+| 7 | `7b95fb9` | `2ed1f3f` | `CLEAR_PLAN_CACHE` message + Diagnostics "Clear plan cache" button |
+| 8 | `d0de181` | `246dee2` | Mock `--reject-stream` + runner `--mock-reject-stream`: non-stream fallback proven end-to-end (10 stream 400s → 10 non-stream, 5/5 per model) |
+| 9 | `8070785` | `11b9546` | Localized reason-code labels in StepsTimeline (`reasonCodes.ts`, 31 codes EN/AR) |
+| 10 | `7984c01` | `5a05cb7` | `compare-r5-r6.md`, RESULTS round-6 row, mock-API section, how-to-read note |
+
+### Merged verification
+
+- `pnpm typecheck` ✓ · **521/521 unit tests** ✓ · `pnpm build` ✓ · evaltest build ✓
+- Demo eval 48 tasks (`eval/results/tournament-r7.md`): **48/48 (100%)**,
+  avg total 2260 ms, 0 timeouts, injection 22/22, confirm 18/18
+- Holdout 13 tasks (`eval/results/tournament-r7-holdout.md`): **13/13**, 0 timeouts
+- Mock-API live path (`eval/results/tournament-r7-mockapi.md`): **48/48** per
+  model (deepseek-v4p1-flash + glm-5p3-flash), 96 SSE streams, 0 errors
+- Non-stream fallback (`eval/results/tournament-r7-fallback.md`): 5/5 per
+  model, 10 stream rejections → 10 non-stream served
+- `compare-r5-r6`: 0 regressions on matched tasks.
+
+**Next:** tournament round 8.
+
+---
+
 ## Round 4 — architecture docs + changelog (`r4/10-architecture-docs`)
 
 Docs-only pass on top of `033806e`; no extension or eval code changed, so the
