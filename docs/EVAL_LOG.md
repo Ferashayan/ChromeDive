@@ -1079,3 +1079,24 @@ auto-run. Still no acting on interim text; the Safety Gate runs as usual.
 
 Verified: typecheck, 540 unit tests (+1 schema test), both builds, 3-task
 demo smoke 3/3. Live re-check pending user retry.
+
+---
+
+## Iteration 18 — live voice ("act while speaking"): pause-act + loop + speak-back
+
+**Request:** real-time voice acting (Skydive-style). Chrome's Web Speech API
+emits *interim* transcripts that keep rewriting while you speak, so acting on
+every word is unreliable; the achievable design is **act on a pause**:
+
+- `voicePauseAct` (default **on**): in `onresult`, a 1 s debounce on the
+  interim transcript fires `submitPrompt(mergedPrompt, {fromVoice:true})` once
+  the text has been stable for 1 s (≥2 words, not already submitted). The mic
+  is aborted for the run, then a **live loop** restarts listening 700 ms after
+  the run finishes (DONE/ERROR/IDLE) until the user taps the mic (which stops
+  the session; tap-to-stop still honours `voiceAutoRun`).
+- `voiceSpeakBack` (default **on**): `speechSynthesis` reads the plan summary +
+  first step, each subsequent step, the Safety Gate confirmation prompt, and
+  "Done"/the error for voice-started runs (language = voice language tag,
+  AR/EN text follows UI language). Cancelled on cancel/stop/unmount.
+- Settings toggles added (EN/AR); 541 unit tests; typecheck/builds green;
+  2-task demo smoke 2/2. Interim text is still never acted on while changing.

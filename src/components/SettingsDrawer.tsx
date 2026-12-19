@@ -436,6 +436,20 @@ export function SettingsDrawer({
             onChange={(checked) => onChange({ voiceAutoRun: checked })}
             accent="cyan"
           />
+          <ToggleRow
+            label={t.voicePauseAct}
+            note={t.voicePauseActNote}
+            checked={settings.voicePauseAct}
+            onChange={(checked) => onChange({ voicePauseAct: checked })}
+            accent="cyan"
+          />
+          <ToggleRow
+            label={t.voiceSpeakBack}
+            note={t.voiceSpeakBackNote}
+            checked={settings.voiceSpeakBack}
+            onChange={(checked) => onChange({ voiceSpeakBack: checked })}
+            accent="cyan"
+          />
 
           {/* Language */}
           <div className="space-y-1.5">

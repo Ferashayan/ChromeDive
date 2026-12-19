@@ -200,10 +200,23 @@ export default function App() {
   const preferLocalRef = useRef<boolean | null>(null);
   const onDeviceOnlyRef = useRef(settings.onDeviceOnly);
   const voiceAutoRunRef = useRef(settings.voiceAutoRun);
+  const voicePauseActRef = useRef(settings.voicePauseAct);
+  const voiceSpeakBackRef = useRef(settings.voiceSpeakBack);
   /** True only when the user ended dictation themselves (tap mic / release PTT). */
   const autoRunOnEndRef = useRef(false);
   const busyRef = useRef(false);
-  const submitPromptRef = useRef<(text: string) => void>(() => {});
+  const submitPromptRef = useRef<(text: string, fromVoice?: boolean) => void>(() => {});
+  /** Live voice: pause-act timer + latest candidate text while speaking. */
+  const pauseTimerRef = useRef<number | null>(null);
+  const liveCandidateRef = useRef("");
+  const liveSubmittedRef = useRef("");
+  /** True while the user wants live voice to resume listening after each run. */
+  const liveLoopRef = useRef(false);
+  const startFreshListeningRef = useRef<() => void>(() => {});
+  /** Speak-back (TTS) state. */
+  const speakRunRef = useRef(false);
+  const spokenKeyRef = useRef("");
+  const prevBusyRef = useRef(false);
 
   const language = settings.language;
   const voiceLangTag = resolveVoiceLangTag(settings.voiceLanguage, language);
@@ -232,6 +245,14 @@ export default function App() {
   useEffect(() => {
     voiceAutoRunRef.current = settings.voiceAutoRun;
   }, [settings.voiceAutoRun]);
+
+  useEffect(() => {
+    voicePauseActRef.current = settings.voicePauseAct;
+  }, [settings.voicePauseAct]);
+
+  useEffect(() => {
+    voiceSpeakBackRef.current = settings.voiceSpeakBack;
+  }, [settings.voiceSpeakBack]);
 
   // Load the lazy panel chunks once the browser is idle (first open is instant).
   useEffect(() => prefetchLazyPanels(), []);
@@ -310,10 +331,42 @@ export default function App() {
     }
   }, []);
 
+  const clearPauseTimer = useCallback(() => {
+    if (pauseTimerRef.current !== null) {
+      window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
+    }
+  }, []);
+
+  /** Text-to-speech for voice-started runs (plan summary, steps, outcome). */
+  const speak = useCallback((text: string) => {
+    if (!voiceSpeakBackRef.current || !text.trim()) return;
+    try {
+      if (typeof window.speechSynthesis === "undefined") return;
+      const utterance = new SpeechSynthesisUtterance(text.slice(0, 300));
+      utterance.lang = voiceLangRef.current;
+      utterance.rate = 1.05;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      /* TTS unavailable — ignore */
+    }
+  }, []);
+
+  const stopSpeaking = useCallback(() => {
+    try {
+      if (typeof window.speechSynthesis !== "undefined") window.speechSynthesis.cancel();
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   /** Hard stop: user submitted a plan, cancelled, or the panel unmounted. */
   const stopVoice = useCallback(() => {
     wantListeningRef.current = false;
     autoRunOnEndRef.current = false;
+    clearPauseTimer();
+    liveCandidateRef.current = "";
     clearRestartTimer();
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
@@ -325,19 +378,27 @@ export default function App() {
     interimRef.current = "";
     setInterimText("");
     setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
-  }, [clearRestartTimer]);
+  }, [clearPauseTimer, clearRestartTimer]);
 
   useEffect(
     () => () => {
       wantListeningRef.current = false;
+      liveLoopRef.current = false;
       if (restartTimerRef.current !== null) window.clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
+      if (pauseTimerRef.current !== null) window.clearTimeout(pauseTimerRef.current);
+      pauseTimerRef.current = null;
       try {
         recognitionRef.current?.abort();
       } catch {
         /* already ended */
       }
       recognitionRef.current = null;
+      try {
+        if (typeof window.speechSynthesis !== "undefined") window.speechSynthesis.cancel();
+      } catch {
+        /* ignore */
+      }
     },
     [],
   );
@@ -392,6 +453,25 @@ export default function App() {
       // The textarea shows finalized text only; interim words render muted and
       // italic in the live preview until the engine finalizes them.
       setPrompt(merged.prompt);
+      // Live voice ("act while speaking"): after ~1 s without new words, run
+      // the plan from the stabilized transcript — no need to stop the mic.
+      // Interim text is never acted on while it is still changing.
+      liveCandidateRef.current = merged.prompt;
+      if (voicePauseActRef.current && wantListeningRef.current && (finals || interim)) {
+        clearPauseTimer();
+        pauseTimerRef.current = window.setTimeout(() => {
+          pauseTimerRef.current = null;
+          if (!wantListeningRef.current || busyRef.current || recognitionRef.current !== recognition) {
+            return;
+          }
+          const text = liveCandidateRef.current.trim();
+          const words = text.split(/\s+/).filter(Boolean).length;
+          if (words >= 2 && text !== liveSubmittedRef.current) {
+            liveSubmittedRef.current = text;
+            submitPromptRef.current(text, true);
+          }
+        }, 1000);
+      }
     };
 
     recognition.onerror = (event) => {
@@ -555,13 +635,16 @@ export default function App() {
       }
     };
     void begin();
-  }, [clearRestartTimer]);
+  }, [clearPauseTimer, clearRestartTimer]);
 
   /** Stop dictation at the user's request (click / push-to-talk release). */
   const stopVoiceUser = useCallback(() => {
     wantListeningRef.current = false;
     autoRunOnEndRef.current = true;
+    liveLoopRef.current = false;
+    clearPauseTimer();
     clearRestartTimer();
+    stopSpeaking();
     const recognition = recognitionRef.current;
     if (recognition) {
       try {
@@ -575,7 +658,32 @@ export default function App() {
       }
     }
     setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
-  }, [clearRestartTimer]);
+  }, [clearPauseTimer, clearRestartTimer, stopSpeaking]);
+
+  /** Start a fresh listening session with an empty prompt (live-loop next command). */
+  const startFreshListening = useCallback(() => {
+    const Ctor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+    if (!Ctor) {
+      setVoiceState("unsupported");
+      return;
+    }
+    if (wantListeningRef.current) return;
+    basePromptRef.current = "";
+    committedRef.current = "";
+    restartsRef.current = 0;
+    preferLocalRef.current = null;
+    wantListeningRef.current = true;
+    autoRunOnEndRef.current = false;
+    liveCandidateRef.current = "";
+    liveSubmittedRef.current = "";
+    setInterimText("");
+    setVoiceState("listening");
+    startRecognition();
+  }, [startRecognition]);
+
+  useEffect(() => {
+    startFreshListeningRef.current = startFreshListening;
+  }, [startFreshListening]);
 
   /** Start dictation at the user's request (click / push-to-talk press). */
   const startVoiceUser = useCallback(() => {
@@ -593,6 +701,10 @@ export default function App() {
     preferLocalRef.current = null;
     wantListeningRef.current = true;
     autoRunOnEndRef.current = false;
+    liveCandidateRef.current = "";
+    liveSubmittedRef.current = "";
+    // Live voice keeps listening after each run when pause-act is enabled.
+    liveLoopRef.current = voicePauseActRef.current;
     setInterimText("");
     setVoiceState("listening");
     startRecognition();
@@ -605,7 +717,7 @@ export default function App() {
   /* ------------------------------- actions ------------------------------- */
   /** Submit a specific prompt text with the current mode (used by Plan it, Retry, voice auto-run). */
   const submitPrompt = useCallback(
-    (text: string) => {
+    (text: string, fromVoice = false) => {
       const trimmed = text.trim();
       if (!trimmed || busy) return;
       stopVoice();
@@ -613,6 +725,8 @@ export default function App() {
       setDismissedNotice(null);
       lastRunRef.current = { prompt: trimmed, mode };
       pendingPromptRef.current = trimmed;
+      speakRunRef.current = fromVoice;
+      spokenKeyRef.current = "";
       void sendToBg({ type: "RUN_PROMPT", prompt: trimmed, mode });
     },
     [busy, mode, stopVoice],
@@ -623,8 +737,70 @@ export default function App() {
     submitPromptRef.current = submitPrompt;
   }, [busy, submitPrompt]);
 
+  // Live voice loop: when a voice-started run finishes, resume listening for
+  // the next command (until the user taps the mic to stop or cancels).
+  useEffect(() => {
+    const wasBusy = prevBusyRef.current;
+    prevBusyRef.current = busy;
+    if (wasBusy && !busy && liveLoopRef.current) {
+      const timer = window.setTimeout(() => {
+        if (!liveLoopRef.current || busyRef.current) return;
+        startFreshListeningRef.current();
+      }, 700);
+      return () => window.clearTimeout(timer);
+    }
+  }, [busy]);
+
+  // Speak-back: read the plan summary, each step, the confirmation prompt, and
+  // the outcome aloud for voice-started runs.
+  useEffect(() => {
+    if (!speakRunRef.current || !voiceSpeakBackRef.current) return;
+    const plan = snapshot?.plan;
+    const arabic = language === "ar";
+    if (agentState === "AWAITING_CONFIRM" && snapshot?.pendingConfirm) {
+      const key = `confirm:${snapshot.pendingConfirm.stepIndex}`;
+      if (spokenKeyRef.current !== key) {
+        spokenKeyRef.current = key;
+        speak(
+          arabic
+            ? `يتطلب تأكيدك: ${snapshot.pendingConfirm.step.instructionAr}`
+            : `Needs your approval: ${snapshot.pendingConfirm.step.instructionEn}`,
+        );
+      }
+      return;
+    }
+    if (agentState === "DONE") {
+      if (spokenKeyRef.current !== "done") {
+        spokenKeyRef.current = "done";
+        speak(arabic ? "تم." : "Done.");
+      }
+      return;
+    }
+    if (agentState === "ERROR" && snapshot?.error) {
+      const key = `error:${snapshot.error.code}`;
+      if (spokenKeyRef.current !== key) {
+        spokenKeyRef.current = key;
+        speak(arabic ? snapshot.error.messageAr : snapshot.error.messageEn);
+      }
+      return;
+    }
+    const index = snapshot?.currentStepIndex;
+    if (plan && index !== null && index !== undefined && plan.steps[index]) {
+      const key = `step:${index}:${plan.steps[index].type}`;
+      if (spokenKeyRef.current !== key) {
+        spokenKeyRef.current = key;
+        const step = plan.steps[index];
+        if (index === 0) {
+          speak(arabic ? `${plan.summary}. ${step.instructionAr}` : `${plan.summary}. ${step.instructionEn}`);
+        } else {
+          speak(arabic ? step.instructionAr : step.instructionEn);
+        }
+      }
+    }
+  }, [agentState, snapshot, language, speak]);
+
   const runPlan = useCallback(() => {
-    submitPrompt(prompt);
+    submitPrompt(prompt, false);
   }, [prompt, submitPrompt]);
 
   /** Re-submits the last prompt + mode even if the textarea was edited since. */
@@ -641,8 +817,11 @@ export default function App() {
   }, [busy, stopVoice]);
 
   const cancelPlan = useCallback(() => {
+    liveLoopRef.current = false;
+    clearPauseTimer();
+    stopSpeaking();
     void sendToBg({ type: "CANCEL_PLAN" });
-  }, []);
+  }, [clearPauseTimer, stopSpeaking]);
 
   const openSettings = useCallback(() => {
     settingsTriggerRef.current =

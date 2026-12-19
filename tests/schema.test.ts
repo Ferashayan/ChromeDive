@@ -495,6 +495,20 @@ describe("message contracts", () => {
     expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, voiceAutoRun: "yes" }).success).toBe(false);
   });
 
+  it("defaults live-voice settings (voicePauseAct, voiceSpeakBack) to true and parses them tolerantly", () => {
+    expect(DEFAULT_SETTINGS.voicePauseAct).toBe(true);
+    expect(DEFAULT_SETTINGS.voiceSpeakBack).toBe(true);
+    expect(parseSettings({ voicePauseAct: false, voiceSpeakBack: false })).toEqual({
+      ...DEFAULT_SETTINGS,
+      voicePauseAct: false,
+      voiceSpeakBack: false,
+    });
+    expect(parseSettings({ voicePauseAct: "x", voiceSpeakBack: 1, apiKey: "fw_keep" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiKey: "fw_keep",
+    });
+  });
+
   it("state snapshot carries the recorded targetOrigin (nullable, bounded)", () => {
     const base = {
       tabId: 7,
