@@ -126,6 +126,9 @@ export const ElementMetaSchema = z.strictObject({
   ariaLabel: z.string().max(200).optional(),
   title: z.string().max(200).optional(),
   autocomplete: z.string().max(64).optional(),
+  // Round-25: visible text rendered by CSS ::before / ::after content (not in
+  // innerText). Lets the Safety Gate see labels painted purely by CSS.
+  pseudo: z.string().max(200).optional(),
   disabled: z.boolean(),
   hidden: z.boolean(),
 });
