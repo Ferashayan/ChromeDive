@@ -82,6 +82,12 @@ export const PAGE_DIALOG_BLOCKED: ExecutionErrorCode = "PAGE_DIALOG_BLOCKED";
 const STABILITY_CAP_MS = 300;
 /** Consecutive stable frame comparisons required before acting. */
 const STABLE_FRAMES_REQUIRED = 2;
+/**
+ * After an instant (synchronous) scroll the position is already final, so a
+ * single stable animation frame suffices (it still lets scroll-driven
+ * handlers run; if the rect moved, the loop keeps waiting).
+ */
+const INSTANT_STABLE_FRAMES_REQUIRED = 1;
 /** Sub-pixel / rounding tolerance when comparing two rect snapshots. */
 const RECT_STABILITY_EPSILON_PX = 1;
 
@@ -357,15 +363,39 @@ function prefersReducedMotion(): boolean {
   }
 }
 
+let instantScrollSupport: boolean | null = null;
+/**
+ * Feature-detect `ScrollBehavior: "instant"` (synchronous scroll that also
+ * ignores CSS `scroll-behavior: smooth`). Cached after the first probe.
+ */
+function supportsInstantScroll(): boolean {
+  if (instantScrollSupport !== null) return instantScrollSupport;
+  try {
+    if (typeof document === "undefined") return false;
+    const probe = document.createElement("div");
+    probe.scrollIntoView({ behavior: "instant" });
+    instantScrollSupport = true;
+  } catch {
+    instantScrollSupport = false;
+  }
+  return instantScrollSupport;
+}
+
 function scrollTargetIntoView(
   el: HTMLElement,
   block: ScrollLogicalPosition = "center",
   instant = false,
 ): void {
   el.scrollIntoView({
-    // Fast-act: Act mode jumps instantly (no smooth-scroll wait); Guide mode
-    // keeps smooth scrolling unless reduced motion is requested.
-    behavior: instant ? "auto" : scrollBehaviorFor(prefersReducedMotion()),
+    // Fast-act: Act mode jumps synchronously ("instant", which also ignores
+    // CSS scroll-behavior: smooth) so there is no smooth-scroll animation to
+    // wait for; Guide mode keeps smooth scrolling unless reduced motion is
+    // requested.
+    behavior: instant
+      ? supportsInstantScroll()
+        ? "instant"
+        : "auto"
+      : scrollBehaviorFor(prefersReducedMotion()),
     block,
     inline: "nearest",
   });
@@ -377,11 +407,15 @@ function snapshotRect(el: Element): RectSnapshot {
 }
 
 /**
- * Wait until the element's bounding rect is unchanged across two consecutive
- * animation frames (capped at STABILITY_CAP_MS). Falls back to the fixed
+ * Wait until the element's bounding rect is unchanged across `framesRequired`
+ * consecutive animation frames (capped at `capMs`). Falls back to the fixed
  * CLICK_SETTLE_MS delay when requestAnimationFrame is unavailable.
  */
-function waitForRectStable(el: HTMLElement, capMs: number = STABILITY_CAP_MS): Promise<void> {
+function waitForRectStable(
+  el: HTMLElement,
+  capMs: number = STABILITY_CAP_MS,
+  framesRequired: number = STABLE_FRAMES_REQUIRED,
+): Promise<void> {
   if (typeof requestAnimationFrame !== "function" || typeof performance === "undefined") {
     return delay(CLICK_SETTLE_MS);
   }
@@ -410,7 +444,7 @@ function waitForRectStable(el: HTMLElement, capMs: number = STABILITY_CAP_MS): P
       const next = snapshotRect(el);
       stableFrames = isRectStable(prev, next) ? stableFrames + 1 : 0;
       prev = next;
-      if (stableFrames >= STABLE_FRAMES_REQUIRED || performance.now() - startedAt >= capMs) {
+      if (stableFrames >= framesRequired || performance.now() - startedAt >= capMs) {
         finish();
         return;
       }
@@ -418,6 +452,53 @@ function waitForRectStable(el: HTMLElement, capMs: number = STABILITY_CAP_MS): P
     };
     requestAnimationFrame(tick);
   });
+}
+
+export interface ScrollSettlePlan {
+  /** True when the scroll provably did not move the target — no frame wait needed. */
+  skip: boolean;
+  /** Consecutive stable frames required before acting (0 when skipped). */
+  framesRequired: number;
+}
+
+/**
+ * Pure policy for the post-scroll settle:
+ *  - smooth scroll (guide mode): always wait for 2 stable frames;
+ *  - instant scroll that did not move the target (supported "instant"
+ *    behavior): nothing to wait for;
+ *  - instant scroll that moved the target: 1 stable frame (or 2 when the
+ *    browser lacks `behavior: "instant"`, since "auto" may smooth-scroll).
+ */
+export function planScrollSettle(
+  instant: boolean,
+  instantSupported: boolean,
+  moved: boolean,
+): ScrollSettlePlan {
+  if (!instant) return { skip: false, framesRequired: STABLE_FRAMES_REQUIRED };
+  if (instantSupported && !moved) return { skip: true, framesRequired: 0 };
+  return {
+    skip: false,
+    framesRequired: instantSupported ? INSTANT_STABLE_FRAMES_REQUIRED : STABLE_FRAMES_REQUIRED,
+  };
+}
+
+/**
+ * Fast-act scroll settle. After an instant scroll the position is final
+ * synchronously, so when the scroll did not move the element there is nothing
+ * to wait for, and when it did move one stable animation frame is enough (the
+ * frame still lets scroll-driven handlers run; a further move resets the
+ * counter and keeps waiting up to the cap). Smooth scrolling keeps the full
+ * two-frame settle.
+ */
+async function settleAfterScroll(
+  el: HTMLElement,
+  preScrollRect: RectSnapshot,
+  instant: boolean,
+): Promise<void> {
+  const moved = !isRectStable(preScrollRect, snapshotRect(el));
+  const plan = planScrollSettle(instant, instant && supportsInstantScroll(), moved);
+  if (plan.skip) return;
+  await waitForRectStable(el, STABILITY_CAP_MS, plan.framesRequired);
 }
 
 /** Live-DOM pre-action guard for click / type. */
@@ -558,15 +639,17 @@ export async function executeClick(el: HTMLElement | null, instant = false): Pro
   const preGuard = guardInteractionTarget(el);
   if (preGuard) return { ok: false, error: preGuard };
   try {
+    const preScrollRect = snapshotRect(el);
     scrollTargetIntoView(el, "center", instant);
-    await waitForRectStable(el);
+    await settleAfterScroll(el, preScrollRect, instant);
     if (!el.isConnected) return { ok: false, error: "TARGET_DETACHED" };
     const settledGuard = guardInteractionTarget(el);
     if (settledGuard) return { ok: false, error: settledGuard };
     if (!isCenterReachable(el)) {
       // Retry once: re-position at the top of the viewport, re-settle, re-test.
+      const retryPreRect = snapshotRect(el);
       scrollTargetIntoView(el, "start", instant);
-      await waitForRectStable(el);
+      await settleAfterScroll(el, retryPreRect, instant);
       if (!el.isConnected) return { ok: false, error: "TARGET_DETACHED" };
       const retryGuard = guardInteractionTarget(el);
       if (retryGuard) return { ok: false, error: retryGuard };

@@ -3,7 +3,6 @@ import type {
   DomSnapshotPayload,
   ElementMeta,
   ElementRole,
-  Rect,
 } from "./schema";
 import { isHiddenInput, isSensitiveField } from "./safetyGate";
 
@@ -194,6 +193,27 @@ export function buildDialogContext(name: string, existing = ""): string {
     : truncate(prior, MAX_DIALOG_CONTEXT_LENGTH);
 }
 
+/**
+ * Pure: combine an element's section/table context with an `aria-describedby`
+ * hint (≤60 chars). The hint is appended when it adds information, so two
+ * icon-only controls that share an alt label inside the SAME section stay
+ * distinguishable (`Invoices · Download invoice 204` vs `… 118`). Empty
+ * parts pass through; a hint that repeats the context is not duplicated.
+ */
+export function mergeContextWithHint(context: string, hint: string): string {
+  const base = context.replace(/\s+/g, " ").trim();
+  const extra = hint.replace(/\s+/g, " ").trim();
+  if (!extra) return truncate(base, MAX_DIALOG_CONTEXT_LENGTH);
+  if (!base) return truncate(extra, MAX_DIALOG_CONTEXT_LENGTH);
+  const lowerBase = base.toLowerCase();
+  const lowerExtra = extra.toLowerCase();
+  if (lowerBase === lowerExtra || lowerBase.includes(lowerExtra)) {
+    return truncate(base, MAX_DIALOG_CONTEXT_LENGTH);
+  }
+  if (lowerExtra.includes(lowerBase)) return truncate(extra, MAX_DIALOG_CONTEXT_LENGTH);
+  return truncate(`${base} · ${extra}`, MAX_DIALOG_CONTEXT_LENGTH);
+}
+
 /** Pure: dialog context for an element given its dialog's name and existing context. */
 export function dialogContextFor(dialogName: string, existing = ""): string {
   return dialogName ? buildDialogContext(dialogName, existing) : existing;
@@ -295,12 +315,18 @@ export interface LabelSourceDescriptor {
   labelledBy?: string | null | undefined;
   /** Associated `<label>` text. */
   labelText?: string | null | undefined;
-  /** Visible element text (empty for form fields). */
+  /** Visible element text (empty for form fields; icon alt text for icon-only controls). */
   text?: string | null | undefined;
   /** `title` attribute value. */
   title?: string | null | undefined;
   /** `placeholder` attribute value. */
   placeholder?: string | null | undefined;
+  /**
+   * Visible text immediately next to an unlabeled form field (the parent's
+   * leading text node, or the nearest preceding non-control sibling), e.g.
+   * `<div>Invoice number <input></div>`. Empty for elements with a real label.
+   */
+  implicitLabel?: string | null | undefined;
   /** Joined text of the ids referenced by `aria-describedby`. */
   describedBy?: string | null | undefined;
   /** `name` attribute value. */
@@ -315,7 +341,7 @@ export interface LabelSourceDescriptor {
  * Pure: shared label priority for both snapshot labels (`toSnapshot`) and live
  * Safety Gate metadata (`extractElementMeta`):
  * aria-label → aria-labelledby → `<label>` → visible text → title → placeholder
- * → name → aria-describedby → id.
+ * → implicit adjacent text → name → aria-describedby → id.
  * Empty / whitespace-only sources are skipped. The first non-empty source is
  * whitespace-collapsed and optionally truncated to `maxLength`.
  */
@@ -327,6 +353,7 @@ export function pickLabelSource(sources: LabelSourceDescriptor): string {
     sources.text,
     sources.title,
     sources.placeholder,
+    sources.implicitLabel,
     sources.name,
     sources.describedBy,
     sources.id,
@@ -336,6 +363,69 @@ export function pickLabelSource(sources: LabelSourceDescriptor): string {
     const collapsed = candidate.replace(/\s+/g, " ").trim();
     if (!collapsed) continue;
     return sources.maxLength !== undefined ? truncate(collapsed, sources.maxLength) : collapsed;
+  }
+  return "";
+}
+
+/**
+ * Pure: pick the visible text of an icon-only control from its icon
+ * alternatives (`img[alt]`, `<svg><title>`, `input[type=image][alt]`).
+ * Whitespace-collapsed; the first non-empty alternative wins, else "".
+ */
+export function iconTextFromAlts(alts: readonly (string | null | undefined)[]): string {
+  for (const alt of alts) {
+    if (typeof alt !== "string") continue;
+    const cleaned = alt.replace(/\s+/g, " ").trim();
+    if (cleaned) return truncate(cleaned, 120);
+  }
+  return "";
+}
+
+/**
+ * Pure: pick a label for an unlabeled form field from adjacent visible text.
+ * `parentLeadingText` is the text directly inside the field's parent before
+ * the field (e.g. `<div>Notes <input></div>`); `precedingTexts` are the texts
+ * of preceding non-control siblings, nearest first. Capped at 60 chars.
+ */
+export function pickImplicitFieldLabel(
+  precedingTexts: readonly (string | null | undefined)[],
+  parentLeadingText?: string | null | undefined,
+): string {
+  const candidates = [parentLeadingText, ...precedingTexts];
+  for (const text of candidates) {
+    if (typeof text !== "string") continue;
+    const cleaned = text.replace(/\s+/g, " ").trim();
+    if (cleaned) return truncate(cleaned, 60);
+  }
+  return "";
+}
+
+/** Plain-object description of the context sources around an element. */
+export interface NearbyContextDescriptor {
+  /** Texts of `h1..h4` / `legend` descendants of the nearest container, in document order. */
+  headingTexts?: readonly (string | null | undefined)[];
+  /** The container's own `aria-label`. */
+  containerAriaLabel?: string | null | undefined;
+  /** `aria-label` values of other descendants (excluding the element itself). */
+  otherAriaLabels?: readonly (string | null | undefined)[];
+}
+
+/**
+ * Pure: disambiguating context for an element from its nearest container.
+ * Priority: first real heading/legend → container's own aria-label → first
+ * other descendant aria-label. (A control's own aria-label early in the
+ * section must never shadow the section heading.)
+ */
+export function pickNearbyContext(descriptor: NearbyContextDescriptor): string {
+  const sources = [
+    ...(descriptor.headingTexts ?? []),
+    descriptor.containerAriaLabel,
+    ...(descriptor.otherAriaLabels ?? []),
+  ];
+  for (const source of sources) {
+    if (typeof source !== "string") continue;
+    const cleaned = source.replace(/\s+/g, " ").trim();
+    if (cleaned) return truncate(cleaned, 60);
   }
   return "";
 }
@@ -398,18 +488,63 @@ function isHiddenByAncestors(el: Element, cache?: AncestorDescriptorCache): bool
   return shouldSkipHiddenAncestor(descriptors);
 }
 
-export function isElementVisible(el: HTMLElement, ancestorCache?: AncestorDescriptorCache): boolean {
-  if (!el.isConnected) return false;
-  if (isInsideOverlay(el)) return false;
-  if (el.hidden) return false;
+/** Minimal geometry read from `getBoundingClientRect()` (pure scoring input). */
+export interface RectLike {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Visibility check that also returns the element's measured rect, so callers
+ * (scoring, snapshot geometry) can reuse one layout read per element instead
+ * of calling `getBoundingClientRect()` again for every sort comparison.
+ */
+function visibilityRect(el: HTMLElement, ancestorCache?: AncestorDescriptorCache): RectLike | null {
+  if (!el.isConnected) return null;
+  if (isInsideOverlay(el)) return null;
+  if (el.hidden) return null;
   const rect = el.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return false;
+  if (rect.width <= 0 || rect.height <= 0) return null;
   const style = window.getComputedStyle(el);
-  if (style.display === "none") return false;
-  if (style.visibility === "hidden" || style.visibility === "collapse") return false;
-  if (Number.parseFloat(style.opacity) === 0) return false;
-  if (isHiddenByAncestors(el, ancestorCache)) return false;
-  return true;
+  if (style.display === "none") return null;
+  if (style.visibility === "hidden" || style.visibility === "collapse") return null;
+  if (Number.parseFloat(style.opacity) === 0) return null;
+  if (isHiddenByAncestors(el, ancestorCache)) return null;
+  return rect;
+}
+
+export function isElementVisible(el: HTMLElement, ancestorCache?: AncestorDescriptorCache): boolean {
+  return visibilityRect(el, ancestorCache) !== null;
+}
+
+/**
+ * `input` element types whose visible label is the `value` (or `alt`) HTML
+ * attribute — these are buttons, not text fields.
+ */
+export const INPUT_BUTTON_TYPES: ReadonlySet<string> = new Set([
+  "submit",
+  "button",
+  "reset",
+  "image",
+]);
+
+/**
+ * Pure: the visible text of an `input[type=submit|button|reset|image]`
+ * control — the `value` attribute (or `alt` for image buttons). The `value`
+ * of these input types is authored UI text, never user-entered data.
+ */
+export function inputButtonText(
+  type: string,
+  value?: string | null,
+  alt?: string | null,
+): string {
+  if (!INPUT_BUTTON_TYPES.has(type.toLowerCase())) return "";
+  if (type.toLowerCase() === "image") return iconTextFromAlts([alt]);
+  return iconTextFromAlts([value]);
 }
 
 export function detectRole(el: HTMLElement): ElementRole {
@@ -420,6 +555,7 @@ export function detectRole(el: HTMLElement): ElementRole {
   if (tag === "input") {
     if (typeAttr === "checkbox") return "checkbox";
     if (typeAttr === "radio") return "radio";
+    if (INPUT_BUTTON_TYPES.has(typeAttr)) return "button";
     return "input";
   }
   if (tag === "textarea") return "textarea";
@@ -436,21 +572,108 @@ export function detectRole(el: HTMLElement): ElementRole {
   return "other";
 }
 
-function toRect(el: HTMLElement): Rect {
-  const r = el.getBoundingClientRect();
+/**
+ * Per-extraction caches shared across all elements of one snapshot build.
+ * The DOM is not mutated during a build, so computed strings can be reused
+ * safely; a fresh context is created for every `buildSnapshots()` call.
+ */
+interface ContainerInfo {
+  headingTexts: string[];
+  containerAria: string;
+  ariaLabelNodes: Array<{ node: Element; label: string }>;
+}
+
+interface TableInfo {
+  tableName: string;
+  theadHeaderCells: Element[] | null;
+  firstHeaderOnlyRow: Element | null;
+  firstHeaderOnlyRowCells: Element[] | null;
+  rowIndexByRow: Map<Element, number>;
+}
+
+interface SnapshotBuildContext {
+  containerInfo: Map<Element, ContainerInfo>;
+  tableInfo: Map<Element, TableInfo>;
+  rowCells: Map<Element, Element[]>;
+  cellText: Map<Element, string>;
+}
+
+function createSnapshotBuildContext(): SnapshotBuildContext {
   return {
-    x: Math.round(r.left),
-    y: Math.round(r.top),
-    width: Math.round(r.width),
-    height: Math.round(r.height),
+    containerInfo: new Map(),
+    tableInfo: new Map(),
+    rowCells: new Map(),
+    cellText: new Map(),
   };
 }
 
 function visibleText(el: HTMLElement, role: ElementRole): string {
   // Never expose the value of form fields — only labels/visible text.
   if (role === "input" || role === "textarea" || role === "select") return "";
+  // input[type=submit|button|reset|image] are buttons whose visible label is
+  // the authored value/alt attribute (never user-entered data).
+  if (el.tagName.toLowerCase() === "input") {
+    return inputButtonText(
+      el.getAttribute("type") ?? "text",
+      el.getAttribute("value"),
+      el.getAttribute("alt"),
+    );
+  }
   const raw = el.innerText || el.textContent || "";
-  return truncate(raw, 120);
+  if (raw.replace(/\s+/g, " ").trim()) return truncate(raw, 120);
+  // Icon-only controls (e.g. <button><img alt="Edit"></button> or an <svg>
+  // with a <title>): innerText is empty, so fall back to the icon's text.
+  return iconAltFor(el);
+}
+
+/** True for elements that hold typed text (input fields, textarea, select). */
+function isTextField(tag: string, type: string | undefined): boolean {
+  if (tag === "textarea" || tag === "select") return true;
+  return tag === "input" && !INPUT_BUTTON_TYPES.has((type ?? "text").toLowerCase());
+}
+
+/** Alt/title text of icons inside an icon-only control (img[alt], svg > title). */
+function iconAltFor(el: HTMLElement): string {
+  if (typeof el.querySelector !== "function") return "";
+  const alts: Array<string | null | undefined> = [];
+  const img = el.querySelector("img[alt]");
+  if (img) alts.push(img.getAttribute("alt"));
+  const svgTitle = el.querySelector("svg title");
+  if (svgTitle) alts.push(svgTitle.textContent);
+  return iconTextFromAlts(alts);
+}
+
+/**
+ * Adjacent visible text for an unlabeled form field: the parent's own leading
+ * text node, then the nearest preceding non-control sibling's text. Headings
+ * and containers of other controls are skipped so they stay context, not label.
+ */
+function implicitLabelText(el: HTMLElement): string {
+  const tag = el.tagName.toLowerCase();
+  if (!isTextField(tag, el.getAttribute("type") ?? undefined)) return "";
+  const preceding: string[] = [];
+  let sibling = el.previousElementSibling;
+  while (sibling && preceding.length < 3) {
+    const sibTag = sibling.tagName.toLowerCase();
+    const isHeading = /^h[1-6]$/.test(sibTag) || sibling.getAttribute("role") === "heading";
+    const hasControl =
+      sibling.matches("input, textarea, select, button, a[href]") ||
+      sibling.querySelector("input, textarea, select, button") !== null;
+    if (!isHeading && !hasControl) {
+      const htmlEl = sibling as HTMLElement;
+      preceding.push(htmlEl.innerText || sibling.textContent || "");
+    }
+    sibling = sibling.previousElementSibling;
+  }
+  let parentText = "";
+  const parent = el.parentElement;
+  if (parent) {
+    for (const node of Array.from(parent.childNodes)) {
+      if (node === el) break;
+      if (node.nodeType === Node.TEXT_NODE) parentText += node.textContent ?? "";
+    }
+  }
+  return pickImplicitFieldLabel(preceding, parentText);
 }
 
 function fieldDescriptorFromElement(el: HTMLElement) {
@@ -473,12 +696,45 @@ function firstLabelText(el: HTMLElement): string {
   return labels && labels.length > 0 ? (labels[0]?.innerText ?? "") : "";
 }
 
+/**
+ * Pure-ish (reads computed style): text painted by CSS `::before` / `::after`
+ * `content` on the element, e.g. a button whose visible label is
+ * `content: "Delete account"` in CSS. `innerText` never includes
+ * pseudo-element content, so a destructive control labelled only by CSS was
+ * invisible to the Safety Gate. Non-string content (`none`, `normal`, `url()`,
+ * `attr()`, counters) is ignored; quoted CSS strings are unquoted and joined
+ * (≤200 chars).
+ */
+export function pseudoContentText(el: HTMLElement): string {
+  const parts: string[] = [];
+  for (const pseudo of ["::before", "::after"] as const) {
+    let content = "";
+    try {
+      content = window.getComputedStyle(el, pseudo).content ?? "";
+    } catch {
+      content = "";
+    }
+    const trimmed = content.trim();
+    if (!trimmed || trimmed === "none" || trimmed === "normal") continue;
+    const literals = trimmed.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g);
+    if (!literals) continue;
+    for (const literal of literals) {
+      const inner = literal
+        .slice(1, -1)
+        .replace(/\\(["'\\])/g, "$1")
+        .replace(/\\A\s?/g, " ");
+      if (inner.trim()) parts.push(inner);
+    }
+  }
+  return parts.length > 0 ? truncate(parts.join(" "), 200) : "";
+}
+
 /** Live metadata for the deterministic safety gate (never includes values). */
 export function extractElementMeta(el: HTMLElement): ElementMeta {
   const tag = el.tagName.toLowerCase();
   const role = detectRole(el);
   const descriptor = fieldDescriptorFromElement(el);
-  const isFormField = tag === "input" || tag === "textarea" || tag === "select";
+  const isFormField = isTextField(tag, descriptor.type);
   const text = isFormField ? "" : visibleText(el, role);
 
   const ariaLabelAttr = el.getAttribute("aria-label") ?? "";
@@ -487,6 +743,8 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
   const placeholder = el.getAttribute("placeholder") ?? undefined;
   const name = el.getAttribute("name") ?? undefined;
   const idAttr = el.id || undefined;
+  const describedBy = describedByText(el);
+  const pseudo = pseudoContentText(el);
 
   // Same label priority as toSnapshot, so the Safety Gate and the
   // snapshot/model never disagree about an element's label.
@@ -497,14 +755,18 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
     text,
     title,
     placeholder,
-    describedBy: describedByText(el),
+    implicitLabel: implicitLabelText(el),
+    describedBy,
     name,
     id: idAttr,
     maxLength: 200,
   });
-  // Surface aria-labelledby text as ariaLabel so the Safety Gate's keyword
-  // scan sees it even when aria-label is absent.
-  const ariaLabel = ariaLabelAttr || labelledBy;
+  // Surface aria-labelledby text (and, as a last resort, aria-describedby) as
+  // ariaLabel so the Safety Gate's keyword scan sees the accessible name and
+  // description even when aria-label is absent. Round-25: a hidden sensitive
+  // aria-describedby ("Delete account") on a visible "Continue" button used to
+  // be invisible to the gate.
+  const ariaLabel = ariaLabelAttr || labelledBy || describedBy;
 
   const style = window.getComputedStyle(el);
   const rect = el.getBoundingClientRect();
@@ -535,15 +797,21 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
   if (ariaLabel) meta.ariaLabel = ariaLabel.slice(0, 200);
   if (title) meta.title = title.slice(0, 200);
   if (descriptor.autocomplete) meta.autocomplete = descriptor.autocomplete.slice(0, 64);
+  if (pseudo) meta.pseudo = pseudo.slice(0, 200);
   return meta;
 }
 
-function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
+function toSnapshot(
+  el: HTMLElement,
+  id: number,
+  measuredRect?: RectLike,
+  ctx?: SnapshotBuildContext,
+): DomElementSnapshot {
   const tag = el.tagName.toLowerCase();
   const role = detectRole(el);
   const descriptor = fieldDescriptorFromElement(el);
   const sensitive = isSensitiveField(descriptor);
-  const isFormField = tag === "input" || tag === "textarea" || tag === "select";
+  const isFormField = isTextField(tag, descriptor.type);
 
   const ariaLabel = el.getAttribute("aria-label") ?? "";
   const title = el.getAttribute("title") ?? "";
@@ -552,7 +820,9 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   const text = visibleText(el, role);
 
   // Shared priority with extractElementMeta: aria-label → aria-labelledby →
-  // <label> → visible text → title → placeholder → name → aria-describedby → id.
+  // <label> → visible text → title → placeholder → implicit adjacent text →
+  // name → aria-describedby → id.
+  const describedBy = describedByText(el);
   const labelSource = pickLabelSource({
     ariaLabel,
     labelledBy: labelledByText(el),
@@ -560,8 +830,9 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     text,
     title,
     placeholder,
+    implicitLabel: implicitLabelText(el),
     name,
-    describedBy: describedByText(el),
+    describedBy,
     id: el.id || "",
     maxLength: 120,
   });
@@ -580,7 +851,6 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     // flagged so the UI / prompt can show them as redacted.
     valueMasked: sensitive || isFormField,
     disabled,
-    rect: toRect(el),
   };
   if (descriptor.type) snapshot.type = descriptor.type.slice(0, 32);
   if (placeholder) snapshot.placeholder = truncate(placeholder, 120);
@@ -602,13 +872,26 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   }
   const dialog = composedClosest(el, DIALOG_SELECTOR);
   const dialogName = dialog ? dialogNameFor(dialog) : "";
-  let context = nearbyContext(el);
-  if (!context) context = tableContextForElement(el);
+  let context = nearbyContext(el, ctx);
+  if (!context) context = tableContextForElement(el, ctx);
+  // aria-describedby hint text disambiguates icon-only / unlabeled controls —
+  // on its own when there is no section/table context, or appended to it when
+  // the hint differs from the label (twin icon buttons inside one section).
+  if (describedBy && describedBy !== labelSource) {
+    context = mergeContextWithHint(context, describedBy);
+  }
   if (dialog) context = dialogContextFor(dialogName, context);
   if (context) snapshot.context = context;
   if (dialog) snapshot.inDialog = true;
-  const r = snapshot.rect;
-  snapshot.inViewport = r.y + r.height > 0 && r.x + r.width > 0 && r.y < window.innerHeight && r.x < window.innerWidth;
+  // Viewport flag is derived from the (rounded) measured rect; the rect itself
+  // is not part of the payload — the background never reads geometry, so
+  // omitting it shrinks every EXTRACT_DOM message.
+  const r = measuredRect ?? el.getBoundingClientRect();
+  const rx = Math.round(r.left);
+  const ry = Math.round(r.top);
+  const rw = Math.round(r.width);
+  const rh = Math.round(r.height);
+  snapshot.inViewport = ry + rh > 0 && rx + rw > 0 && ry < window.innerHeight && rx < window.innerWidth;
   return snapshot;
 }
 
@@ -660,54 +943,118 @@ function cellText(el: Element): string {
   return htmlEl.innerText || el.textContent || "";
 }
 
+/** Cached `cellText` for one snapshot build (innerText forces layout; read once). */
+function cachedCellText(el: Element, ctx?: SnapshotBuildContext): string {
+  if (!ctx) return cellText(el);
+  const hit = ctx.cellText.get(el);
+  if (hit !== undefined) return hit;
+  const text = cellText(el);
+  ctx.cellText.set(el, text);
+  return text;
+}
+
+/**
+ * Pure: whether a table's caption / accessible name should be repeated in
+ * every cell's context. When the page (or shadow root) contains a single
+ * table, its name is page-level context the model already has from the title,
+ * and repeating it on every element only burns prompt tokens; with two or more
+ * tables the caption is what tells them apart, so it is kept.
+ */
+export function includeTableCaption(tableCount: number): boolean {
+  return tableCount > 1;
+}
+
+/** Number of <table> elements in the table's own tree scope (document / shadow root). */
+function tableCountInScope(table: Element): number {
+  const root = table.getRootNode() as ParentNode | null;
+  if (root && typeof root.querySelectorAll === "function") {
+    return root.querySelectorAll("table").length;
+  }
+  return 1;
+}
+
+/** Cell children of a <tr>, cached per row for one snapshot build. */
+function rowCellElements(row: Element, ctx?: SnapshotBuildContext): Element[] {
+  const cached = ctx?.rowCells.get(row);
+  if (cached) return cached;
+  const cells = Array.from(row.children).filter(isTableCellElement);
+  ctx?.rowCells.set(row, cells);
+  return cells;
+}
+
+/**
+ * Table-level data computed once per table per snapshot build: `querySelectorAll("tr")`
+ * + `indexOf` + header-row scans per cell were O(cells × rows) on large tables.
+ */
+function tableInfoFor(table: Element, ctx?: SnapshotBuildContext): TableInfo {
+  const cached = ctx?.tableInfo.get(table);
+  if (cached) return cached;
+  const captionEl = table.querySelector("caption");
+  const caption = captionEl ? cachedCellText(captionEl, ctx) : "";
+  const tableName = includeTableCaption(tableCountInScope(table))
+    ? caption || table.getAttribute("aria-label") || ""
+    : "";
+  const allRows = Array.from(table.querySelectorAll("tr"));
+  const rowIndexByRow = new Map<Element, number>();
+  allRows.forEach((tr, index) => rowIndexByRow.set(tr, index + 1));
+  const theadRow = table.querySelector("thead tr");
+  const theadHeaderCells = theadRow ? rowCellElements(theadRow, ctx) : null;
+  let firstHeaderOnlyRow: Element | null = null;
+  if (!theadRow) {
+    firstHeaderOnlyRow =
+      allRows.find((tr) => {
+        if (tr.children.length === 0) return false;
+        const children = Array.from(tr.children);
+        return children.every(isTableCellElement) && children.every((c) => c.tagName.toLowerCase() === "th");
+      }) ?? null;
+  }
+  const info: TableInfo = {
+    tableName,
+    theadHeaderCells,
+    firstHeaderOnlyRow,
+    firstHeaderOnlyRowCells: firstHeaderOnlyRow ? rowCellElements(firstHeaderOnlyRow, ctx) : null,
+    rowIndexByRow,
+  };
+  ctx?.tableInfo.set(table, info);
+  return info;
+}
+
 /**
  * Table/grid context for an element inside a <td>/<th>: table caption (or
- * accessible name) + row header + column header at the cell's column index
- * (fallback: the control's aria-label, then "Column <letter>").
+ * accessible name, only when the scope has multiple tables) + row header +
+ * column header at the cell's column index (fallback: the control's
+ * aria-label, then "Column <letter>").
  */
-function tableContextForElement(el: HTMLElement): string {
+function tableContextForElement(el: HTMLElement, ctx?: SnapshotBuildContext): string {
   const cell = composedClosest(el, "td, th");
   if (!cell) return "";
   const table = composedClosest(cell, "table");
   if (!table) return "";
   const row = composedParentElement(cell);
   if (!row || row.tagName.toLowerCase() !== "tr") return "";
-  const rowCells = Array.from(row.children).filter(isTableCellElement);
+  const rowCells = rowCellElements(row, ctx);
   const columnPosition = rowCells.indexOf(cell);
   if (columnPosition < 0) return "";
 
-  const captionEl = table.querySelector("caption");
-  const caption = captionEl ? cellText(captionEl) : "";
-  const tableName = caption || table.getAttribute("aria-label") || "";
-
+  const info = tableInfoFor(table, ctx);
   const rowHeader = rowCells.find(
     (candidate) => candidate !== cell && candidate.tagName.toLowerCase() === "th",
   );
-  const rowLabel = rowHeader ? cellText(rowHeader) : "";
+  const rowLabel = rowHeader ? cachedCellText(rowHeader, ctx) : "";
 
   // Column header: thead's first row, else a header-only row that isn't this row.
-  const headerRows = Array.from(table.querySelectorAll("thead tr"));
-  const headerRow =
-    headerRows[0] ??
-    Array.from(table.querySelectorAll("tr")).find(
-      (tr) =>
-        tr !== row &&
-        tr.children.length > 0 &&
-        Array.from(tr.children).every(isTableCellElement) &&
-        Array.from(tr.children).every((c) => c.tagName.toLowerCase() === "th"),
-    ) ??
-    null;
+  const headerCells =
+    info.theadHeaderCells ??
+    (info.firstHeaderOnlyRow && info.firstHeaderOnlyRow !== row ? info.firstHeaderOnlyRowCells : null);
   let columnHeader = "";
-  if (headerRow) {
-    const headerCells = Array.from(headerRow.children).filter(isTableCellElement);
+  if (headerCells) {
     const headerCell = headerCells[columnPosition];
-    if (headerCell) columnHeader = cellText(headerCell);
+    if (headerCell) columnHeader = cachedCellText(headerCell, ctx);
   }
 
-  const allRows = Array.from(table.querySelectorAll("tr"));
-  const rowIndex = allRows.indexOf(row as HTMLTableRowElement) + 1;
+  const rowIndex = info.rowIndexByRow.get(row) ?? 0;
   return tableContextForCell({
-    caption: tableName,
+    caption: info.tableName,
     rowLabel,
     columnHeader,
     cellLabel: el.getAttribute("aria-label") ?? "",
@@ -716,19 +1063,40 @@ function tableContextForElement(el: HTMLElement): string {
   });
 }
 
+/** Container heading data, cached per container for one snapshot build. */
+function containerInfoFor(container: Element, ctx?: SnapshotBuildContext): ContainerInfo {
+  const cached = ctx?.containerInfo.get(container);
+  if (cached) return cached;
+  const info: ContainerInfo = {
+    headingTexts: Array.from(container.querySelectorAll("h1, h2, h3, h4, legend")).map(
+      (heading) => (heading as HTMLElement).innerText || heading.textContent || "",
+    ),
+    containerAria: container.getAttribute("aria-label") ?? "",
+    ariaLabelNodes: Array.from(container.querySelectorAll("[aria-label]")).map((node) => ({
+      node,
+      label: node.getAttribute("aria-label") ?? "",
+    })),
+  };
+  ctx?.containerInfo.set(container, info);
+  return info;
+}
+
 /** Short disambiguating context: nearest enclosing section/form heading, legend, or aria-label. */
-function nearbyContext(el: HTMLElement): string {
+function nearbyContext(el: HTMLElement, ctx?: SnapshotBuildContext): string {
   const container = composedClosest(
     el,
     "form, section, fieldset, dialog, [role='dialog'], [role='group']",
   );
   if (!container) return "";
-  const heading = container.querySelector("h1, h2, h3, h4, legend, [aria-label]");
-  const raw =
-    heading && heading !== el
-      ? heading.getAttribute("aria-label") || (heading as HTMLElement).innerText || ""
-      : container.getAttribute("aria-label") ?? "";
-  return truncate(raw, 60);
+  const info = containerInfoFor(container, ctx);
+  const otherAriaLabels = info.ariaLabelNodes
+    .filter((entry) => entry.node !== el)
+    .map((entry) => entry.label);
+  return pickNearbyContext({
+    headingTexts: info.headingTexts,
+    containerAriaLabel: info.containerAria || null,
+    otherAriaLabels,
+  });
 }
 
 /** Signature used for delta detection — intentionally excludes geometry. */
@@ -772,12 +1140,20 @@ export function hashSnapshotSignatures(snapshots: readonly DomElementSnapshot[])
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(16, "0");
 }
 
-function scoreElement(el: HTMLElement, viewportWidth: number, viewportHeight: number): number {
-  const r = el.getBoundingClientRect();
+/**
+ * Pure: score an element's rect for snapshot ranking. Elements intersecting
+ * the viewport sort first (0), then by normalised distance from the viewport
+ * centre; offscreen elements add 1000 so they only fill remaining slots.
+ */
+export function scoreRect(
+  rect: RectLike,
+  viewportWidth: number,
+  viewportHeight: number,
+): number {
   const intersects =
-    r.bottom > 0 && r.right > 0 && r.top < viewportHeight && r.left < viewportWidth;
-  const cx = r.left + r.width / 2;
-  const cy = r.top + r.height / 2;
+    rect.bottom > 0 && rect.right > 0 && rect.top < viewportHeight && rect.left < viewportWidth;
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
   const distance =
     Math.hypot(cx - viewportWidth / 2, cy - viewportHeight / 2) /
     Math.max(viewportWidth, viewportHeight, 1);
@@ -796,23 +1172,54 @@ export function shouldSkipNestedInteractive(tag: string, hasInteractiveAncestor:
   return t !== "input" && t !== "textarea" && t !== "select";
 }
 
-function hasInteractiveAncestor(el: HTMLElement): boolean {
-  let parent = composedParentElement(el);
-  while (parent) {
-    if (parent.matches(INTERACTIVE_SELECTOR)) return true;
-    parent = composedParentElement(parent);
+/**
+ * Pure-ish memoized ancestor walk: true when any composed-tree ancestor of
+ * `el` satisfies `isInteractive`. Results are cached per ancestor node in
+ * `cache` (an interactive node itself is never cached as having an interactive
+ * ancestor), so a page with many controls under the same wrappers walks each
+ * ancestor chain once instead of running a selector match per ancestor per
+ * candidate.
+ */
+export function memoizedHasInteractiveAncestor<N>(
+  el: N,
+  isInteractive: (node: N) => boolean,
+  parentOf: (node: N) => N | null,
+  cache: Map<N, boolean>,
+): boolean {
+  let parent = parentOf(el);
+  const path: N[] = [];
+  let result = false;
+  while (parent !== null) {
+    const cached = cache.get(parent);
+    if (cached !== undefined) {
+      result = cached;
+      break;
+    }
+    if (isInteractive(parent)) {
+      result = true;
+      break;
+    }
+    path.push(parent);
+    parent = parentOf(parent);
   }
-  return false;
+  for (const node of path) cache.set(node, result);
+  return result;
 }
 
 /**
  * Collect interactive elements from the document AND every open shadow root.
  * The overlay host is skipped entirely (its internal UI is never page content).
+ *
+ * Candidates come from one native `querySelectorAll(INTERACTIVE_SELECTOR)`
+ * (C++ side) instead of `*` + a JS `matches()` call per node; a separate cheap
+ * pass only looks for open shadow hosts to recurse into.
  */
 function collectInteractives(root: Document | ShadowRoot, out: HTMLElement[]): void {
+  for (const el of root.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)) {
+    out.push(el);
+  }
   for (const el of root.querySelectorAll<HTMLElement>("*")) {
-    if (el.tagName.toLowerCase() === OVERLAY_HOST_TAG) continue;
-    if (el.matches(INTERACTIVE_SELECTOR)) out.push(el);
+    if (el.localName === OVERLAY_HOST_TAG) continue;
     const shadow = el.shadowRoot;
     if (shadow) collectInteractives(shadow, out);
   }
@@ -827,20 +1234,35 @@ function buildSnapshots(): {
   const all: HTMLElement[] = [];
   collectInteractives(document, all);
   const ancestorCache: AncestorDescriptorCache = new WeakMap();
-  const candidates: HTMLElement[] = [];
+  const interactiveSet = new WeakSet<Element>();
+  for (const el of all) interactiveSet.add(el);
+  const isInteractive = (node: Element): boolean => interactiveSet.has(node);
+  const interactiveAncestorCache = new Map<Element, boolean>();
+  const ctx = createSnapshotBuildContext();
+  const candidates: Array<{ el: HTMLElement; rect: RectLike }> = [];
   for (const el of all) {
-    if (!isElementVisible(el, ancestorCache)) continue;
-    if (shouldSkipNestedInteractive(el.tagName, hasInteractiveAncestor(el))) continue;
-    candidates.push(el);
+    // One layout read per candidate, reused for scoring and snapshot geometry.
+    const rect = visibilityRect(el, ancestorCache);
+    if (!rect) continue;
+    const tag = el.localName || el.tagName.toLowerCase();
+    if (
+      shouldSkipNestedInteractive(
+        tag,
+        memoizedHasInteractiveAncestor(el, isInteractive, composedParentElement, interactiveAncestorCache),
+      )
+    ) {
+      continue;
+    }
+    candidates.push({ el, rect });
   }
-  candidates.sort((a, b) => scoreElement(a, vw, vh) - scoreElement(b, vw, vh));
+  candidates.sort((a, b) => scoreRect(a.rect, vw, vh) - scoreRect(b.rect, vw, vh));
   const chosen = candidates.slice(0, MAX_ELEMENTS);
 
   const snapshots: DomElementSnapshot[] = [];
   const signatureById = new Map<number, string>();
-  for (const el of chosen) {
+  for (const { el, rect } of chosen) {
     const id = getOrAssignId(el);
-    const snapshot = toSnapshot(el, id);
+    const snapshot = toSnapshot(el, id, rect, ctx);
     snapshots.push(snapshot);
     signatureById.set(id, signatureOf(snapshot));
   }

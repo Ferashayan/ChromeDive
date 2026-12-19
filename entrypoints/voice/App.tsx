@@ -10,7 +10,16 @@ import {
   type BgStateSnapshot,
   type Settings,
 } from "@lib/schema";
-import { mergeTranscript } from "@lib/voice";
+import {
+  LIVE_LOOP_RESTART_MS,
+  OnDeviceAvailabilityCache,
+  mergeTranscript,
+  resolveVoiceLangTag,
+  voiceReportChanged,
+  widgetStatusLine,
+  type VoiceReport,
+} from "@lib/voice";
+import { PauseActController } from "@lib/voicePauseAct";
 import type {
   SpeechRecognitionAvailability,
   SpeechRecognitionCtor,
@@ -27,16 +36,12 @@ import type {
 
 const MAX_RESTARTS = 3;
 const RESTART_BACKOFF_MS = 250;
-const PAUSE_ACT_MS = 500;
 const MAX_LENGTH = 1000;
 
 type VoiceState = "idle" | "listening" | "denied" | "error" | "unsupported" | "localUnavailable" | "exhausted";
 
 function resolveLangTag(settings: Settings): string {
-  if (settings.voiceLanguage === "en-US" || settings.voiceLanguage === "ar-SA") {
-    return settings.voiceLanguage;
-  }
-  return settings.language === "ar" ? "ar-SA" : "en-US";
+  return resolveVoiceLangTag(settings.voiceLanguage, settings.language);
 }
 
 function sentenceFor(snapshot: BgStateSnapshot | null, arabic: boolean): string {
@@ -83,15 +88,14 @@ export default function VoiceApp() {
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const wantListeningRef = useRef(false);
   const committedRef = useRef("");
-  const liveCandidateRef = useRef("");
-  const liveSubmittedRef = useRef("");
-  const pauseTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const restartsRef = useRef(0);
   const liveLoopRef = useRef(true);
   const prevBusyRef = useRef(false);
   const langRef = useRef("en-US");
   const promptRef = useRef("");
+  /** On-device availability per language tag (probe once, not per session). */
+  const localAvailRef = useRef<OnDeviceAvailabilityCache | null>(null);
 
   const language = settings.language;
   const arabic = language === "ar";
@@ -106,24 +110,36 @@ export default function VoiceApp() {
     : false;
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const submitRef = useRef<(text: string) => void>(() => {});
+
+  /** Live voice: pause-act scheduler (pure logic shared with the Side Panel). */
+  const pauseAct = useMemo(
+    () =>
+      new PauseActController({
+        isActive: () => wantListeningRef.current,
+        isBusy: () => busyRef.current,
+        onSubmit: (text) => submitRef.current(text),
+      }),
+    [],
+  );
 
   const send = useCallback((msg: unknown) => {
     void browser.runtime.sendMessage(msg).catch(() => {});
   }, []);
 
+  /** Last (listening, transcript) forwarded to the on-page widget. */
+  const lastReportRef = useRef<VoiceReport | null>(null);
   const reportVoice = useCallback(
     (listening: boolean, transcript: string) => {
-      send({ type: "CD_VOICE_STATE", listening, transcript: transcript.slice(0, 400) });
+      const next: VoiceReport = { listening, transcript: transcript.slice(0, 400) };
+      // Skip identical reports: each one costs a runtime message, a
+      // background→content hop and a widget re-render.
+      if (!voiceReportChanged(lastReportRef.current, next)) return;
+      lastReportRef.current = next;
+      send({ type: "CD_VOICE_STATE", ...next });
     },
     [send],
   );
-
-  const clearPause = useCallback(() => {
-    if (pauseTimerRef.current !== null) {
-      window.clearTimeout(pauseTimerRef.current);
-      pauseTimerRef.current = null;
-    }
-  }, []);
 
   const clearRestart = useCallback(() => {
     if (restartTimerRef.current !== null) {
@@ -134,7 +150,7 @@ export default function VoiceApp() {
 
   const hardStop = useCallback(() => {
     wantListeningRef.current = false;
-    clearPause();
+    pauseAct.cancel();
     clearRestart();
     const rec = recognitionRef.current;
     recognitionRef.current = null;
@@ -144,7 +160,10 @@ export default function VoiceApp() {
       /* already ended */
     }
     setInterim("");
-  }, [clearPause, clearRestart]);
+    // The mic is closed while the run executes; don't leave the button and
+    // status line claiming "listening" (the live loop restarts it after DONE).
+    setVoiceState((prev) => (prev === "listening" ? "idle" : prev));
+  }, [clearRestart, pauseAct]);
 
   const submit = useCallback(
     (text: string) => {
@@ -157,6 +176,7 @@ export default function VoiceApp() {
     },
     [hardStop, reportVoice, send],
   );
+  submitRef.current = submit;
 
   const startRecognition = useCallback(() => {
     const Ctor: SpeechRecognitionCtor | undefined =
@@ -189,24 +209,25 @@ export default function VoiceApp() {
       if (finals || interimText) restartsRef.current = 0;
       const merged = mergeTranscript("", committedRef.current, interimText, finals, {
         maxLength: MAX_LENGTH,
+        rawCommitted: true,
+      });
+      // The FULL visible transcript (finalized + interim), normalized exactly
+      // as a session end would commit it. `merged.prompt` alone excludes
+      // interim words: using it for pause-act meant interim-only speech could
+      // never be acted on, and the widget showed nothing while speaking.
+      const live = mergeTranscript("", committedRef.current, interimText, finals, {
+        finalize: true,
+        maxLength: MAX_LENGTH,
+        rawCommitted: true,
       });
       setInterim(merged.interim);
       setPrompt(merged.prompt);
-      liveCandidateRef.current = merged.prompt;
-      reportVoice(true, merged.prompt);
-      // Live voice: act on a ~1 s pause while speaking (no tap needed).
+      reportVoice(true, live.prompt);
+      // Live voice: act on a short pause while speaking (no tap needed). The
+      // pure PauseActController owns the debounce (shorter on engine-final
+      // results and session end, longer for mid-phrase/number tails).
       if (settingsRef.current.voicePauseAct && wantListeningRef.current && (finals || interimText)) {
-        clearPause();
-        pauseTimerRef.current = window.setTimeout(() => {
-          pauseTimerRef.current = null;
-          if (!wantListeningRef.current || busyRef.current) return;
-          const text = liveCandidateRef.current.trim();
-          const words = text.split(/\s+/).filter(Boolean).length;
-          if (words >= 2 && text !== liveSubmittedRef.current) {
-            liveSubmittedRef.current = text;
-            submit(text);
-          }
-        }, PAUSE_ACT_MS);
+        pauseAct.onResult(live.prompt, Boolean(finals));
       }
     };
 
@@ -235,8 +256,11 @@ export default function VoiceApp() {
       const merged = mergeTranscript("", committedRef.current, sessionInterim, sessionFinal, {
         finalize: true,
         maxLength: MAX_LENGTH,
+        rawCommitted: true,
       });
-      committedRef.current = merged.speech;
+      // Keep the raw dictated text across sessions so phrases split by a
+      // continuous=false session boundary still normalize as one utterance.
+      committedRef.current = merged.rawSpeech;
       setInterim("");
       if (hadSpeech) setPrompt(merged.prompt);
       if (!wantListeningRef.current) {
@@ -244,6 +268,10 @@ export default function VoiceApp() {
         reportVoice(false, "");
         return;
       }
+      // The recognizer ended the session (continuous=false = end of utterance)
+      // while the user still wants to listen: let a pending pause-act fire
+      // after the short end-of-speech delay instead of waiting out the full one.
+      if (hadSpeech && settingsRef.current.voicePauseAct) pauseAct.onSessionEnd(merged.prompt);
       if (restartsRef.current >= MAX_RESTARTS) {
         wantListeningRef.current = false;
         setVoiceState("exhausted");
@@ -268,22 +296,24 @@ export default function VoiceApp() {
           setVoiceState("localUnavailable");
           return;
         }
-        try {
-          const availability: SpeechRecognitionAvailability = await availFn({
-            langs: [langRef.current],
-            processLocally: true,
+        // Probe once per language tag: without the cache this async round trip
+        // to the speech service ran before every session start / restart.
+        if (localAvailRef.current === null) {
+          localAvailRef.current = new OnDeviceAvailabilityCache(async (lang) => {
+            const availability: SpeechRecognitionAvailability = await availFn({
+              langs: [lang],
+              processLocally: true,
+            });
+            return availability === "available";
           });
-          if (availability !== "available") {
-            wantListeningRef.current = false;
-            setVoiceState("localUnavailable");
-            return;
-          }
-          recognition.processLocally = true;
-        } catch {
+        }
+        const available = await localAvailRef.current.isAvailable(langRef.current);
+        if (!available) {
           wantListeningRef.current = false;
           setVoiceState("localUnavailable");
           return;
         }
+        recognition.processLocally = true;
       }
       if (!wantListeningRef.current || recognitionRef.current !== recognition) return;
       try {
@@ -295,25 +325,24 @@ export default function VoiceApp() {
       }
     };
     void begin();
-  }, [clearPause, clearRestart, reportVoice, submit]);
+  }, [clearRestart, pauseAct, reportVoice]);
 
   const startListening = useCallback(() => {
     if (wantListeningRef.current) return;
     committedRef.current = "";
-    liveCandidateRef.current = "";
-    liveSubmittedRef.current = "";
+    pauseAct.reset();
     restartsRef.current = 0;
     wantListeningRef.current = true;
     setInterim("");
     setVoiceState("listening");
     reportVoice(true, promptRef.current);
     startRecognition();
-  }, [reportVoice, startRecognition]);
+  }, [pauseAct, reportVoice, startRecognition]);
 
   const stopListening = useCallback(
     (closeEngine = false) => {
       wantListeningRef.current = false;
-      clearPause();
+      pauseAct.cancel();
       clearRestart();
       const rec = recognitionRef.current;
       if (rec) {
@@ -330,25 +359,32 @@ export default function VoiceApp() {
       // user ends voice so no stray tab stays around (the orb recreates it).
       if (closeEngine) window.setTimeout(() => window.close(), 250);
     },
-    [clearPause, clearRestart, reportVoice],
+    [clearRestart, pauseAct, reportVoice],
   );
 
   /* ------------------------------ lifecycle ------------------------------ */
 
   useEffect(() => {
     void (async () => {
+      let loaded: Settings = { ...DEFAULT_SETTINGS };
       try {
         const stored = await browser.storage.local.get(SETTINGS_STORAGE_KEY);
-        setSettings(parseSettings(stored[SETTINGS_STORAGE_KEY]));
+        loaded = parseSettings(stored[SETTINGS_STORAGE_KEY]);
       } catch {
         /* defaults */
       }
+      // Apply the stored settings to the refs the recognition path reads BEFORE
+      // starting, so the mic opens immediately after the storage read (no
+      // fixed 250 ms boot delay and no wait for a React re-render).
+      settingsRef.current = loaded;
+      langRef.current = resolveLangTag(loaded);
+      setSettings(loaded);
       send({ type: "GET_STATE" });
-      window.setTimeout(() => startListening(), 250);
+      startListening();
     })();
     return () => {
       wantListeningRef.current = false;
-      clearPause();
+      pauseAct.cancel();
       clearRestart();
       try {
         recognitionRef.current?.abort();
@@ -358,7 +394,7 @@ export default function VoiceApp() {
       recognitionRef.current = null;
       reportVoice(false, "");
     };
-  }, [clearPause, clearRestart, reportVoice, send, startListening]);
+  }, [clearRestart, pauseAct, reportVoice, send, startListening]);
 
   useEffect(() => {
     const onMessage = (raw: unknown) => {
@@ -385,18 +421,23 @@ export default function VoiceApp() {
       const timer = window.setTimeout(() => {
         if (liveLoopRef.current && !busyRef.current && !wantListeningRef.current) {
           committedRef.current = "";
-          liveSubmittedRef.current = "";
+          pauseAct.reset();
           setPrompt("");
           startListening();
         }
-      }, 300);
+      }, LIVE_LOOP_RESTART_MS);
       return () => window.clearTimeout(timer);
     }
-  }, [busy, startListening]);
+  }, [busy, pauseAct, startListening]);
 
   const listening = voiceState === "listening";
   const pending = snapshot?.state === "AWAITING_CONFIRM" && snapshot.pendingConfirm !== null;
-  const statusLine = listening && (interim || prompt) ? prompt + (interim ? ` ${interim}` : "") : sentenceFor(snapshot, arabic);
+  const statusLine = widgetStatusLine({
+    listening,
+    transcript: `${prompt}${interim ? ` ${interim}` : ""}`,
+    sentence: sentenceFor(snapshot, arabic),
+    listeningLabel: arabic ? "أستمع…" : "Listening…",
+  });
   const statePill = useMemo(() => snapshot?.state ?? "IDLE", [snapshot]);
 
   return (
@@ -425,8 +466,8 @@ export default function VoiceApp() {
           <p className="text-[10px] text-slate-400">
             {listening
               ? arabic
-                ? "توقّف نحو ثانية للتنفيذ تلقائياً · اضغط للإيقاف"
-                : "Pause ~1 s to run · click to stop"
+                ? "توقّف لحظة للتنفيذ تلقائياً · اضغط للإيقاف"
+                : "Pause briefly to run · click to stop"
               : voiceState === "denied"
                 ? arabic
                   ? "الميكروفون محظور — افتح صفحة الإعداد"

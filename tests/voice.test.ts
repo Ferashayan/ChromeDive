@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  LIVE_LOOP_RESTART_MS,
+  OnDeviceAvailabilityCache,
   VOICE_TRANSCRIPT_MAX_LENGTH,
   mergeTranscript,
   normalizeSpokenNumbers,
   normalizeVoiceDigits,
   normalizeVoiceTranscript,
   pickSpeechVoice,
+  resolveVoiceLangTag,
   stripWakeWord,
+  voiceReportChanged,
+  widgetStatusLine,
 } from "@lib/voice";
 
 describe("normalizeVoiceTranscript — whitespace and length", () => {
@@ -455,5 +460,292 @@ describe("pickSpeechVoice", () => {
     expect(pickSpeechVoice("fr-FR", voices)).toBeNull();
     expect(pickSpeechVoice("ar-SA", [])).toBeNull();
     expect(pickSpeechVoice("", voices)).toBeNull();
+  });
+});
+
+describe("resolveVoiceLangTag", () => {
+  it("follows the UI language when voiceLanguage is auto", () => {
+    expect(resolveVoiceLangTag("auto", "en")).toBe("en-US");
+    expect(resolveVoiceLangTag("auto", "ar")).toBe("ar-SA");
+  });
+
+  it("keeps an explicit voice language regardless of the UI language", () => {
+    expect(resolveVoiceLangTag("en-US", "ar")).toBe("en-US");
+    expect(resolveVoiceLangTag("ar-SA", "en")).toBe("ar-SA");
+  });
+
+  it("falls back to the UI language for unknown values", () => {
+    expect(resolveVoiceLangTag("fr-FR", "ar")).toBe("ar-SA");
+    expect(resolveVoiceLangTag("", "en")).toBe("en-US");
+  });
+});
+
+describe("voiceReportChanged — CD_VOICE_STATE dedupe", () => {
+  it("reports the first state", () => {
+    expect(voiceReportChanged(null, { listening: true, transcript: "" })).toBe(true);
+  });
+
+  it("skips identical consecutive reports", () => {
+    const prev = { listening: true, transcript: "open the page" };
+    expect(voiceReportChanged(prev, { listening: true, transcript: "open the page" })).toBe(false);
+  });
+
+  it("reports transcript or listening changes", () => {
+    const prev = { listening: true, transcript: "open the" };
+    expect(voiceReportChanged(prev, { listening: true, transcript: "open the page" })).toBe(true);
+    expect(voiceReportChanged(prev, { listening: false, transcript: "open the" })).toBe(true);
+    expect(voiceReportChanged(prev, { listening: false, transcript: "" })).toBe(true);
+  });
+});
+
+describe("mergeTranscript — trailing-interim dedupe is word-bounded", () => {
+  it("does not drop a legitimate trailing word that is a substring suffix", () => {
+    expect(
+      mergeTranscript("", "", "at", "I see the cat", { finalize: true }).speech,
+    ).toBe("I see the cat at");
+    expect(
+      mergeTranscript("", "", "go", "click the logo", { finalize: true }).speech,
+    ).toBe("click the logo go");
+  });
+
+  it("still dedupes a whole trailing word sequence", () => {
+    expect(
+      mergeTranscript("", "", "the cat", "I see the cat", { finalize: true }).speech,
+    ).toBe("I see the cat");
+    expect(
+      mergeTranscript("", "", "Go", "click Go", { finalize: true }).speech,
+    ).toBe("click Go");
+  });
+});
+
+describe("mergeTranscript — rawCommitted across recognition sessions", () => {
+  it("normalizes a spoken-number phrase split across two sessions (EN)", () => {
+    const first = mergeTranscript("", "", "", "set the amount to one", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(first.speech).toBe("set the amount to 1");
+    expect(first.rawSpeech).toBe("set the amount to one");
+
+    const second = mergeTranscript("", first.rawSpeech, "", "hundred twenty", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.speech).toBe("set the amount to 120");
+    expect(second.rawSpeech).toBe("set the amount to one hundred twenty");
+
+    // The old normalized-committed path mangled the split phrase ("1 120"):
+    const legacy = mergeTranscript("", first.speech, "", "hundred twenty", {
+      finalize: true,
+    });
+    expect(legacy.speech).toBe("set the amount to 1 120");
+  });
+
+  it("normalizes an Arabic spoken-number phrase split across two sessions", () => {
+    const first = mergeTranscript("", "", "", "خلية B2 إلى مئة", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(first.speech).toBe("خلية B2 إلى 100");
+    const second = mergeTranscript("", first.rawSpeech, "", "وعشرون", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.speech).toBe("خلية B2 إلى 120");
+  });
+
+  it("carries trailing interim in rawSpeech and keeps the typed base verbatim", () => {
+    const first = mergeTranscript("Note: ", "", "set the amount to one", "", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(first.prompt).toBe("Note: set the amount to 1");
+    expect(first.rawSpeech).toBe("set the amount to one");
+
+    const second = mergeTranscript("Note: ", first.rawSpeech, "", "hundred", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.prompt).toBe("Note: set the amount to 100");
+  });
+
+  it("strips a wake word split from the command across sessions", () => {
+    const first = mergeTranscript("", "", "", "hey chromedive", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(first.speech).toBe("");
+    expect(first.rawSpeech).toBe("hey chromedive");
+    const second = mergeTranscript("", first.rawSpeech, "", "open the page", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.speech).toBe("open the page");
+  });
+
+  it("keeps rawSpeech empty when the typed base already fills maxLength", () => {
+    const merged = mergeTranscript("12345678", "", "", "open the page", {
+      finalize: true,
+      rawCommitted: true,
+      maxLength: 8,
+    });
+    expect(merged.speech).toBe("");
+    expect(merged.rawSpeech).toBe("");
+    expect(merged.prompt).toBe("12345678");
+  });
+});
+
+describe("OnDeviceAvailabilityCache — probe once per language", () => {
+  it("probes once for repeated session starts in the same language", async () => {
+    let probes = 0;
+    const cache = new OnDeviceAvailabilityCache(async (lang) => {
+      probes += 1;
+      await Promise.resolve();
+      return lang === "en-US";
+    });
+    // First start + 4 continuous=false restarts / live-loop commands.
+    for (let i = 0; i < 5; i += 1) {
+      expect(await cache.isAvailable("en-US")).toBe(true);
+    }
+    expect(probes).toBe(1);
+    expect(cache.probeCount).toBe(1);
+  });
+
+  it("caches per language tag and caches negative/failed probes", async () => {
+    const seen: string[] = [];
+    const cache = new OnDeviceAvailabilityCache(async (lang) => {
+      seen.push(lang);
+      if (lang === "ar-SA") throw new Error("unavailable");
+      return lang === "en-US";
+    });
+    expect(await cache.isAvailable("en-US")).toBe(true);
+    expect(await cache.isAvailable("ar-SA")).toBe(false);
+    expect(await cache.isAvailable("ar-SA")).toBe(false);
+    expect(await cache.isAvailable("en-US")).toBe(true);
+    expect(seen).toEqual(["en-US", "ar-SA"]);
+  });
+
+  it("re-probes after clear() (language change)", async () => {
+    let probes = 0;
+    const cache = new OnDeviceAvailabilityCache(async () => {
+      probes += 1;
+      return true;
+    });
+    await cache.isAvailable("en-US");
+    cache.clear();
+    await cache.isAvailable("en-US");
+    expect(probes).toBe(2);
+  });
+});
+
+describe("LIVE_LOOP_RESTART_MS", () => {
+  it("reopens the mic 100 ms after a run instead of 300 ms", () => {
+    expect(LIVE_LOOP_RESTART_MS).toBe(100);
+  });
+});
+
+describe("mergeTranscript — overlapping interim/final tails", () => {
+  it("merges a partial word overlap instead of duplicating words", () => {
+    expect(
+      mergeTranscript("", "", "the page", "open the", { finalize: true }).speech,
+    ).toBe("open the page");
+    expect(
+      mergeTranscript("", "", "cell B2 to one", "set cell B2", { finalize: true }).speech,
+    ).toBe("set cell B2 to 1");
+    expect(
+      mergeTranscript("", "", "افتح الموقع", "افتح", { finalize: true }).speech,
+    ).toBe("افتح الموقع");
+  });
+
+  it("dedupes a trailing repeat ignoring case and edge punctuation", () => {
+    expect(
+      mergeTranscript("", "", "Page", "open the page.", { finalize: true }).speech,
+    ).toBe("open the page.");
+    expect(
+      mergeTranscript("", "", "WORLD!", "Hello World", { finalize: true }).speech,
+    ).toBe("Hello World");
+  });
+
+  it("keeps non-overlapping words", () => {
+    expect(
+      mergeTranscript("", "", "and click Go", "open the page", { finalize: true }).speech,
+    ).toBe("open the page and click Go");
+  });
+
+  it("merges overlapping raw tails across sessions (rawCommitted)", () => {
+    const first = mergeTranscript("", "", "", "set the amount to", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    const second = mergeTranscript("", first.rawSpeech, "", "to one hundred twenty", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.speech).toBe("set the amount to 120");
+  });
+});
+
+describe("normalizeVoiceTranscript — spoken numbers after UI nouns", () => {
+  it("converts English numbers after page/tab/option/button nouns", () => {
+    expect(normalizeVoiceTranscript("open page two")).toBe("open page 2");
+    expect(normalizeVoiceTranscript("click option three")).toBe("click option 3");
+    expect(normalizeVoiceTranscript("go to tab four")).toBe("go to tab 4");
+    expect(normalizeVoiceTranscript("click button five")).toBe("click button 5");
+  });
+
+  it("converts Arabic numbers after UI nouns", () => {
+    expect(normalizeVoiceTranscript("افتح الصفحه اثنين")).toBe("افتح الصفحه 2");
+    expect(normalizeVoiceTranscript("اضغط الزر ثلاثة")).toBe("اضغط الزر 3");
+    expect(normalizeVoiceTranscript("اختر الخيار خمسه")).toBe("اختر الخيار 5");
+  });
+
+  it("still leaves prose and article+number untouched", () => {
+    expect(normalizeVoiceTranscript("click one button")).toBe("click one button");
+    expect(normalizeVoiceTranscript("click the one button")).toBe("click the one button");
+    expect(normalizeVoiceTranscript("one of the buttons")).toBe("one of the buttons");
+    expect(normalizeVoiceTranscript("خمسة من الأزرار")).toBe("خمسة من الأزرار");
+  });
+});
+
+describe("widgetStatusLine — listening feedback", () => {
+  it("shows the live transcript while listening", () => {
+    expect(
+      widgetStatusLine({
+        listening: true,
+        transcript: "open the page",
+        sentence: "Ready — say a goal.",
+        listeningLabel: "Listening…",
+      }),
+    ).toBe("open the page");
+  });
+
+  it("shows Listening… (EN/AR) while listening with no words yet", () => {
+    expect(
+      widgetStatusLine({
+        listening: true,
+        transcript: "   ",
+        sentence: "Ready — say a goal.",
+        listeningLabel: "Listening…",
+      }),
+    ).toBe("Listening…");
+    expect(
+      widgetStatusLine({
+        listening: true,
+        transcript: "",
+        sentence: "جاهز — قل هدفك.",
+        listeningLabel: "أستمع…",
+      }),
+    ).toBe("أستمع…");
+  });
+
+  it("shows the agent sentence when not listening", () => {
+    expect(
+      widgetStatusLine({
+        listening: false,
+        transcript: "stale words",
+        sentence: "Done.",
+        listeningLabel: "Listening…",
+      }),
+    ).toBe("Done.");
   });
 });

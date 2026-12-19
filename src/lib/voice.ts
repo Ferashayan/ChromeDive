@@ -533,6 +533,20 @@ const EN_BEFORE_CONTEXT = new Set<string>([
   "column",
   "col",
   "into",
+  // UI nouns commonly followed by a spoken number ("open page two",
+  // "click option three", "go to tab 4").
+  "page",
+  "tab",
+  "slide",
+  "step",
+  "item",
+  "option",
+  "button",
+  "field",
+  "link",
+  "box",
+  "checkbox",
+  "menu",
 ]);
 const AR_BEFORE_CONTEXT = new Set<string>([
   "الي", // إلى
@@ -551,6 +565,30 @@ const AR_BEFORE_CONTEXT = new Set<string>([
   "السعر",
   "كميه", // كمية
   "الكميه",
+  // UI nouns commonly followed by a spoken number ("افتح الصفحة اثنين",
+  // "اضغط الزر ثلاثة").
+  "الصفحه",
+  "صفحه",
+  "التبويب",
+  "تبويب",
+  "الشريحه",
+  "شريحه",
+  "الخطوه",
+  "خطوه",
+  "العنصر",
+  "عنصر",
+  "الخيار",
+  "خيار",
+  "الزر",
+  "زر",
+  "الحقل",
+  "حقل",
+  "الرابط",
+  "رابط",
+  "المربع",
+  "مربع",
+  "القائمه",
+  "قائمه",
 ]);
 const EN_AFTER_CONTEXT = new Set<string>([
   "percent",
@@ -890,6 +928,97 @@ export function normalizeVoiceTranscript(
   return result;
 }
 
+/**
+ * Resolves the speech-recognition language tag used for `recognition.lang`
+ * and the on-device availability probe. "auto" follows the UI language.
+ * Shared by the Side Panel and the voice-engine page.
+ */
+export function resolveVoiceLangTag(voiceLanguage: string, uiLanguage: string): string {
+  if (voiceLanguage === "en-US" || voiceLanguage === "ar-SA") return voiceLanguage;
+  return uiLanguage === "ar" ? "ar-SA" : "en-US";
+}
+
+/**
+ * Delay before the live loop reopens the microphone after a voice-started run
+ * finishes (DONE/ERROR). The old 300 ms wait was arbitrary; 100 ms still lets
+ * the final state broadcast settle without keeping the user waiting.
+ */
+export const LIVE_LOOP_RESTART_MS = 100;
+
+/**
+ * Caches on-device speech availability per language tag. Probing calls
+ * `SpeechRecognition.available({ langs, processLocally: true })` — an async
+ * round trip to the browser speech service — which otherwise runs before
+ * every recognition session start (each `continuous=false` `onend` restart and
+ * every live-loop command). Results are cached per language tag; call
+ * `clear()` when the language changes.
+ */
+export class OnDeviceAvailabilityCache {
+  private readonly cache = new Map<string, boolean>();
+  private probes = 0;
+
+  constructor(private readonly probe: (langTag: string) => Promise<boolean>) {}
+
+  /** Number of real probe calls made (diagnostics/tests). */
+  get probeCount(): number {
+    return this.probes;
+  }
+
+  async isAvailable(langTag: string): Promise<boolean> {
+    const cached = this.cache.get(langTag);
+    if (cached !== undefined) return cached;
+    this.probes += 1;
+    let available = false;
+    try {
+      available = (await this.probe(langTag)) === true;
+    } catch {
+      available = false;
+    }
+    this.cache.set(langTag, available);
+    return available;
+  }
+
+  clear(): void {
+    this.cache.clear();
+  }
+}
+
+/**
+ * One-line status for the on-page widget (and the voice-engine page):
+ * while listening, show the live transcript when there is one, otherwise a
+ * "Listening…" label — NOT the idle/agent sentence ("Ready — say a goal."),
+ * which is misleading while the mic is open. Outside listening, show the
+ * agent's state sentence.
+ */
+export function widgetStatusLine(args: {
+  listening: boolean;
+  transcript: string;
+  sentence: string;
+  listeningLabel: string;
+}): string {
+  if (args.listening) {
+    const transcript = args.transcript.trim();
+    return transcript || args.listeningLabel;
+  }
+  return args.sentence;
+}
+
+/** Listening state forwarded to the on-page widget (CD_VOICE_STATE). */
+export interface VoiceReport {
+  listening: boolean;
+  transcript: string;
+}
+
+/**
+ * True when a new voice report differs from the last one sent, so repeated
+ * identical `onresult` events (or duplicate stop/end reports) do not cost a
+ * runtime message + background→content hop + widget re-render.
+ */
+export function voiceReportChanged(prev: VoiceReport | null, next: VoiceReport): boolean {
+  if (prev === null) return true;
+  return prev.listening !== next.listening || prev.transcript !== next.transcript;
+}
+
 export interface DictationMerge {
   /** Finalized dictated speech only (excluding the user-typed base), capped. */
   speech: string;
@@ -897,16 +1026,32 @@ export interface DictationMerge {
   interim: string;
   /** Full prompt value: user-typed base (verbatim) + finalized speech. */
   prompt: string;
+  /**
+   * Raw (un-normalized, whitespace-collapsed) dictated text for carrying across
+   * recognition sessions when `rawCommitted` is used. Empty when there is no
+   * speech budget left.
+   */
+  rawSpeech: string;
 }
 
 export interface MergeTranscriptOptions {
   /**
    * Session end: append the trailing interim text to the finalized speech
-   * unless it is already a suffix (case-insensitive) of it.
+   * unless it is already a suffix (case-insensitive, at a word boundary) of it.
    */
   finalize?: boolean;
   /** Maximum length of the full prompt (base + speech). */
   maxLength?: number;
+  /**
+   * Treat `committed` as raw (un-normalized) dictated text and store
+   * `rawSpeech` back as the committed value for the next merge. The joined raw
+   * text is normalized as one string, so a spoken-number phrase, filler or
+   * wake phrase split across recognition sessions (continuous=false ends the
+   * session on pauses) still normalizes as if it were spoken in one go —
+   * e.g. "set the amount to one" + "hundred twenty" → "set the amount to 120"
+   * instead of "set the amount to 1 hundred twenty".
+   */
+  rawCommitted?: boolean;
 }
 
 /** Joins two speech fragments with a single space, tolerating engine spacing. */
@@ -916,6 +1061,45 @@ function joinSpeech(first: string, second: string): string {
   if (!left) return right;
   if (!right) return left;
   return `${left} ${right}`;
+}
+
+/** Word form used for overlap comparison (case-insensitive, edge punctuation ignored). */
+function comparableWord(word: string): string {
+  return word
+    .toLowerCase()
+    .replace(/^[\p{P}]+|[\p{P}]+$/gu, "");
+}
+
+/**
+ * Appends `tail` to `speech`, removing duplicated words at the join:
+ * - a whole trailing repeat is dropped ("hello world" + "world", "click Go" +
+ *   "Go" — case-insensitive, punctuation ignored);
+ * - a partial overlap (last k words of `speech` == first k words of `tail`)
+ *   is merged ("open the" + "the page" → "open the page"), which is common
+ *   when the engine revises an interim hypothesis while finalizing.
+ * Comparison is word-bounded, so "I see the cat" + "at" keeps "at".
+ */
+function joinWithOverlap(speech: string, tail: string): string {
+  const left = speech.trim();
+  const right = tail.trim();
+  if (!left) return right;
+  if (!right) return left;
+  const sWords = left.split(/\s+/);
+  const tWords = right.split(/\s+/);
+  const max = Math.min(sWords.length, tWords.length);
+  for (let k = max; k >= 1; k -= 1) {
+    let match = true;
+    for (let i = 0; i < k; i += 1) {
+      const sWord = sWords[sWords.length - k + i] ?? "";
+      const tWord = tWords[i] ?? "";
+      if (comparableWord(sWord) !== comparableWord(tWord)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return joinSpeech(left, tWords.slice(k).join(" "));
+  }
+  return joinSpeech(left, right);
 }
 
 /**
@@ -939,7 +1123,11 @@ export function mergeTranscript(
   finalText: string,
   options: MergeTranscriptOptions = {},
 ): DictationMerge {
-  const { finalize = false, maxLength = VOICE_TRANSCRIPT_MAX_LENGTH } = options;
+  const {
+    finalize = false,
+    maxLength = VOICE_TRANSCRIPT_MAX_LENGTH,
+    rawCommitted = false,
+  } = options;
   const safeMax = maxLength > 0 ? maxLength : VOICE_TRANSCRIPT_MAX_LENGTH;
 
   // Preserve user-typed text verbatim; add one separator space only if needed.
@@ -947,12 +1135,23 @@ export function mergeTranscript(
   const speechBudget = Math.max(0, safeMax - basePrefix.length);
 
   let speech = "";
+  let rawSpeech = "";
   if (speechBudget > 0) {
-    speech = normalizeVoiceTranscript(joinSpeech(committed, finalText), speechBudget);
-    if (finalize) {
-      const tail = normalizeVoiceTranscript(interim, speechBudget);
-      if (tail && !speech.toLowerCase().endsWith(tail.toLowerCase())) {
-        speech = normalizeVoiceTranscript(joinSpeech(speech, tail), speechBudget);
+    if (rawCommitted) {
+      // Join the raw text first (overlap-aware), then normalize once so
+      // phrases split across recognition sessions (numbers, fillers, wake
+      // phrases) still parse.
+      rawSpeech = collapseWhitespace(joinWithOverlap(committed, finalText));
+      if (finalize) {
+        const tail = collapseWhitespace(interim);
+        if (tail) rawSpeech = collapseWhitespace(joinWithOverlap(rawSpeech, tail));
+      }
+      speech = normalizeVoiceTranscript(rawSpeech, speechBudget);
+    } else {
+      speech = normalizeVoiceTranscript(joinWithOverlap(committed, finalText), speechBudget);
+      if (finalize) {
+        const tail = normalizeVoiceTranscript(interim, speechBudget);
+        if (tail) speech = normalizeVoiceTranscript(joinWithOverlap(speech, tail), speechBudget);
       }
     }
   }
@@ -965,5 +1164,6 @@ export function mergeTranscript(
     speech,
     interim: finalize ? "" : collapseWhitespace(interim),
     prompt,
+    rawSpeech,
   };
 }

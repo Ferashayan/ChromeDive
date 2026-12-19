@@ -89,7 +89,13 @@ export const DomElementSnapshotSchema = z.strictObject({
   inDialog: z.boolean().optional(),
   /** Whether the element's rect intersects the viewport at snapshot time. */
   inViewport: z.boolean().optional(),
-  rect: RectSchema,
+  /**
+   * Optional element geometry. The extractor no longer emits it (only
+   * `inViewport` is derived from it; the background never reads rects, and
+   * omitting them shrinks every EXTRACT_DOM payload by ~20%). Kept optional so
+   * older payloads and test fixtures that still carry `rect` stay valid.
+   */
+  rect: RectSchema.optional(),
 });
 export type DomElementSnapshot = z.infer<typeof DomElementSnapshotSchema>;
 
@@ -126,6 +132,9 @@ export const ElementMetaSchema = z.strictObject({
   ariaLabel: z.string().max(200).optional(),
   title: z.string().max(200).optional(),
   autocomplete: z.string().max(64).optional(),
+  // Round-25: visible text rendered by CSS ::before / ::after content (not in
+  // innerText). Lets the Safety Gate see labels painted purely by CSS.
+  pseudo: z.string().max(200).optional(),
   disabled: z.boolean(),
   hidden: z.boolean(),
 });
@@ -401,6 +410,12 @@ export const SidepanelToBgMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("CLEAR_OVERLAY") }),
   z.strictObject({ type: z.literal("CHECK_SITE_ACCESS") }),
   z.strictObject({ type: z.literal("CLEAR_PLAN_CACHE") }),
+  /**
+   * Speculative prep: attach the content script to the active tab before the
+   * user submits (sent on prompt focus / while dictating). Never acts, never
+   * reads the DOM — it only moves the injection cost off the submit path.
+   */
+  z.strictObject({ type: z.literal("PREWARM") }),
 ]);
 export type SidepanelToBgMessage = z.infer<typeof SidepanelToBgMessageSchema>;
 

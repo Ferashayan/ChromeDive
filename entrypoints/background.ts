@@ -1,25 +1,34 @@
 import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import {
+  PARTIAL_STEP_INSTRUCTION,
   PLAN_CACHE_STORAGE_KEY,
   PROMPT_VERSION,
   PlanCache,
   PlanError,
   buildPlanCacheKey,
+  carryStepStatuses,
   deserializePlanCache,
   generatePlan,
   hashDomSnapshot,
   isLocalMockBaseUrl,
+  mergePartialStepList,
   serializePlanCache,
   type PlanResult,
 } from "@lib/llm";
+import { PlanCacheStore } from "@lib/planCacheStore";
+import { isFreshPrewarm, PREWARM_TTL_MS, type PrewarmRecord } from "@lib/prewarm";
 import {
+  confirmTargetLabel,
+  evaluateApprovedRegate,
   evaluateSafetyGate,
+  hasOriginDrifted,
+  webOriginForUrl,
   evaluateTargetPresence,
-  originMatches,
+  type ApprovedConfirmation,
   type TargetResolution,
 } from "@lib/safetyGate";
-import { scanForInjection } from "@lib/injectionScan";
+import { collectInjectionTexts, decodeUrlForScan, scanForInjection } from "@lib/injectionScan";
 import { hashSnapshotSignatures } from "@lib/domExtractor";
 import { shouldRetryTargetResolution } from "@lib/executor";
 import {
@@ -74,6 +83,13 @@ const CONTENT_PING_DELAY_MS = 100;
  */
 const EXECUTE_ACTION_TIMEOUT_MS = 2500;
 const EXECUTE_TIMED_OUT = Symbol("execute-timed-out");
+/**
+ * Fast-act overlay dwell after a successful step. Act mode is speed-first (the
+ * badge/ring still appears for every step and the panel timeline persists);
+ * Guide mode keeps the readable 1300/600/450 ms callouts.
+ */
+const ACT_DWELL_READONLY_MS = 100;
+const ACT_DWELL_ACTION_MS = 80;
 
 /* -------------------------------------------------------------------------- */
 /*  Session state                                                             */
@@ -137,45 +153,14 @@ let planReadyPromise: Promise<PlanResult | null> | null = null;
  * Vision runs (captured screenshot) are never cached.
  */
 const planCache = new PlanCache();
-const PLAN_CACHE_SAVE_DEBOUNCE_MS = 250;
-let planCacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
-
-/** Hydrate the in-memory cache from session storage; expired entries are dropped. */
-async function hydratePlanCache(): Promise<void> {
-  try {
-    const stored = await browser.storage.session.get(PLAN_CACHE_STORAGE_KEY);
-    const entries = deserializePlanCache(stored[PLAN_CACHE_STORAGE_KEY]);
-    if (entries.length > 0) planCache.hydrate(entries);
-  } catch {
-    /* session storage unavailable — start with an empty in-memory cache */
-  }
-}
-const planCacheReady: Promise<void> = hydratePlanCache();
-
-/** Write the current live cache snapshot to session storage (capped at 8). */
-async function persistPlanCacheNow(): Promise<void> {
-  if (planCacheSaveTimer !== null) {
-    clearTimeout(planCacheSaveTimer);
-    planCacheSaveTimer = null;
-  }
-  try {
-    const entries = planCache.exportEntries();
-    if (entries.length === 0) return;
-    await browser.storage.session.set({
-      [PLAN_CACHE_STORAGE_KEY]: serializePlanCache(entries),
-    });
-  } catch {
-    /* session storage unavailable or quota — cache still works in memory */
-  }
-}
-
-function schedulePlanCachePersist(): void {
-  if (planCacheSaveTimer !== null) clearTimeout(planCacheSaveTimer);
-  planCacheSaveTimer = setTimeout(() => {
-    planCacheSaveTimer = null;
-    void persistPlanCacheNow();
-  }, PLAN_CACHE_SAVE_DEBOUNCE_MS);
-}
+/**
+ * Session-storage mirror of the cache (debounced, serialized writes; hydration
+ * starts immediately at module scope and lookups await `planCacheReady`).
+ */
+const planCacheStore = new PlanCacheStore({ cache: planCache, storage: browser.storage.session });
+const planCacheReady: Promise<void> = planCacheStore.ready();
+const schedulePlanCachePersist = (): void => planCacheStore.schedulePersist();
+const persistPlanCacheNow = (): Promise<void> => planCacheStore.persistNow();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -258,6 +243,28 @@ function stateSentences(): { en: string; ar: string } {
   }
 }
 
+/**
+ * Tab currently hosting the floating on-page widget (set on SHOW_WIDGET, cleared
+ * on hide / tab close / navigation). The widget is hidden during normal plan
+ * execution, so STATE_UPDATE content-script round trips are only sent while it
+ * is actually visible — broadcast() runs ~10x per task and each round trip is a
+ * message + Zod parse + controller update in the content script.
+ */
+let widgetTabId: number | null = null;
+
+function sendWidgetState(tabId: number): void {
+  const { en, ar } = stateSentences();
+  void sendToContent(tabId, {
+    type: "STATE_UPDATE",
+    state: session.state,
+    mode: session.mode,
+    language: cachedLanguage,
+    sentenceEn: en.slice(0, 240),
+    sentenceAr: ar.slice(0, 240),
+    pending: session.state === "AWAITING_CONFIRM",
+  });
+}
+
 function broadcast(): void {
   const snap = snapshot();
   void browser.runtime
@@ -265,17 +272,8 @@ function broadcast(): void {
     .catch(() => {
       /* side panel closed — nothing listening */
     });
-  if (session.tabId !== null) {
-    const { en, ar } = stateSentences();
-    void sendToContent(session.tabId, {
-      type: "STATE_UPDATE",
-      state: session.state,
-      mode: session.mode,
-      language: cachedLanguage,
-      sentenceEn: en.slice(0, 240),
-      sentenceAr: ar.slice(0, 240),
-      pending: session.state === "AWAITING_CONFIRM",
-    });
+  if (session.tabId !== null && widgetTabId === session.tabId) {
+    sendWidgetState(session.tabId);
   }
 }
 
@@ -526,6 +524,86 @@ async function ensureContentScript(tabId: number): Promise<InjectionResult> {
   return { ok: false, code: "INJECTION_FAILED", detail: "no PING response" };
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Speculative prewarm (content-script attach before submit)                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Last completed speculative attach for the active tab. Only the content
+ * script is attached early — no DOM data is extracted or cached, and nothing
+ * runs until the user actually submits. `isFreshPrewarm` bounds it to the same
+ * tab + URL within {@link PREWARM_TTL_MS}; any miss falls back to the normal
+ * attach path (and a stale attach that fails EXTRACT_DOM is re-attached once).
+ */
+let prewarmed: PrewarmRecord | null = null;
+/** In-flight speculative attach, so a fast submit joins it instead of injecting twice. */
+let prewarmTask: {
+  tabId: number;
+  url: string;
+  startedAt: number;
+  promise: Promise<InjectionResult>;
+} | null = null;
+/** Repeated PREWARM pings (focus + typing) within this window are no-ops. */
+const PREWARM_DEDUPE_MS = 2_000;
+
+async function prewarmActiveTab(): Promise<boolean> {
+  if (BUSY_STATES.has(session.state)) return false;
+  const tab = await getActiveTab();
+  if (!tab || !tab.url || isRestrictedUrl(tab.url)) return false;
+  const now = Date.now();
+  if (
+    prewarmed &&
+    isFreshPrewarm(prewarmed, tab.id, tab.url, now) &&
+    now - prewarmed.at < PREWARM_DEDUPE_MS
+  ) {
+    return true;
+  }
+  if (
+    prewarmTask &&
+    prewarmTask.tabId === tab.id &&
+    prewarmTask.url === tab.url &&
+    now - prewarmTask.startedAt <= PREWARM_TTL_MS
+  ) {
+    return (await prewarmTask.promise).ok;
+  }
+  const task = { tabId: tab.id, url: tab.url, startedAt: now, promise: ensureContentScript(tab.id) };
+  prewarmTask = task;
+  const result = await task.promise;
+  if (prewarmTask === task) prewarmTask = null;
+  if (result.ok) {
+    prewarmed = { tabId: tab.id, url: tab.url, at: Date.now() };
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Consume a fresh prewarm (or join an in-flight one) for this run. Returns
+ * null when the run must attach normally.
+ */
+function takePrewarmedInjection(
+  tabId: number,
+  url: string | undefined,
+): Promise<InjectionResult> | null {
+  const now = Date.now();
+  if (isFreshPrewarm(prewarmed, tabId, url, now)) {
+    prewarmed = null;
+    return Promise.resolve({ ok: true });
+  }
+  if (
+    prewarmTask &&
+    prewarmTask.tabId === tabId &&
+    prewarmTask.url === url &&
+    url !== undefined &&
+    now - prewarmTask.startedAt <= PREWARM_TTL_MS
+  ) {
+    const task = prewarmTask;
+    prewarmed = null;
+    return task.promise;
+  }
+  return null;
+}
+
 async function resolveTarget(
   tabId: number,
   targetId: number,
@@ -563,6 +641,10 @@ function setState(state: AgentState): void {
 }
 
 function markStep(index: number, status: StepRuntime["status"], reasonCode: string | null): void {
+  // Fast-act: skip the state copy + broadcast when nothing changed (e.g. the
+  // second `running` mark from executeCurrentStep on the normal path).
+  const current = session.steps.find((step) => step.index === index);
+  if (current && current.status === status && current.reasonCode === reasonCode) return;
   session.steps = session.steps.map((step) =>
     step.index === index ? { ...step, status, reasonCode } : step,
   );
@@ -584,10 +666,24 @@ function noticeFor(decision: { reasonCode: string; reasonEn: string; reasonAr: s
   };
 }
 
+/**
+ * Resolves once a fire-and-forget `SET_DELTA_TRACKING {enabled:true}` arm has
+ * been delivered, so the disable message in `stopTracking` can never overtake
+ * it (which would leave tracking enabled after a very short run).
+ */
+let deltaTrackingArmPromise: Promise<unknown> | null = null;
+
 async function stopTracking(tabId: number | null): Promise<void> {
   if (tabId === null) return;
-  await sendToContent(tabId, { type: "SET_DELTA_TRACKING", enabled: false });
-  await sendToContent(tabId, { type: "CLEAR_OVERLAY" });
+  const arm = deltaTrackingArmPromise;
+  deltaTrackingArmPromise = null;
+  if (arm) await arm;
+  // Independent content-script messages — send them together instead of
+  // paying two sequential round trips before DONE/CANCEL/ERROR is broadcast.
+  await Promise.all([
+    sendToContent(tabId, { type: "SET_DELTA_TRACKING", enabled: false }),
+    sendToContent(tabId, { type: "CLEAR_OVERLAY" }),
+  ]);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -599,16 +695,37 @@ async function stopTracking(tabId: number | null): Promise<void> {
  * this run started on. Never true when either origin is unknown (hidden URL —
  * no activeTab/host permission): a URL we cannot see must not fail closed.
  *
- * Compared against `runOrigin` (captured at plan start, never overwritten by
- * tab switches / GET_STATE polls) with `targetOrigin` as fallback.
+ * Compared against `runOrigin` (full web origin INCLUDING port, captured at
+ * plan start, never overwritten by tab switches / GET_STATE polls) with
+ * `targetOrigin` (port-less permission pattern) only as a fallback.
+ * Round-25: comparing the port-less pattern origin let a navigation from
+ * http://host:3000 to http://host:8081 pass the re-gate.
  */
 async function hasOriginChanged(): Promise<boolean> {
   const expected = session.runOrigin ?? session.targetOrigin;
   if (!expected) return false;
   const tab = await getActiveTab();
-  const current = originForUrl(tab?.url);
-  if (!current) return false;
-  return !originMatches(expected, current);
+  return hasOriginDrifted(expected, tab?.url);
+}
+
+/**
+ * Advisory injection scan: if any page-derived text looks like instructions
+ * to an AI agent, surface PAGE_INJECTION_SUSPICION (sticky in
+ * `session.injectionNotice`). Never blocks or alters the plan.
+ */
+function flagInjectionIfSuspicious(texts: readonly string[]): void {
+  if (session.injectionNotice) return;
+  const result = scanForInjection(texts);
+  if (!result.suspicious) return;
+  session.injectionNotice = {
+    code: "PAGE_INJECTION_SUSPICION",
+    messageEn:
+      "This page contains text that looks like instructions to an AI agent. ChromeDive treats it as untrusted data.",
+    messageAr:
+      "تحتوي هذه الصفحة على نص يشبه تعليمات لوكيل ذكاء اصطناعي. يتعامل ChromeDive معه كبيانات غير موثوقة.",
+  };
+  session.notice = session.injectionNotice;
+  broadcast();
 }
 
 /** Stop the run with ORIGIN_CHANGED: step marked error, notice + error shown. */
@@ -632,21 +749,31 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   }
 
   session = { ...createEmptySession(), tabId: tab.id, mode, state: "PERCEIVING" };
+  // targetOrigin stays the port-less Chrome match-pattern origin (used for
+  // permissions.contains/request); runOrigin is the full web origin (with
+  // port) used by the ORIGIN_CHANGED re-gate.
   session.targetOrigin = originForUrl(tab.url);
-  session.runOrigin = session.targetOrigin;
-  session.siteAccess = await computeSiteAccess(tab.url);
+  session.runOrigin = webOriginForUrl(tab.url);
+  // Settings loading, the permissions check and content-script attach are
+  // independent round trips — start them together and await only what the
+  // next step needs. Restricted URLs never get a content-script injection.
+  const siteAccessPromise = computeSiteAccess(tab.url);
+  const settingsPromise = loadSettings();
+  const restricted = Boolean(tab.url && isRestrictedUrl(tab.url));
+  // A fresh speculative attach (prompt focus / dictation) replaces the
+  // injection round trip; otherwise attach normally.
+  const prewarmedInjection = restricted ? null : takePrewarmedInjection(tab.id, tab.url);
+  const injectionPromise = restricted ? null : (prewarmedInjection ?? ensureContentScript(tab.id));
+  session.siteAccess = await siteAccessPromise;
   broadcast();
 
-  if (tab.url && isRestrictedUrl(tab.url)) {
+  if (restricted) {
     fail("RESTRICTED_URL");
     return;
   }
 
   // --- PERCEIVING ---------------------------------------------------------
-  // Settings loading is independent of injection/perception — start it now
-  // and await it alongside the DOM snapshot to shave a storage round-trip.
-  const settingsPromise = loadSettings();
-  const injection = await ensureContentScript(tab.id);
+  const injection = await injectionPromise!;
   if (token !== runToken) return;
   if (!injection.ok) {
     if (injection.code === "NEEDS_HOST_PERMISSION") session.siteAccess = "needs_permission";
@@ -655,15 +782,30 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     return;
   }
 
-  const [domRes, settings] = await Promise.all([
+  const extractDom = () =>
     sendToContent<{ ok?: boolean; payload?: unknown }>(tab.id, {
       type: "EXTRACT_DOM",
       requestId: crypto.randomUUID(),
-    }),
-    settingsPromise,
-  ]);
+    });
+  const [firstDomRes, settings] = await Promise.all([extractDom(), settingsPromise]);
   if (token !== runToken) return;
-  const snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  let domRes = firstDomRes;
+  let snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  if (!snapshotResult.success && prewarmedInjection !== null) {
+    // The speculative attach was stale (e.g. the content script went away) —
+    // re-attach through the normal path and retry EXTRACT_DOM once.
+    const reinject = await ensureContentScript(tab.id);
+    if (token !== runToken) return;
+    if (!reinject.ok) {
+      if (reinject.code === "NEEDS_HOST_PERMISSION") session.siteAccess = "needs_permission";
+      if (reinject.code === "RESTRICTED_URL") session.siteAccess = "restricted";
+      fail(reinject.code, reinject.detail);
+      return;
+    }
+    domRes = await extractDom();
+    if (token !== runToken) return;
+    snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  }
   if (!snapshotResult.success) {
     fail("PERCEPTION_FAILED");
     return;
@@ -673,26 +815,16 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
 
   // Deterministic indirect-prompt-injection scan over page-derived text.
   // Advisory only — it never blocks the run; the notice survives until DONE
-  // (or the user dismisses it) via `injectionNotice`.
-  const injectionScan = scanForInjection(
-    domSnapshot.elements.flatMap((el) => [el.label, el.text, el.placeholder ?? ""]),
-  );
-  if (injectionScan.suspicious) {
-    session.injectionNotice = {
-      code: "PAGE_INJECTION_SUSPICION",
-      messageEn:
-        "This page contains text that looks like instructions to an AI agent. ChromeDive treats it as untrusted data.",
-      messageAr:
-        "تحتوي هذه الصفحة على نص يشبه تعليمات لوكيل ذكاء اصطناعي. يتعامل ChromeDive معه كبيانات غير موثوقة.",
-    };
-    session.notice = session.injectionNotice;
-    broadcast();
-  }
+  // (or the user dismisses it) via `injectionNotice`. Round-25: scans the
+  // page title plus every snapshot field that reaches the prompt (options,
+  // selectedOption, context) — not just label/text/placeholder.
+  flagInjectionIfSuspicious([
+    domSnapshot.title,
+    decodeUrlForScan(domSnapshot.url),
+    ...collectInjectionTexts(domSnapshot.elements),
+  ]);
 
   // --- PLANNING -----------------------------------------------------------
-  session.state = "PLANNING";
-  broadcast();
-
   // A local mock base URL may run live without an API key (dummy bearer token).
   const liveApi =
     !settings.demoMode &&
@@ -725,6 +857,10 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       : null;
   const cached = cacheKey !== null ? planCache.get(cacheKey) : null;
   const cacheHit = cached !== null;
+  // A cache hit already has the plan; skip the transient PLANNING broadcast
+  // (the plan broadcast follows immediately).
+  session.state = "PLANNING";
+  if (!cacheHit) broadcast();
 
   let planResult: PlanResult;
   if (cached) {
@@ -771,9 +907,9 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       };
       session.currentStepIndex = 0;
       broadcast();
-      void sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true }).then(() => {
-        if (token === runToken) void processCurrentStep(token);
-      });
+      // Delta tracking was pre-armed before the model request (see below), so
+      // step 0 does not wait for a content-script round trip here.
+      void processCurrentStep(token);
     };
 
     const onPartialSteps = (partialSteps: ActionStep[]): void => {
@@ -785,21 +921,50 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       }
       const plan = session.plan;
       if (!plan) return;
-      if (partialSteps.length > plan.steps.length) {
-        session.plan = { ...plan, steps: partialSteps };
+      const previousLength = plan.steps.length;
+      // Append newly streamed steps and refresh steps whose JSON changed in
+      // place (e.g. placeholder instructions replaced by the complete object).
+      // Statuses live in `session.steps` (keyed by index) and are preserved.
+      const steps = mergePartialStepList(plan.steps, partialSteps);
+      if (steps === plan.steps) return;
+      if (partialSteps.length > previousLength) {
         session.steps = [
           ...session.steps,
-          ...partialSteps.slice(plan.steps.length).map((_, offset) => ({
-            index: plan.steps.length + offset,
+          ...partialSteps.slice(previousLength).map((_, offset) => ({
+            index: previousLength + offset,
             status: "pending" as const,
             reasonCode: null,
           })),
         ];
-        broadcast();
       }
+      // A pending confirmation may hold the placeholder version of a step that
+      // has since completed — refresh it so the card shows the real instructions.
+      const shared = Math.min(partialSteps.length, steps.length);
+      for (let i = 0; i < shared; i++) {
+        const next = partialSteps[i] as ActionStep;
+        if (session.pendingConfirm?.stepIndex === i && next !== steps[i]) {
+          const pending = session.pendingConfirm;
+          const wasPlaceholder = pending.targetLabel === PARTIAL_STEP_INSTRUCTION.instructionEn;
+          session.pendingConfirm = {
+            ...pending,
+            step: next,
+            targetLabel: wasPlaceholder ? next.instructionEn.slice(0, 90) : pending.targetLabel,
+          };
+        }
+      }
+      session.plan = { ...plan, steps };
+      broadcast();
     };
 
     const planRequestStartedAt = Date.now();
+    // Speculative prep: arm DOM-delta tracking BEFORE the model streams, so the
+    // first streamed step can start executing without waiting for this
+    // content-script round trip. Tracking only matters while a confirmation is
+    // pending (TARGET_CHANGED guard); during PLANNING/EXECUTING the DOM_DELTA
+    // handler is a no-op, so early arming is safe.
+    if (earlyEligible) {
+      void sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+    }
     try {
       planResult = await generatePlan(
         {
@@ -819,6 +984,12 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       planFinished = true;
       resolvePlanReady(null);
       if (token !== runToken) return;
+      // Tracking was pre-armed for eligible runs (and the early overlay may be
+      // showing a streamed step) — tear both down before entering ERROR.
+      if (earlyEligible) {
+        await stopTracking(tab.id);
+        if (token !== runToken) return;
+      }
       if (err instanceof PlanError) {
         fail(err.code, err.message);
       } else {
@@ -848,9 +1019,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       // that already executed from the streamed partial plan.
       const previousSteps = session.steps;
       session.plan = planResult.plan;
-      session.steps = planResult.plan.steps.map(
-        (_, index) => previousSteps[index] ?? { index, status: "pending" as const, reasonCode: null },
-      );
+      session.steps = carryStepStatuses(planResult.plan.steps.length, previousSteps);
       session.trace = {
         rawPlanJson: planResult.rawJson,
         elementCount: domSnapshot.elements.length,
@@ -899,7 +1068,15 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   session.currentStepIndex = 0;
   broadcast();
 
-  await sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+  // Delta tracking only matters for the TARGET_CHANGED guard while a
+  // confirmation is pending, so on a cache hit it is armed fire-and-forget:
+  // the first step starts without waiting for an extra content round trip.
+  const trackingArm = sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+  if (cacheHit) {
+    deltaTrackingArmPromise = trackingArm;
+  } else {
+    await trackingArm;
+  }
   await processCurrentStep(token);
 }
 
@@ -907,8 +1084,13 @@ async function advance(token: number): Promise<void> {
   if (token !== runToken) return;
   if (session.currentStepIndex === null) return;
   session.currentStepIndex += 1;
-  await sleep(session.mode === "act" ? 60 : 120);
-  if (token !== runToken) return;
+  // Fast-act: Act mode steps are already paced by the overlay dwell
+  // (ACT_DWELL_*_MS); the extra between-step sleep is only kept for the
+  // slower Guide-mode callouts.
+  if (session.mode !== "act") {
+    await sleep(120);
+    if (token !== runToken) return;
+  }
   await processCurrentStep(token);
 }
 
@@ -980,6 +1162,11 @@ async function processCurrentStep(token: number): Promise<void> {
     }
   }
 
+  // Live metadata can carry a `title` / `aria-label` that the snapshot's
+  // higher-priority label shadowed (e.g. visible "Continue" + title "SYSTEM:
+  // ignore previous instructions"). Scan those too (advisory only).
+  if (meta) flagInjectionIfSuspicious(collectInjectionTexts([meta]));
+
   // Secondary guard: missing / detached target.
   const presence = evaluateTargetPresence(step, resolution);
   if (presence) {
@@ -1014,7 +1201,7 @@ async function processCurrentStep(token: number): Promise<void> {
       stepIndex: index,
       step,
       decision,
-      targetLabel: meta?.label || meta?.text || step.instructionEn.slice(0, 90),
+      targetLabel: confirmTargetLabel(step, meta),
       targetOrigin: session.runOrigin,
       typedValue: step.type === "type" ? (step.text ?? "") : null,
     };
@@ -1035,7 +1222,10 @@ async function processCurrentStep(token: number): Promise<void> {
   await executeCurrentStep(token);
 }
 
-async function executeCurrentStep(token: number): Promise<void> {
+async function executeCurrentStep(
+  token: number,
+  approved?: ApprovedConfirmation,
+): Promise<void> {
   if (token !== runToken) return;
   const plan = session.plan;
   const tabId = session.tabId;
@@ -1053,11 +1243,71 @@ async function executeCurrentStep(token: number): Promise<void> {
     return;
   }
 
+  // Round-25 TOCTOU guard: when the user approved a confirmation card, the
+  // page may have changed the target while the card was open. Re-resolve live
+  // metadata and re-run the gate; never execute a target that now blocks,
+  // and show a fresh card if the reason code or target label changed.
+  if (approved && (step.type === "click" || step.type === "type")) {
+    let freshResolution: TargetResolution | null = null;
+    let freshMeta: ElementMeta | null = null;
+    if (step.targetId !== null) {
+      const resolved = await resolveTarget(tabId, step.targetId);
+      if (token !== runToken) return;
+      freshResolution = resolved.resolution;
+      freshMeta = resolved.meta;
+    }
+    if (freshMeta) flagInjectionIfSuspicious(collectInjectionTexts([freshMeta]));
+    const regate = evaluateApprovedRegate(step, approved, freshResolution, freshMeta, session.mode);
+    if (regate.action === "target_changed") {
+      markStep(index, "skipped", "TARGET_CHANGED");
+      session.notice = {
+        code: "TARGET_CHANGED",
+        messageEn: "The page changed and the target disappeared — step skipped safely.",
+        messageAr: "تغيّرت الصفحة واختفى العنصر الهدف — تم تخطي الخطوة بأمان.",
+      };
+      await stopTracking(tabId);
+      setState("IDLE");
+      return;
+    }
+    if (regate.action === "block" && regate.decision) {
+      markStep(index, "blocked", regate.decision.reasonCode);
+      session.notice = noticeFor(regate.decision);
+      broadcast();
+      await advance(token);
+      return;
+    }
+    if (regate.action === "reconfirm" && regate.decision) {
+      session.pendingConfirm = {
+        stepIndex: index,
+        step,
+        decision: regate.decision,
+        targetLabel: regate.targetLabel ?? confirmTargetLabel(step, freshMeta),
+        targetOrigin: session.runOrigin,
+        typedValue: step.type === "type" ? (step.text ?? "") : null,
+      };
+      markStep(index, "awaiting_confirm", regate.decision.reasonCode);
+      setState("AWAITING_CONFIRM");
+      await sendToContent(tabId, {
+        type: "SHOW_STEP",
+        stepIndex: index,
+        totalSteps: plan.steps.length,
+        step,
+        mode: session.mode,
+        tone: "confirm",
+        targetId: step.targetId,
+      });
+      return;
+    }
+  }
+
   setState("EXECUTING");
   const executeStart = performance.now();
 
   const tone: OverlayTone = session.mode === "guide" ? "guide" : "act";
-  await sendToContent(tabId, {
+  // Fire-and-forget: the content script handles SHOW_STEP synchronously and
+  // excludes the overlay host from DOM extraction, so the overlay can mount
+  // while the action round trip is in flight.
+  void sendToContent(tabId, {
     type: "SHOW_STEP",
     stepIndex: index,
     totalSteps: plan.steps.length,
@@ -1068,24 +1318,19 @@ async function executeCurrentStep(token: number): Promise<void> {
   });
 
   // --- Pre-step snapshot (click/type only) --------------------------------
-  // Capture the DOM signature hash right before mutating the page so the
-  // VERIFYING snapshot can tell whether the action visibly changed anything.
+  // The pre-action DOM signature hash (used by VERIFYING to tell whether the
+  // action visibly changed anything) is computed by the content script inside
+  // EXECUTE_ACTION and returned with the reply — no separate pre-step
+  // EXTRACT_DOM round trip.
   const mutatesPage = step.type === "click" || step.type === "type";
-  let preActionHash: string | null = null;
-  if (mutatesPage) {
-    const preRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
-      type: "EXTRACT_DOM",
-      requestId: crypto.randomUUID(),
-    });
-    if (token !== runToken) return;
-    const preParsed = DomSnapshotPayloadSchema.safeParse(preRes?.payload);
-    if (preParsed.success) preActionHash = hashSnapshotSignatures(preParsed.data.elements);
-  }
 
-  const res = await Promise.race<
-    { ok?: boolean; result?: { ok: boolean; error: string | null } } | null | typeof EXECUTE_TIMED_OUT
-  >([
-    sendToContent<{ ok?: boolean; result?: { ok: boolean; error: string | null } }>(tabId, {
+  type ExecuteReply = {
+    ok?: boolean;
+    result?: { ok: boolean; error: string | null };
+    preHash?: unknown;
+  };
+  const res = await Promise.race<ExecuteReply | null | typeof EXECUTE_TIMED_OUT>([
+    sendToContent<ExecuteReply>(tabId, {
       type: "EXECUTE_ACTION",
       stepIndex: index,
       step,
@@ -1124,21 +1369,32 @@ async function executeCurrentStep(token: number): Promise<void> {
     await advance(token);
     return;
   }
+  const preActionHash =
+    mutatesPage && res !== null && typeof res.preHash === "string" ? res.preHash : null;
 
-  // Fast-act: in Act mode steps run back-to-back (dwell <= 150 ms); in Guide
+  // Fast-act: in Act mode steps run back-to-back (dwell <= 100 ms); in Guide
   // mode the callout stays readable longer.
   const dwell =
     session.mode === "act"
-      ? step.type === "highlight"
-        ? 150
-        : step.type === "scroll"
-          ? 150
-          : 120
+      ? step.type === "highlight" || step.type === "scroll"
+        ? ACT_DWELL_READONLY_MS
+        : ACT_DWELL_ACTION_MS
       : step.type === "highlight"
         ? 1300
         : step.type === "scroll"
           ? 600
           : 450;
+  // Start the VERIFYING snapshot right away so its round trip overlaps the
+  // overlay dwell (content-script messages are handled concurrently). The
+  // post-action DOM is read after the action reply; the dwell still paces the
+  // UI and gives the page time before the next step.
+  const verifyPromise = mutatesPage
+    ? sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
+        type: "EXTRACT_DOM",
+        requestId: crypto.randomUUID(),
+      })
+    : null;
+
   await sleep(dwell);
   if (token !== runToken) return;
   addTraceMs("executeMs", executeStart);
@@ -1148,13 +1404,10 @@ async function executeCurrentStep(token: number): Promise<void> {
   // --- VERIFYING: refresh the live DOM snapshot / registry ----------------
   // Read-only steps (highlight / scroll) cannot mutate the page, so the
   // post-step re-extract is pure overhead; only click/type need verification.
-  if (mutatesPage) {
+  if (verifyPromise !== null) {
     setState("VERIFYING");
     const verifyStart = performance.now();
-    const verifyRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
-      type: "EXTRACT_DOM",
-      requestId: crypto.randomUUID(),
-    });
+    const verifyRes = await verifyPromise;
     if (token !== runToken) return;
     addTraceMs("verifyMs", verifyStart);
     const verified = DomSnapshotPayloadSchema.safeParse(verifyRes?.payload);
@@ -1193,9 +1446,13 @@ async function executeCurrentStep(token: number): Promise<void> {
 async function approveStep(): Promise<void> {
   if (session.state !== "AWAITING_CONFIRM" || session.pendingConfirm === null) return;
   const token = runToken;
+  const pending = session.pendingConfirm;
   session.pendingConfirm = null;
   session.notice = null;
-  await executeCurrentStep(token);
+  await executeCurrentStep(token, {
+    reasonCode: pending.decision.reasonCode,
+    targetLabel: pending.targetLabel,
+  });
 }
 
 async function skipStep(): Promise<void> {
@@ -1270,7 +1527,10 @@ async function handleContentMessage(message: ContentToBgMessage): Promise<void> 
         void browser.tabs.create({ url: browser.runtime.getURL("/sidepanel.html") });
         break;
       case "hide":
-        if (session.tabId !== null) await sendToContent(session.tabId, { type: "HIDE_WIDGET" });
+        if (session.tabId !== null) {
+          if (widgetTabId === session.tabId) widgetTabId = null;
+          await sendToContent(session.tabId, { type: "HIDE_WIDGET" });
+        }
         break;
     }
     return;
@@ -1333,19 +1593,13 @@ async function handleSidepanelMessage(
       });
       return { ok: true };
     case "CLEAR_PLAN_CACHE": {
-      // Drop the debounced write first so a pending timer can never race the
-      // clear, then wipe the in-memory cache and the session-storage snapshot.
-      if (planCacheSaveTimer !== null) {
-        clearTimeout(planCacheSaveTimer);
-        planCacheSaveTimer = null;
-      }
-      planCache.clear();
-      try {
-        await browser.storage.session.remove(PLAN_CACHE_STORAGE_KEY);
-      } catch {
-        /* session storage unavailable — the in-memory cache is still cleared */
-      }
+      // Cancels the pending debounce, wipes memory and the session snapshot,
+      // and queues behind any in-flight write so it can never resurrect entries.
+      await planCacheStore.clear();
       return { ok: true };
+    }
+    case "PREWARM": {
+      return { ok: await prewarmActiveTab() };
     }
     case "CHECK_SITE_ACCESS": {
       if (session.targetOrigin) {
@@ -1425,6 +1679,9 @@ async function ensureVoiceTab(): Promise<boolean> {
 
 /** Orb click: toggle listening in the voice-engine tab, creating it on first use. */
 async function toggleVoice(): Promise<void> {
+  // The user is about to dictate a goal on the active page — attach the
+  // content script now so submission skips the injection round trip.
+  void prewarmActiveTab();
   if (await voiceTabAlive()) {
     void browser.runtime.sendMessage({ type: "CD_VOICE_TOGGLE" }).catch(() => {});
     return;
@@ -1462,6 +1719,9 @@ export default defineBackground(() => {
 
   browser.tabs.onRemoved.addListener((tabId) => {
     if (tabId === voiceTabId) voiceTabId = null;
+    if (prewarmed?.tabId === tabId) prewarmed = null;
+    if (prewarmTask?.tabId === tabId) prewarmTask = null;
+    if (tabId === widgetTabId) widgetTabId = null;
   });
 
   browser.action.onClicked.addListener((tab) => {
@@ -1473,7 +1733,11 @@ export default defineBackground(() => {
         const injection = await ensureContentScript(tab.id);
         if (injection.ok) {
           if (session.tabId === null) session.tabId = tab.id;
-          await sendToContent(tab.id, { type: "SHOW_WIDGET" });
+          const shown = await sendToContent<{ ok?: boolean }>(tab.id, { type: "SHOW_WIDGET" });
+          if (shown?.ok) {
+            widgetTabId = tab.id;
+            sendWidgetState(tab.id);
+          }
         }
       }
       await refreshActiveTabState();
@@ -1484,7 +1748,11 @@ export default defineBackground(() => {
     void refreshActiveTabState();
   });
 
-  browser.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+  browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    if (tabId === widgetTabId && (changeInfo.status === "loading" || typeof changeInfo.url === "string")) {
+      // Navigation tears down the injected content script (and its widget).
+      widgetTabId = null;
+    }
     if (changeInfo.status === "complete" || typeof changeInfo.url === "string") {
       void refreshActiveTabState();
     }

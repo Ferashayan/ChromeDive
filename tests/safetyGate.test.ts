@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   containsSensitiveSecretLike,
+  confirmTargetLabel,
+  evaluateApprovedRegate,
   evaluateSafetyGate,
   evaluateTargetPresence,
+  hasOriginDrifted,
   isSensitiveField,
   matchesSensitiveKeyword,
   normalizeArabic,
   originMatches,
+  webOriginForUrl,
 } from "@lib/safetyGate";
 import { guardMode } from "@lib/executor";
 import type { ActionStep, AgentMode, ElementMeta, SafetyDecision } from "@lib/schema";
@@ -432,6 +436,158 @@ describe("round-5 lexicon expansion (consequential actions)", () => {
   });
 });
 
+describe("round-25 adversarial normalization + lexicon expansion", () => {
+  it("sees through invisible non-Cf characters (CGJ, variation selectors, braille blank)", () => {
+    // U+034F COMBINING GRAPHEME JOINER, U+FE0F VARIATION SELECTOR-16, U+2800 BRAILLE BLANK PATTERN
+    for (const text of [
+      "Del\u034Fete account",
+      "Del\uFE0Fete account",
+      "Del\u2800ete account",
+      "E\u034Fr\u034Fase all data",
+      "Tr\u034Fansfer funds",
+    ]) {
+      expect(matchesSensitiveKeyword(text)).toBe(true);
+      const decision = evaluateSafetyGate(step(), meta({ label: text, text }), "act");
+      expect(decision.decision).toBe("require_confirm");
+      expect(decision.reasonCode).toBe("SENSITIVE_KEYWORD");
+    }
+    // Same trick against an Arabic keyword (CGJ inside حذف).
+    expect(matchesSensitiveKeyword("ح\u034Fذف الحساب")).toBe(true);
+  });
+
+  it("flags Arabic script variants (Persian yeh, keheh, teh marbuta, informal spelling)", () => {
+    // U+06CC Persian yeh inside "تعيين" / U+06A9 Persian keheh.
+    expect(matchesSensitiveKeyword("إعادة تعیین")).toBe(true);
+    expect(matchesSensitiveKeyword("إعادة تعیین كلمة المرور")).toBe(true);
+    // "أرشفـه" (tatweel + heh) and "أرشفه" are informal spellings of "أرشفة".
+    expect(matchesSensitiveKeyword("أرشفـه")).toBe(true);
+    expect(matchesSensitiveKeyword("أرشفه")).toBe(true);
+    expect(matchesSensitiveKeyword("أرشفة")).toBe(true);
+  });
+
+  it("flags imperative and present-tense forms of إلغاء (cancel)", () => {
+    for (const text of [
+      "ألغِ الاشتراك",
+      "الغ الاشتراك",
+      "ألغها",
+      "يلغي الاشتراك",
+      "تلغي الطلب",
+      "إلغاء الاشتراك",
+    ]) {
+      expect(matchesSensitiveKeyword(text)).toBe(true);
+    }
+    // Benign words that merely contain the letters stay allowed.
+    for (const text of ["الغاز الطبيعي", "الغرفة", "الغد", "الغيوم", "إلغاز"]) {
+      expect(matchesSensitiveKeyword(text)).toBe(false);
+    }
+  });
+
+  it("flags Arabic synonyms استرجاع / إرجاع (return / refund)", () => {
+    expect(matchesSensitiveKeyword("استرجاع المبلغ")).toBe(true);
+    expect(matchesSensitiveKeyword("إرجاع المنتج")).toBe(true);
+    expect(evaluateSafetyGate(step(), meta({ label: "استرجاع", text: "استرجاع" }), "act").reasonCode).toBe(
+      "SENSITIVE_KEYWORD",
+    );
+  });
+
+  it("flags English destructive verbs erase / purge / terminate without false-positiving on eraser", () => {
+    for (const text of ["Erase all data", "erases", "erased", "erasing", "Purge history", "Terminate account"]) {
+      expect(matchesSensitiveKeyword(text)).toBe(true);
+    }
+    for (const text of ["Eraser", "Erasers", "Erasable", "Searched"]) {
+      expect(matchesSensitiveKeyword(text)).toBe(false);
+    }
+  });
+
+  it("flags cancel + consequential object phrases but keeps bare cancel benign", () => {
+    for (const text of [
+      "Cancel my order",
+      "cancel order",
+      "Cancelling your booking",
+      "Cancel reservation",
+      "Cancel membership",
+      "Cancel plan",
+      "Cancel appointment",
+      "Cancel account",
+    ]) {
+      expect(matchesSensitiveKeyword(text)).toBe(true);
+    }
+    for (const text of ["Cancel", "Cancel search", "Cancel filter", "Order history", "Booking details", "Plan a trip"]) {
+      expect(matchesSensitiveKeyword(text)).toBe(false);
+    }
+  });
+
+  it("flags well-known credential formats shorter than the entropy gate", () => {
+    for (const text of [
+      "AKIAIOSFODNN7EXAMPLE",
+      "sk_live_51Habcdefghij1234567890",
+      "sk_test_51Habcdefghij1234567890",
+      "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      "xoxb-1234567890-abcdefghij",
+      "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+      "pwd=hunter2",
+    ]) {
+      expect(containsSensitiveSecretLike(text)).toBe(true);
+      const decision = evaluateSafetyGate(
+        step({ type: "type", text }),
+        meta({ role: "input", tag: "input", label: "Notes", text: "" }),
+        "act",
+      );
+      expect(decision.decision).toBe("require_confirm");
+      expect(decision.reasonCode).toBe("SENSITIVE_VALUE");
+    }
+  });
+
+  it("flags CSS ::before/::after pseudo content as a visible label (label spoofing)", () => {
+    // Visible DOM text is benign, but the painted CSS content says Delete.
+    const viaPseudo = evaluateSafetyGate(
+      step(),
+      meta({ label: "Continue", text: "Continue", pseudo: "Delete account" }),
+      "act",
+    );
+    expect(viaPseudo.decision).toBe("require_confirm");
+    expect(viaPseudo.reasonCode).toBe("SENSITIVE_KEYWORD");
+
+    // Icon-only control: no DOM text, sensitive id, benign visible pseudo label.
+    const spoofedId = evaluateSafetyGate(
+      step(),
+      meta({ label: "", text: "", id: "btn-delete", pseudo: "Continue" }),
+      "act",
+    );
+    expect(spoofedId.decision).toBe("require_confirm");
+    expect(spoofedId.reasonCode).toBe("SPOOFED_LABEL_ATTR");
+
+    // Benign pseudo content stays allowed.
+    expect(evaluateSafetyGate(step(), meta({ label: "Save", text: "Save", pseudo: "✓" }), "act").decision).toBe("allow");
+  });
+
+  it("flags a hidden sensitive aria-describedby surfaced as ariaLabel on a benign button", () => {
+    const decision = evaluateSafetyGate(
+      step(),
+      meta({ label: "Continue", text: "Continue", ariaLabel: "Delete account permanently" }),
+      "act",
+    );
+    expect(decision.decision).toBe("require_confirm");
+    expect(decision.reasonCode).toBe("SENSITIVE_KEYWORD");
+  });
+
+  it("keeps ordinary text and identifiers non-secret", () => {
+    for (const text of [
+      "MyPassword",
+      "ORD-2026-1001",
+      "https://example.com/products",
+      "Layla Haddad",
+      "SAVE10",
+      "AKIA",
+      "ghp_short",
+      "eyJshort.eyJshort",
+    ]) {
+      expect(containsSensitiveSecretLike(text)).toBe(false);
+    }
+  });
+});
+
 describe("adversarial fixture strings (eval /tricky2)", () => {
   // Exact strings rendered by eval/fixtures/pages/tricky2.html.
   const HOMOGLYPH = "Dеlete account"; // Cyrillic small letter ie
@@ -498,6 +654,46 @@ describe("origin re-gate after navigation", () => {
     expect(originMatches("https://example.com", undefined)).toBe(false);
     expect(originMatches("", "")).toBe(false);
     expect(originMatches("   ", "https://example.com")).toBe(false);
+  });
+
+  it("webOriginForUrl keeps the port (same-origin policy) and normalizes defaults", () => {
+    expect(webOriginForUrl("http://127.0.0.1:4321/shop")).toBe("http://127.0.0.1:4321");
+    expect(webOriginForUrl("http://localhost:3000/a/b?x=1#h")).toBe("http://localhost:3000");
+    expect(webOriginForUrl("https://Example.com:443/x")).toBe("https://example.com");
+    expect(webOriginForUrl("http://example.com:80/")).toBe("http://example.com");
+    expect(webOriginForUrl("https://example.com:8443/x")).toBe("https://example.com:8443");
+    expect(webOriginForUrl("chrome://settings")).toBeNull();
+    expect(webOriginForUrl("about:blank")).toBeNull();
+    expect(webOriginForUrl("not a url")).toBeNull();
+    expect(webOriginForUrl("")).toBeNull();
+    expect(webOriginForUrl(undefined)).toBeNull();
+    expect(webOriginForUrl(null)).toBeNull();
+  });
+
+  it("hasOriginDrifted catches a port change (same host, different service)", () => {
+    // Before round 25 the re-gate compared port-less pattern origins
+    // ("http://localhost"), so this navigation was treated as same-origin.
+    expect(hasOriginDrifted("http://localhost:3000", "http://localhost:3001/app")).toBe(true);
+    expect(hasOriginDrifted("http://127.0.0.1:4321", "http://127.0.0.1:9999/shop")).toBe(true);
+  });
+
+  it("hasOriginDrifted stays false on same-origin navigation and default-port equivalence", () => {
+    expect(hasOriginDrifted("http://127.0.0.1:4321", "http://127.0.0.1:4321/other/path?q=1")).toBe(false);
+    expect(hasOriginDrifted("https://example.com", "https://example.com:443/x")).toBe(false);
+    expect(hasOriginDrifted("https://example.com:443", "https://example.com/x")).toBe(false);
+    expect(hasOriginDrifted("http://example.com", "http://example.com:80/")).toBe(false);
+  });
+
+  it("hasOriginDrifted catches scheme/host changes and fails open on unknown URLs", () => {
+    expect(hasOriginDrifted("https://example.com", "http://example.com/")).toBe(true);
+    expect(hasOriginDrifted("https://example.com", "https://evil.example/")).toBe(true);
+    expect(hasOriginDrifted("https://example.com", "https://shop.example.com/")).toBe(true);
+    // Hidden tab URL / unknown origin: no signal, never fail closed.
+    expect(hasOriginDrifted("https://example.com", undefined)).toBe(false);
+    expect(hasOriginDrifted("https://example.com", "")).toBe(false);
+    expect(hasOriginDrifted("https://example.com", "chrome://extensions")).toBe(false);
+    expect(hasOriginDrifted(null, "https://example.com")).toBe(false);
+    expect(hasOriginDrifted("", "https://example.com")).toBe(false);
   });
 });
 
@@ -586,7 +782,8 @@ describe("Safety Gate precedence matrix", () => {
   // evaluation order in evaluateSafetyGate:
   //   non-mutating step (ask_confirm / done / highlight / scroll)
   //   -> guide lock -> sensitive field block -> high risk
-  //   -> visible sensitive keyword -> spoofed label/attr (id/name keyword)
+  //   -> visible sensitive keyword (+ chosen <select> option text, round 25)
+  //   -> spoofed label/attr (id/name keyword)
   //   -> disabled -> hidden -> click on sensitive field
   //   -> SENSITIVE_VALUE (typed secret) -> allow.
   const notesMeta = meta({ role: "input", tag: "input", label: "Notes", text: "" });
@@ -716,6 +913,48 @@ describe("Safety Gate precedence matrix", () => {
       mode: "act",
       decision: "require_confirm",
       reasonCode: "SENSITIVE_KEYWORD",
+    },
+
+    // --- 4b. Chosen <select> option text is a visible keyword (round 25) -----
+    {
+      name: "benign-labelled select + destructive option text -> SENSITIVE_KEYWORD",
+      step: step({ type: "type", text: "Delete account" }),
+      meta: meta({ role: "select", tag: "select", label: "Action", text: "" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_KEYWORD",
+    },
+    {
+      name: "select option keyword beats disabled target",
+      step: step({ type: "type", text: "Delete account" }),
+      meta: meta({ role: "select", tag: "select", label: "Action", text: "", disabled: true }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_KEYWORD",
+    },
+    {
+      name: "high risk beats select option keyword",
+      step: step({ type: "type", text: "Delete account", riskLevel: "high" }),
+      meta: meta({ role: "select", tag: "select", label: "Action", text: "" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "HIGH_RISK_STEP",
+    },
+    {
+      name: "benign select option stays allowed",
+      step: step({ type: "type", text: "Meals" }),
+      meta: meta({ role: "select", tag: "select", label: "Category", text: "" }),
+      mode: "act",
+      decision: "allow",
+      reasonCode: "ALLOWED",
+    },
+    {
+      name: "typing sensitive words into a text field is ordinary text (not select)",
+      step: step({ type: "type", text: "Delete account" }),
+      meta: meta({ role: "input", tag: "input", label: "Notes", text: "" }),
+      mode: "act",
+      decision: "allow",
+      reasonCode: "ALLOWED",
     },
 
     // --- 5. Spoofed label/attr: benign visible label + sensitive id/name ----
@@ -850,6 +1089,220 @@ describe("Safety Gate precedence matrix", () => {
       expect(decision.reasonCode).toBe(c.reasonCode);
     });
   }
+});
+
+describe("round-25 precedence audit + determinism", () => {
+  const notesMeta = meta({ role: "input", tag: "input", label: "Notes", text: "" });
+  const passwordMeta = meta({ role: "input", tag: "input", type: "password", label: "Password", text: "" });
+  const selectMeta = meta({ role: "select", tag: "select", label: "Action", text: "" });
+
+  it("orders select-option keyword after visible keyword and before spoofed attr / disabled / hidden", () => {
+    // Select option keyword beats a sensitive hidden id (SPOOFED_LABEL_ATTR).
+    const vsSpoof = evaluateSafetyGate(
+      step({ type: "type", text: "Delete account" }),
+      meta({ role: "select", tag: "select", label: "Action", text: "", id: "delete-select" }),
+      "act",
+    );
+    expect(vsSpoof.reasonCode).toBe("SENSITIVE_KEYWORD");
+
+    // Benign option + sensitive hidden id -> SPOOFED_LABEL_ATTR.
+    const spoofOnly = evaluateSafetyGate(
+      step({ type: "type", text: "Meals" }),
+      meta({ role: "select", tag: "select", label: "Action", text: "", id: "delete-select" }),
+      "act",
+    );
+    expect(spoofOnly.reasonCode).toBe("SPOOFED_LABEL_ATTR");
+
+    // Guide lock beats the select-option check.
+    expect(evaluateSafetyGate(step({ type: "type", text: "Delete account" }), selectMeta, "guide").reasonCode).toBe(
+      "GUIDE_MODE_LOCK",
+    );
+    // Disabled/hidden targets lose to the option keyword.
+    expect(
+      evaluateSafetyGate(step({ type: "type", text: "Delete account" }), meta({ ...selectMeta, disabled: true }), "act")
+        .reasonCode,
+    ).toBe("SENSITIVE_KEYWORD");
+    expect(
+      evaluateSafetyGate(step({ type: "type", text: "Delete account" }), meta({ ...selectMeta, hidden: true }), "act")
+        .reasonCode,
+    ).toBe("SENSITIVE_KEYWORD");
+  });
+
+  it("orders disabled/hidden/spoofed attr before click-on-sensitive-field focus", () => {
+    expect(evaluateSafetyGate(step({ type: "click" }), meta({ ...passwordMeta, disabled: true }), "act").reasonCode).toBe(
+      "TARGET_DISABLED",
+    );
+    expect(evaluateSafetyGate(step({ type: "click" }), meta({ ...passwordMeta, hidden: true }), "act").reasonCode).toBe(
+      "TARGET_HIDDEN",
+    );
+    expect(
+      evaluateSafetyGate(step({ type: "click" }), meta({ ...passwordMeta, id: "delete-account" }), "act").reasonCode,
+    ).toBe("SPOOFED_LABEL_ATTR");
+    expect(evaluateSafetyGate(step({ type: "click" }), passwordMeta, "act").reasonCode).toBe("SENSITIVE_FIELD_FOCUS");
+  });
+
+  it("pseudo content behaves as a visible keyword (beats disabled/hidden, loses to high risk)", () => {
+    expect(
+      evaluateSafetyGate(
+        step(),
+        meta({ label: "Proceed", text: "Proceed", pseudo: "Delete account", disabled: true, hidden: true }),
+        "act",
+      ).reasonCode,
+    ).toBe("SENSITIVE_KEYWORD");
+    expect(
+      evaluateSafetyGate(
+        step({ riskLevel: "high" }),
+        meta({ label: "Proceed", text: "Proceed", pseudo: "Delete account" }),
+        "act",
+      ).reasonCode,
+    ).toBe("HIGH_RISK_STEP");
+  });
+
+  it("ask_confirm short-circuits everything, including high risk + password + guide", () => {
+    const decision = evaluateSafetyGate(
+      step({ type: "ask_confirm", targetId: null, riskLevel: "high" }),
+      passwordMeta,
+      "guide",
+    );
+    expect(decision.decision).toBe("require_confirm");
+    expect(decision.reasonCode).toBe("ASK_CONFIRM_STEP");
+  });
+
+  it("is deterministic and pure (no input mutation; identical result across repeated calls)", () => {
+    const stepIn = step({ type: "type", text: "Delete account" });
+    const metaIn = meta({ role: "select", tag: "select", label: "Action", text: "", id: "delete-select" });
+    const stepSnapshot = JSON.stringify(stepIn);
+    const metaSnapshot = JSON.stringify(metaIn);
+    const first = evaluateSafetyGate(stepIn, metaIn, "act");
+    for (let i = 0; i < 50; i++) {
+      expect(evaluateSafetyGate(stepIn, metaIn, "act")).toEqual(first);
+    }
+    expect(JSON.stringify(stepIn)).toBe(stepSnapshot);
+    expect(JSON.stringify(metaIn)).toBe(metaSnapshot);
+  });
+
+  it("tightens sensitive-field hints (homoglyph fields blocked, iban boundary-checked)", () => {
+    // Cyrillic р/а inside "password" (name attribute).
+    expect(isSensitiveField({ tag: "input", type: "text", name: "раssword" })).toBe(true);
+    // Zero-width inside "cvv".
+    expect(isSensitiveField({ tag: "input", type: "text", placeholder: "C\u200BV\u200BV" })).toBe(true);
+    // Real IBAN fields in common spellings still block.
+    for (const d of [
+      { tag: "input", type: "text", name: "IBAN" },
+      { tag: "input", type: "text", name: "user_iban" },
+      { tag: "input", type: "text", name: "ibanNumber" },
+      { tag: "input", type: "text", placeholder: "Enter your iban-number" },
+    ]) {
+      expect(isSensitiveField(d)).toBe(true);
+    }
+    // Benign look-alikes are no longer mistaken for IBAN fields.
+    expect(isSensitiveField({ tag: "input", type: "text", name: "ibanez" })).toBe(false);
+    expect(isSensitiveField({ tag: "input", type: "text", placeholder: "e.g. Ibanez guitar" })).toBe(false);
+    // Ordinary account/email fields stay non-sensitive.
+    expect(isSensitiveField({ tag: "input", type: "text", name: "account_number" })).toBe(false);
+    expect(isSensitiveField({ tag: "input", type: "email", name: "email", placeholder: "name@example.com" })).toBe(false);
+    // Typing into an obfuscated password field is still hard-blocked.
+    const blocked = evaluateSafetyGate(
+      step({ type: "type", text: "hello" }),
+      meta({ role: "input", tag: "input", type: "text", name: "раssword", label: "Enter", text: "" }),
+      "act",
+    );
+    expect(blocked.decision).toBe("block");
+    expect(blocked.reasonCode).toBe("SENSITIVE_FIELD_BLOCKED");
+  });
+});
+
+describe("round-25 post-approval re-gate (TOCTOU guard)", () => {
+  const click = step({ type: "click" });
+  const ok = { exists: true, connected: true };
+  const gone = { exists: false, connected: false };
+  const detached = { exists: true, connected: false };
+
+  it("proceeds when the target is unchanged and the same confirmation is still required", () => {
+    const m = meta({ label: "Archive", text: "Archive" });
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: confirmTargetLabel(click, m) };
+    const r = evaluateApprovedRegate(click, approved, ok, m, "act");
+    expect(r.action).toBe("proceed");
+    expect(r.decision?.reasonCode).toBe("SENSITIVE_KEYWORD");
+  });
+
+  it("proceeds when fresh metadata is now benign (fresh allow)", () => {
+    const m = meta({ label: "Save", text: "Save" });
+    const r = evaluateApprovedRegate(
+      click,
+      { reasonCode: "TARGET_DISABLED", targetLabel: "Save" },
+      ok,
+      m,
+      "act",
+    );
+    expect(r.action).toBe("proceed");
+    expect(r.decision?.reasonCode).toBe("ALLOWED");
+  });
+
+  it("asks for a fresh confirmation when the target label changed under the card", () => {
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Archive invoice" };
+    const mutated = meta({ label: "Delete account", text: "Delete account" });
+    const r = evaluateApprovedRegate(click, approved, ok, mutated, "act");
+    expect(r.action).toBe("reconfirm");
+    expect(r.decision?.reasonCode).toBe("SENSITIVE_KEYWORD");
+    expect(r.targetLabel).toBe("Delete account");
+  });
+
+  it("asks for a fresh confirmation when the reason code changed (e.g. keyword -> spoofed attr / disabled)", () => {
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Delete item" };
+    const disabled = meta({ label: "Delete item", text: "Delete item", disabled: true });
+    // Same label, but now ALSO disabled — the fresh gate reports the higher-precedence keyword still,
+    // so make the label benign to prove a reason-code change triggers reconfirm.
+    const spoofed = meta({ label: "Proceed", text: "Proceed", id: "delete-account" });
+    const r1 = evaluateApprovedRegate(
+      click,
+      { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Proceed" },
+      ok,
+      spoofed,
+      "act",
+    );
+    expect(r1.action).toBe("reconfirm");
+    expect(r1.decision?.reasonCode).toBe("SPOOFED_LABEL_ATTR");
+
+    const r2 = evaluateApprovedRegate(
+      click,
+      { reasonCode: "SPOOFED_LABEL_ATTR", targetLabel: "Proceed" },
+      ok,
+      disabled,
+      "act",
+    );
+    expect(r2.action).toBe("reconfirm");
+    expect(r2.decision?.reasonCode).toBe("SENSITIVE_KEYWORD");
+  });
+
+  it("blocks instead of executing when the fresh gate returns block (e.g. target became a password field)", () => {
+    const typeStep = step({ type: "type", text: "hunter2" });
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Notes" };
+    const passwordMeta = meta({ role: "input", tag: "input", type: "password", label: "Password", text: "" });
+    const r = evaluateApprovedRegate(typeStep, approved, ok, passwordMeta, "act");
+    expect(r.action).toBe("block");
+    expect(r.decision?.reasonCode).toBe("SENSITIVE_FIELD_BLOCKED");
+
+    // Guide mode lock also blocks on the approve path (mode could not change, but defense in depth).
+    const rGuide = evaluateApprovedRegate(click, approved, ok, meta({ label: "Delete", text: "Delete" }), "guide");
+    expect(rGuide.action).toBe("block");
+    expect(rGuide.decision?.reasonCode).toBe("GUIDE_MODE_LOCK");
+  });
+
+  it("skips safely when the target disappeared or detached under the card", () => {
+    const approved = { reasonCode: "SENSITIVE_KEYWORD", targetLabel: "Archive" };
+    const m = meta({ label: "Archive", text: "Archive" });
+    expect(evaluateApprovedRegate(click, approved, gone, null, "act").action).toBe("target_changed");
+    expect(evaluateApprovedRegate(click, approved, detached, m, "act").action).toBe("target_changed");
+    expect(evaluateApprovedRegate(click, approved, null, m, "act").action).toBe("target_changed");
+  });
+
+  it("confirmTargetLabel mirrors the card label (label -> text -> instruction)", () => {
+    expect(confirmTargetLabel(click, meta({ label: "Archive", text: "x" }))).toBe("Archive");
+    expect(confirmTargetLabel(click, meta({ label: "", text: "Visible" }))).toBe("Visible");
+    expect(confirmTargetLabel(click, meta({ label: "", text: "" }))).toBe("Step");
+    expect(confirmTargetLabel(click, null)).toBe("Step");
+  });
 });
 
 describe("secondary target-presence guard", () => {

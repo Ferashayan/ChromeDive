@@ -1,15 +1,22 @@
-import { z } from "zod";
+import * as z from "zod/mini";
 
 /**
  * Content-script message contract — the minimal subset of the Zod schemas
  * that the runtime-injected content script actually validates.
  *
- * `entrypoints/content.ts` is bundled as a single-file IIFE; importing from
- * `@lib/schema` dragged in every schema in that module (AgentPlan,
- * BgStateSnapshot, Settings, `z.toJSONSchema`, ...). Keeping the
- * background -> content contract here lets the content bundle include only
- * the schemas it uses. `@lib/schema` re-exports all of these so every other
- * consumer and test sees the exact same objects and validation semantics.
+ * `entrypoints/content.ts` is bundled as a single-file IIFE that Chrome must
+ * fetch/compile/evaluate on every fresh-tab injection, so its size is latency.
+ * Importing from `@lib/schema` dragged in every schema in that module
+ * (AgentPlan, BgStateSnapshot, Settings, `z.toJSONSchema`, ...). Keeping the
+ * background -> content contract here lets the content bundle include only the
+ * schemas it uses.
+ *
+ * Arch note (r25): this module uses `zod/mini` (same Zod v4 core validation
+ * semantics and the same `toJSONSchema` output, ~1/10 of the bundle size).
+ * `@lib/schema` re-exports these schemas and composes them with standard `zod`
+ * schemas (`z.array(ActionStepSchema)`, `z.toJSONSchema(AgentPlanSchema)`),
+ * which works because both share the same core schema representation.
+ * `tests/schema.test.ts` keeps the differential accept/reject checks.
  */
 
 /* -------------------------------------------------------------------------- */
@@ -40,12 +47,17 @@ export type OverlayTone = z.infer<typeof OverlayToneSchema>;
 /* -------------------------------------------------------------------------- */
 
 export const ActionStepSchema = z.strictObject({
+  // Field order is deliberate: the Safety Gate + executor read `type`,
+  // `targetId`, `text` and `riskLevel`; `instructionAr`/`instructionEn` are
+  // display-only. The exported JSON Schema preserves this order, so a model
+  // emits the safety-relevant fields first and streaming early-act can start a
+  // step before its (long) instruction strings finish streaming.
   type: ActionStepTypeSchema,
-  targetId: z.number().int().positive().nullable(),
-  text: z.string().max(400).nullable(),
-  instructionAr: z.string().min(1).max(180),
-  instructionEn: z.string().min(1).max(180),
+  targetId: z.nullable(z.int().check(z.gt(0))),
+  text: z.nullable(z.string().check(z.maxLength(400))),
   riskLevel: RiskLevelSchema,
+  instructionAr: z.string().check(z.minLength(1), z.maxLength(180)),
+  instructionEn: z.string().check(z.minLength(1), z.maxLength(180)),
 });
 export type ActionStep = z.infer<typeof ActionStepSchema>;
 
@@ -53,27 +65,31 @@ export type ActionStep = z.infer<typeof ActionStepSchema>;
 /*  Message contracts (validated on EVERY boundary)                           */
 /* -------------------------------------------------------------------------- */
 
+const RequestIdSchema = z.string().check(z.maxLength(64));
+const PositiveIntSchema = z.int().check(z.gt(0));
+const StepIndexSchema = z.int().check(z.gte(0));
+
 /** Background -> Content script (via browser.tabs.sendMessage) */
 export const BgToContentMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("PING") }),
-  z.strictObject({ type: z.literal("EXTRACT_DOM"), requestId: z.string().max(64) }),
+  z.strictObject({ type: z.literal("EXTRACT_DOM"), requestId: RequestIdSchema }),
   z.strictObject({
     type: z.literal("RESOLVE_TARGET"),
-    requestId: z.string().max(64),
-    targetId: z.number().int().positive(),
+    requestId: RequestIdSchema,
+    targetId: PositiveIntSchema,
   }),
   z.strictObject({
     type: z.literal("SHOW_STEP"),
-    stepIndex: z.number().int().nonnegative(),
-    totalSteps: z.number().int().positive(),
+    stepIndex: StepIndexSchema,
+    totalSteps: PositiveIntSchema,
     step: ActionStepSchema,
     mode: AgentModeSchema,
     tone: OverlayToneSchema,
-    targetId: z.number().int().positive().nullable(),
+    targetId: z.nullable(PositiveIntSchema),
   }),
   z.strictObject({
     type: z.literal("EXECUTE_ACTION"),
-    stepIndex: z.number().int().nonnegative(),
+    stepIndex: StepIndexSchema,
     step: ActionStepSchema,
     mode: AgentModeSchema,
   }),
@@ -84,17 +100,17 @@ export const BgToContentMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("HIDE_WIDGET") }),
   z.strictObject({
     type: z.literal("STATE_UPDATE"),
-    state: z.string().max(32),
+    state: z.string().check(z.maxLength(32)),
     mode: AgentModeSchema,
     language: z.enum(["ar", "en"]),
-    sentenceEn: z.string().max(240),
-    sentenceAr: z.string().max(240),
+    sentenceEn: z.string().check(z.maxLength(240)),
+    sentenceAr: z.string().check(z.maxLength(240)),
     pending: z.boolean(),
   }),
   z.strictObject({
     type: z.literal("VOICE_UPDATE"),
     listening: z.boolean(),
-    transcript: z.string().max(400),
+    transcript: z.string().check(z.maxLength(400)),
   }),
 ]);
 export type BgToContentMessage = z.infer<typeof BgToContentMessageSchema>;

@@ -30,13 +30,15 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const USAGE = `Usage: node eval/compare.mjs <baseline.json> <candidate.json> [--md out.md] [--fail-on-regression]
+const USAGE = `Usage: node eval/compare.mjs <baseline.json> <candidate.json> [--md out.md] [--fail-on-regression] [--no-paired]
 
   <baseline.json>       eval result JSON (eval/results/<tag>.json) to compare against
   <candidate.json>      eval result JSON to evaluate
   --md <out.md>         also write the Markdown report to <out.md>
   --fail-on-regression  exit 1 if any matched (model, task) pass rate decreased
                         (at repeat 1: any task went pass -> fail)
+  --no-paired           skip the paired latency analysis (matched by model+task+repeat;
+                        on by default — use it for interleaved A/B result files)
   -h, --help            show this help`;
 
 const isNum = (v) => typeof v === "number" && Number.isFinite(v);
@@ -65,6 +67,115 @@ export function wilson95(passed, n) {
   const half = (z / denom) * Math.sqrt((p * (1 - p)) / n + z2 / (4 * n * n));
   const toPct = (v) => round(Math.max(0, Math.min(1, v)) * 100, 1);
   return { low: toPct(center - half), high: toPct(center + half) };
+}
+
+/* --------------------------- Paired latency stats -------------------------- */
+
+/** Deterministic PRNG (mulberry32) so bootstrap CIs are reproducible across runs. */
+export function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Exact two-sided sign-test p-value for `wins` positive and `losses` negative pairs. */
+export function signTestP(wins, losses) {
+  const n = wins + losses;
+  if (n === 0) return null;
+  const k = Math.min(wins, losses);
+  let tail = 0;
+  let coeff = 1; // C(n, 0)
+  for (let i = 0; i <= k; i += 1) {
+    tail += coeff;
+    coeff = (coeff * (n - i)) / (i + 1);
+  }
+  const p = Math.min(1, 2 * (tail / 2 ** n));
+  return p;
+}
+
+const quantileSorted = (xs, q) => {
+  if (!xs.length) return null;
+  const idx = Math.min(xs.length - 1, Math.max(0, Math.floor(q * (xs.length - 1))));
+  return xs[idx];
+};
+
+/**
+ * Pair base and candidate runs by (model, task_id, repeat) and compute the
+ * per-pair latency delta (candidate − base) for `metric`:
+ *   { n, pairs, meanDelta, medianDelta, ciLow, ciHigh, wins, losses, ties, signTestP }
+ * `wins` = pairs where the candidate was faster (delta < 0). Bootstrap 95% CI
+ * of the median uses 2000 resamples with a fixed seed (reproducible).
+ */
+export function pairedLatencyStats(baseRecords, candRecords, metric, { resamples = 2000, seed = 0x25c0ffee } = {}) {
+  const keyOf = (r) => `${String(r.model ?? "unknown")}\u0000${String(r.task_id ?? "unknown")}\u0000${r.repeat ?? 1}`;
+  const collect = (records) => {
+    const map = new Map();
+    for (const r of records) {
+      if (!r || typeof r !== "object") continue;
+      const v = r[metric];
+      if (!isNum(v)) continue;
+      const k = keyOf(r);
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(v);
+    }
+    return map;
+  };
+  const baseMap = collect(baseRecords);
+  const candMap = collect(candRecords);
+  const pairs = [];
+  for (const [key, bVals] of baseMap) {
+    const cVals = candMap.get(key);
+    if (!cVals) continue;
+    const [model, task_id, repeat] = key.split("\u0000");
+    const n = Math.min(bVals.length, cVals.length);
+    for (let i = 0; i < n; i += 1) {
+      const base = bVals[i];
+      const cand = cVals[i];
+      pairs.push({ model, task_id, repeat: Number(repeat), base, cand, delta: cand - base });
+    }
+  }
+  if (pairs.length === 0) {
+    return { metric, n: 0, pairs, meanDelta: null, medianDelta: null, ciLow: null, ciHigh: null, wins: 0, losses: 0, ties: 0, signTestP: null };
+  }
+  const deltas = pairs.map((p) => p.delta);
+  const sorted = [...deltas].sort((a, b) => a - b);
+  const meanDelta = deltas.reduce((a, b) => a + b, 0) / deltas.length;
+  const medianDelta = quantileSorted(sorted, 0.5);
+  let wins = 0;
+  let losses = 0;
+  let ties = 0;
+  for (const d of deltas) {
+    if (d < 0) wins += 1;
+    else if (d > 0) losses += 1;
+    else ties += 1;
+  }
+  const rand = mulberry32(seed);
+  const bootMedians = [];
+  for (let r = 0; r < resamples; r += 1) {
+    const sample = new Array(deltas.length);
+    for (let i = 0; i < deltas.length; i += 1) sample[i] = deltas[Math.floor(rand() * deltas.length)];
+    sample.sort((a, b) => a - b);
+    bootMedians.push(quantileSorted(sample, 0.5));
+  }
+  bootMedians.sort((a, b) => a - b);
+  return {
+    metric,
+    n: pairs.length,
+    pairs,
+    meanDelta: round(meanDelta, 1),
+    medianDelta: round(medianDelta, 1),
+    ciLow: round(quantileSorted(bootMedians, 0.025), 1),
+    ciHigh: round(quantileSorted(bootMedians, 0.975), 1),
+    wins,
+    losses,
+    ties,
+    signTestP: signTestP(wins, losses),
+  };
 }
 
 const fmtCI = (ci) => (ci && isNum(ci.low) && isNum(ci.high) ? `${ci.low}-${ci.high}%` : "—");
@@ -426,6 +537,46 @@ export function compareResults(baseline, candidate, opts = {}) {
     L.push("");
   }
 
+  // Paired latency analysis (matched by model + task + repeat): cancels the
+  // shared load/contention drift that makes unpaired avg-total deltas noisy.
+  const pairedMetrics = [
+    ["totalMs", "Total ms"],
+    ["firstActionMs", "First action ms"],
+    ["planLatencyMs", "Plan ms"],
+    ["execMs", "Exec ms"],
+  ];
+  if (opts.paired !== false) {
+    const modelNames = models.length ? models : ["(all)"];
+    const rowsOut = [];
+    for (const model of modelNames) {
+      const bRows = baseRecords.filter((r) => String(r.model ?? "unknown") === model);
+      const cRows = candRecords.filter((r) => String(r.model ?? "unknown") === model);
+      for (const [metric, label] of pairedMetrics) {
+        const st = pairedLatencyStats(bRows, cRows, metric);
+        if (st.n > 0) rowsOut.push({ model, label, st });
+      }
+    }
+    const allStats = pairedMetrics
+      .map(([metric, label]) => ({ model: "All models", label, st: pairedLatencyStats(baseRecords, candRecords, metric) }))
+      .filter((x) => x.st.n > 0);
+    if (rowsOut.length > 0 || allStats.length > 0) {
+      L.push("## Paired latency analysis (matched by model + task + repeat)");
+      L.push("");
+      L.push("Per-pair delta = candidate − base; negative = candidate faster. Bootstrap 95% CI of the median (2000 resamples, fixed seed). Sign test: two-sided, ties excluded.");
+      L.push("");
+      L.push("| Model | Metric | Pairs | Mean Δ ms | Median Δ ms (95% CI) | Cand faster / slower | Sign-test p |");
+      L.push("| --- | --- | --- | --- | --- | --- | --- |");
+      const fmtPairedRow = ({ model, label, st }) => {
+        const ci = st.ciLow == null ? "—" : `${fmtSigned(st.medianDelta, 1)} (${fmtSigned(st.ciLow, 1)} to ${fmtSigned(st.ciHigh, 1)})`;
+        const p = st.signTestP == null ? "—" : st.signTestP < 0.0001 ? "<0.0001" : st.signTestP.toFixed(4);
+        return `| ${escapeCell(model)} | ${label} | ${st.n} | ${fmtSigned(st.meanDelta, 1)} | ${ci} | ${st.wins} / ${st.losses}${st.ties ? ` (${st.ties} tie)` : ""} | ${p} |`;
+      };
+      for (const r of rowsOut) L.push(fmtPairedRow(r));
+      for (const r of allStats) L.push(fmtPairedRow(r));
+      L.push("");
+    }
+  }
+
   const taskDeltaRow = ({ base: b, cand: c }, kind) => {
     const notes = kind === "regression"
       ? notesFor(c)
@@ -525,10 +676,15 @@ export function parseArgs(argv) {
   const positional = [];
   let md = null;
   let failOnRegression = false;
+  let paired = true;
   let help = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--md") {
+    if (a === "--no-paired") {
+      paired = false;
+    } else if (a === "--paired") {
+      paired = true;
+    } else if (a === "--md") {
       const v = argv[i + 1];
       if (!v || v.startsWith("--")) throw new Error("--md requires a file path");
       md = v;
@@ -546,7 +702,7 @@ export function parseArgs(argv) {
       positional.push(a);
     }
   }
-  return { positional, md, failOnRegression, help };
+  return { positional, md, failOnRegression, paired, help };
 }
 
 function loadResult(path) {
@@ -594,7 +750,7 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  const result = compareResults(baseline, candidate, { baselinePath, candidatePath });
+  const result = compareResults(baseline, candidate, { baselinePath, candidatePath, paired: args.paired });
   console.log(result.markdown);
   if (args.md) {
     const outPath = resolve(args.md);
