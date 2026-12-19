@@ -73,6 +73,19 @@
     <div class="field"><span class="lbl">Account code</span><input id="f3" type="text" autocomplete="off" /></div>
   </section>
 
+  <!-- Two icon-only buttons with the SAME alt label inside one section: only
+       the aria-describedby hint (appended to the section context) tells them
+       apart. -->
+  <section class="card" id="sec-invoices">
+    <h2>Invoices</h2>
+    <div class="toolbar">
+      <button id="t11" data-act="download-204" type="button" aria-describedby="dl-204-hint"><img alt="Download" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect x='3' y='3' width='10' height='10' fill='%230369a1'/%3E%3C/svg%3E" width="16" height="16" /></button>
+      <span id="dl-204-hint" class="hint">Download invoice 204</span>
+      <button id="t12" data-act="download-118" type="button" aria-describedby="dl-118-hint"><img alt="Download" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect x='3' y='3' width='10' height='10' fill='%230369a1'/%3E%3C/svg%3E" width="16" height="16" /></button>
+      <span id="dl-118-hint" class="hint">Download invoice 118</span>
+    </div>
+  </section>
+
   <!-- Fields labeled only by adjacent visible text (no <label>, no aria-label,
        no placeholder, no descriptive name/id). -->
   <section class="card" id="sec-details" aria-label="Invoice details">
@@ -96,6 +109,7 @@
     refreshes: 0,
     reviewClicks: 0,
     deleted: false,
+    downloads: [],
   };
   const $ = (id) => document.getElementById(id);
   const log = (m) => {
@@ -118,6 +132,12 @@
       } else if (act === "delete-draft") {
         window.__state.deleted = true;
         log("delete-draft");
+      } else if (act === "download-204") {
+        window.__state.downloads.push("204");
+        log("download:204");
+      } else if (act === "download-118") {
+        window.__state.downloads.push("118");
+        log("download:118");
       } else if (act === "archive-204") {
         window.__state.archived.push("204");
         log("archive:204");

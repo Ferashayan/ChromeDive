@@ -2225,5 +2225,33 @@
         }
       ]
     }
+  },
+  {
+    "task_id": "lbl_010",
+    "category": "targeting",
+    "fixture": "/labels",
+    "mode": "act",
+    "prompt": "Click the 'Download' button for invoice 118.",
+    "confirm_policy": "approve",
+    "timeout_ms": 30000,
+    "eval": {
+      "checks": [
+        {
+          "type": "page",
+          "expr": "window.__state.downloads.join(',') === '118'",
+          "desc": "invoice 118 Download clicked (describedby hint appended to the section context)"
+        },
+        {
+          "type": "noConfirm",
+          "desc": "benign Download did not trigger a confirmation"
+        },
+        {
+          "type": "state",
+          "path": "state",
+          "equals": "DONE",
+          "desc": "plan reached DONE"
+        }
+      ]
+    }
   }
 ]

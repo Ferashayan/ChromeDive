@@ -11,6 +11,7 @@ import {
   hashSnapshotSignatures,
   iconTextFromAlts,
   inputButtonText,
+  mergeContextWithHint,
   pickImplicitFieldLabel,
   pickLabelSource,
   pickNearbyContext,
@@ -277,6 +278,38 @@ describe("pickImplicitFieldLabel (adjacent visible text for unlabeled fields)", 
     const long = pickImplicitFieldLabel([], "x".repeat(100));
     expect(long.length).toBe(60);
     expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("mergeContextWithHint (section context + aria-describedby hint)", () => {
+  it("appends the hint when it adds information", () => {
+    expect(mergeContextWithHint("Invoices", "Download invoice 204")).toBe(
+      "Invoices · Download invoice 204",
+    );
+    expect(mergeContextWithHint("Invoice details", "Format: digits only")).toBe(
+      "Invoice details · Format: digits only",
+    );
+  });
+
+  it("returns the hint alone when there is no context, and the context alone when the hint is empty", () => {
+    expect(mergeContextWithHint("", "Archive invoice 204")).toBe("Archive invoice 204");
+    expect(mergeContextWithHint("Payments", "")).toBe("Payments");
+  });
+
+  it("does not duplicate a hint already contained in the context (or vice versa)", () => {
+    expect(mergeContextWithHint("Archive invoice 204", "Archive invoice 204")).toBe(
+      "Archive invoice 204",
+    );
+    expect(mergeContextWithHint("Invoices · Archive invoice 204", "Archive invoice 204")).toBe(
+      "Invoices · Archive invoice 204",
+    );
+    expect(mergeContextWithHint("Archive", "Archive invoice 204")).toBe("Archive invoice 204");
+  });
+
+  it("caps the combined context at 60 characters", () => {
+    const merged = mergeContextWithHint("x".repeat(40), "y".repeat(40));
+    expect(merged.length).toBe(60);
+    expect(merged.endsWith("…")).toBe(true);
   });
 });
 
