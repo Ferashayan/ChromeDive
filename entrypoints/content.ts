@@ -1,5 +1,3 @@
-import { Fragment, createElement } from "react";
-import { createRoot } from "react-dom/client";
 import { browser } from "wxt/browser";
 import { createShadowRootUi } from "wxt/utils/content-script-ui/shadow-root";
 import { defineContentScript } from "wxt/utils/define-content-script";
@@ -11,8 +9,8 @@ import {
   setDeltaTracking,
 } from "@lib/domExtractor";
 import { executeStep } from "@lib/executor";
-import { OverlayRoot, overlayController } from "@lib/overlay";
-import { WidgetRoot, widgetController } from "@lib/widget";
+import { mountOverlay, overlayController } from "@lib/overlay";
+import { mountWidget, widgetController } from "@lib/widget";
 import "@lib/overlay.css";
 import { parseBgToContent, type BgToContentMessage } from "@lib/contentMessages";
 import type { ContentToBgMessage } from "@lib/schema";
@@ -36,6 +34,20 @@ declare global {
  * `createShadowRootUi` — no `scripting.insertCSS` needed, and host page CSS
  * (or rem scaling) can never affect the overlay.
  */
+
+/**
+ * Lazily created Shadow DOM UI (overlay + floating widget). Creating it costs a
+ * CSS fetch + shadow-root setup, which perception/EXTRACT_DOM never needs, so
+ * it is deferred to the first SHOW_STEP / SHOW_WIDGET message.
+ */
+let ensureUi: (() => Promise<void>) | null = null;
+
+function requestUi(): void {
+  if (!ensureUi) return;
+  void ensureUi().catch(() => {
+    /* UI mount failed (e.g. no body) — messaging/extraction still work */
+  });
+}
 
 async function handleMessage(raw: unknown): Promise<unknown> {
   const msg: BgToContentMessage | null = parseBgToContent(raw);
@@ -72,6 +84,7 @@ async function handleMessage(raw: unknown): Promise<unknown> {
         tone: msg.tone,
         targetId: msg.targetId,
       });
+      requestUi();
       return { ok: true };
     }
 
@@ -93,6 +106,7 @@ async function handleMessage(raw: unknown): Promise<unknown> {
 
     case "SHOW_WIDGET": {
       widgetController.show();
+      requestUi();
       return { ok: true };
     }
 
@@ -140,8 +154,8 @@ export default defineContentScript({
     if (globalThis.__chromediveContentActive) return;
     globalThis.__chromediveContentActive = true;
 
-    // Register the listener BEFORE awaiting UI creation so a PING that
-    // arrives during async Shadow DOM setup is still answered.
+    // Register the listener synchronously: the UI is mounted lazily on the
+    // first SHOW_STEP / SHOW_WIDGET, so nothing async runs before this.
     browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       void handleMessage(message)
         .then((response) => sendResponse(response))
@@ -149,27 +163,43 @@ export default defineContentScript({
       return true;
     });
 
-    const ui = await createShadowRootUi(ctx, {
-      name: "chromedive-overlay",
-      position: "overlay",
-      anchor: "body",
-      append: "last",
-      onMount(container) {
-        const root = createRoot(container);
-        root.render(
-          createElement(Fragment, null, createElement(OverlayRoot), createElement(WidgetRoot)),
-        );
-        return root;
-      },
-      onRemove(root) {
-        root?.unmount();
-      },
-    });
-    ui.mount();
+    let uiPromise: Promise<void> | null = null;
+    let unmountOverlay: (() => void) | null = null;
+    let unmountWidget: (() => void) | null = null;
+    ensureUi = () => {
+      if (!uiPromise) {
+        uiPromise = createShadowRootUi(ctx, {
+          name: "chromedive-overlay",
+          position: "overlay",
+          anchor: "body",
+          append: "last",
+          onMount(container) {
+            unmountOverlay = mountOverlay(container);
+            unmountWidget = mountWidget(container);
+            return null;
+          },
+          onRemove() {
+            unmountOverlay?.();
+            unmountOverlay = null;
+            unmountWidget?.();
+            unmountWidget = null;
+          },
+        })
+          .then((ui) => {
+            ui.mount();
+          })
+          .catch((err) => {
+            uiPromise = null;
+            throw err;
+          });
+      }
+      return uiPromise;
+    };
 
     ctx.onInvalidated(() => {
       overlayController.clear();
       setDeltaTracking(false);
+      ensureUi = null;
       globalThis.__chromediveContentActive = false;
     });
   },

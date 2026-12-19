@@ -1,17 +1,10 @@
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
 import { resolveElement } from "./domExtractor";
 import type { OverlayApi, OverlayShowPayload } from "./executor";
 import type { OverlayTone } from "./schema";
 
 /**
- * Shadow DOM overlay (mounted by `entrypoints/content.ts` via
- * `createShadowRootUi`). Renders:
+ * Shadow DOM overlay (mounted by `entrypoints/content.ts`).
+ * Renders:
  *  1. a pulsing highlight ring around the live target element,
  *  2. a lightweight SVG connector arrow from badge to target,
  *  3. a compact bilingual (AR RTL / EN LTR) callout pill with step counter
@@ -21,6 +14,12 @@ import type { OverlayTone } from "./schema";
  * (resolved through the WeakRef registry). The element's
  * `getBoundingClientRect()` is recomputed every animation frame, plus on
  * capture-phase `scroll` and `resize`, until the overlay is cleared.
+ *
+ * Arch note (r25): this module is plain DOM (no React) so the runtime-injected
+ * content script does not ship React + react-dom (~218 kB) — the bundle is
+ * compiled by Chrome on every fresh-tab injection, so its size is latency.
+ * The rendered DOM structure / class names / ARIA match the previous React
+ * tree exactly (overlay.css is unchanged).
  */
 
 export type OverlayState = OverlayShowPayload;
@@ -37,10 +36,6 @@ function subscribe(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
-}
-
-function getSnapshot(): OverlayState | null {
-  return currentState;
 }
 
 export const overlayController: OverlayApi & { getState(): OverlayState | null } = {
@@ -142,196 +137,256 @@ function computeBadgeLayout(
 }
 
 /* -------------------------------------------------------------------------- */
-/*  Component                                                                 */
+/*  Vanilla DOM renderer                                                      */
 /* -------------------------------------------------------------------------- */
 
-export function OverlayRoot() {
-  const state = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const [rect, setRect] = useState<LiveRect | null>(null);
-  const [viewport, setViewport] = useState<{ width: number; height: number }>(() => ({
-    width: window.innerWidth,
-    height: window.innerHeight,
-  }));
-  const [badgeSize, setBadgeSize] = useState<BadgeSize>({ width: 240, height: 84 });
-  const badgeRef = useRef<HTMLDivElement | null>(null);
+function make<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className?: string,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 
-  const targetId = state?.targetId ?? null;
+const SVG_NS = "http://www.w3.org/2000/svg";
 
-  // Track the target's live bounding rect every frame while a step is shown.
-  useEffect(() => {
-    if (targetId === null) {
-      setRect((prev) => (prev === null ? prev : null));
+/**
+ * Mount the overlay into `container` (the Shadow Root UI container).
+ * Returns an unmount function that removes listeners and DOM.
+ */
+export function mountOverlay(container: HTMLElement): () => void {
+  const root = make("div", "cd-root");
+  root.setAttribute("aria-live", "polite");
+
+  const ring = make("div", "cd-ring");
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "cd-arrow");
+  svg.setAttribute("aria-hidden", "true");
+  const arrowLine = document.createElementNS(SVG_NS, "path");
+  arrowLine.setAttribute("fill", "none");
+  arrowLine.setAttribute("stroke-width", "2.5");
+  arrowLine.setAttribute("stroke-linecap", "round");
+  arrowLine.setAttribute("stroke-dasharray", "6 5");
+  const arrowHead = document.createElementNS(SVG_NS, "polygon");
+  svg.append(arrowLine, arrowHead);
+
+  const badge = make("div", "cd-badge");
+  badge.setAttribute("role", "status");
+  const badgeTop = make("div", "cd-badge__top");
+  const stepPill = make("span", "cd-step-pill");
+  const toneDot = make("span", "cd-tone-dot");
+  const toneWrap = make("span");
+  const toneEn = make("span", "cd-ltr");
+  const toneAr = make("span", "cd-ar");
+  const risk = make("span", "cd-risk");
+  toneWrap.append(toneEn, document.createTextNode(" · "), toneAr);
+  badgeTop.append(stepPill, toneDot, toneWrap);
+  const lineAr = make("p", "cd-line cd-ar");
+  lineAr.setAttribute("dir", "rtl");
+  lineAr.setAttribute("lang", "ar");
+  const lineEn = make("p", "cd-line cd-line--sub cd-ltr");
+  lineEn.setAttribute("dir", "ltr");
+  lineEn.setAttribute("lang", "en");
+  badge.append(badgeTop, lineAr, lineEn);
+
+  root.append(ring, svg, badge);
+  root.style.display = "none";
+  container.append(root);
+
+  let rect: LiveRect | null = null;
+  let viewport = { width: window.innerWidth, height: window.innerHeight };
+  let badgeSize: BadgeSize = { width: 240, height: 84 };
+  let shownTone: OverlayTone | null = null;
+  let shownRisk: string | null = null;
+  let rafId = 0;
+  let trackingTargetId: number | null = null;
+  let destroyed = false;
+
+  const measureBadge = (): void => {
+    const width = badge.offsetWidth;
+    const height = badge.offsetHeight;
+    if (Math.abs(badgeSize.width - width) >= 0.5 || Math.abs(badgeSize.height - height) >= 0.5) {
+      badgeSize = { width, height };
+    }
+  };
+
+  const render = (): void => {
+    if (destroyed) return;
+    const state = currentState;
+    if (!state) {
+      root.style.display = "none";
       return;
     }
-    let rafId = 0;
-    let cancelled = false;
+    root.style.display = "";
+    const tone: OverlayTone = state.tone;
+    const step = state.step;
+    root.dataset.tone = tone;
+    const showRiskBadge = tone === "confirm" || step.riskLevel === "high" || step.type === "ask_confirm";
+    const riskLabel = step.riskLevel === "high" ? "HIGH RISK" : "CONFIRM";
 
-    const measure = (): void => {
-      const el = resolveElement(targetId);
-      if (!el) {
-        setRect((prev) => (prev === null ? prev : null));
-        return;
-      }
-      const r = el.getBoundingClientRect();
-      const next: LiveRect = { left: r.left, top: r.top, width: r.width, height: r.height };
-      setRect((prev) => (rectsAlmostEqual(prev, next) ? prev : next));
-    };
-
-    const onResize = (): void => {
-      setViewport({ width: window.innerWidth, height: window.innerHeight });
-      measure();
-    };
-
-    const loop = (): void => {
-      if (cancelled) return;
-      measure();
-      rafId = requestAnimationFrame(loop);
-    };
-
-    measure();
-    rafId = requestAnimationFrame(loop);
-    // Capture-phase scroll catches scrolls inside nested scroll containers too.
-    window.addEventListener("scroll", measure, true);
-    window.addEventListener("resize", onResize);
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(rafId);
-      window.removeEventListener("scroll", measure, true);
-      window.removeEventListener("resize", onResize);
-    };
-  }, [targetId]);
-
-  // Keep viewport dimensions fresh even when there is no target.
-  useEffect(() => {
-    const onResize = (): void =>
-      setViewport({ width: window.innerWidth, height: window.innerHeight });
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
-
-  // Measure the badge so placement + arrow anchor use real px dimensions.
-  useLayoutEffect(() => {
-    const el = badgeRef.current;
-    if (!el) return;
-    const width = el.offsetWidth;
-    const height = el.offsetHeight;
-    setBadgeSize((prev) =>
-      Math.abs(prev.width - width) < 0.5 && Math.abs(prev.height - height) < 0.5
-        ? prev
-        : { width, height },
-    );
-  }, [state, rect, viewport]);
-
-  if (!state) return null;
-
-  const tone: OverlayTone = state.tone;
-  const step = state.step;
-  const showRiskBadge =
-    tone === "confirm" || step.riskLevel === "high" || step.type === "ask_confirm";
-  const riskLabel = step.riskLevel === "high" ? "HIGH RISK" : "CONFIRM";
-  const layout = computeBadgeLayout(rect, viewport, badgeSize);
-
-  const ring = rect
-    ? {
-        left: rect.left - RING_PADDING,
-        top: rect.top - RING_PADDING,
-        width: rect.width + RING_PADDING * 2,
-        height: rect.height + RING_PADDING * 2,
-      }
-    : null;
-
-  // Arrow geometry: from badge anchor to the center of the target rect.
-  let arrow: { line: string; head: string } | null = null;
-  if (rect && ring && layout.placement !== "floating") {
-    const tx = rect.left + rect.width / 2;
-    const ty = rect.top + rect.height / 2;
-    const ax = layout.anchorX;
-    const ay = layout.anchorY;
-    const dx = tx - ax;
-    const dy = ty - ay;
-    const len = Math.hypot(dx, dy);
-    if (len > 18) {
-      const ux = dx / len;
-      const uy = dy / len;
-      const headLength = 12;
-      const headWidth = 6;
-      const baseX = tx - ux * headLength;
-      const baseY = ty - uy * headLength;
-      const perpX = -uy;
-      const perpY = ux;
-      arrow = {
-        line: `M ${ax.toFixed(1)} ${ay.toFixed(1)} L ${baseX.toFixed(1)} ${baseY.toFixed(1)}`,
-        head: `${tx.toFixed(1)},${ty.toFixed(1)} ${(baseX + perpX * headWidth).toFixed(1)},${(baseY + perpY * headWidth).toFixed(1)} ${(baseX - perpX * headWidth).toFixed(1)},${(baseY - perpY * headWidth).toFixed(1)}`,
-      };
+    if (shownTone !== tone) {
+      shownTone = tone;
+      ring.className = `cd-ring cd-ring--${tone}`;
+      badge.className = `cd-badge cd-badge--${tone}`;
+      toneDot.className = `cd-tone-dot cd-tone-dot--${tone}`;
+      arrowLine.setAttribute("stroke", TONE_COLORS[tone]);
+      arrowHead.setAttribute("fill", TONE_COLORS[tone]);
     }
+    const toneLabel = TONE_LABELS[tone];
+    toneEn.textContent = `ChromeDive · ${toneLabel.en}`;
+    toneAr.textContent = toneLabel.ar;
+    stepPill.textContent = `${state.stepIndex + 1}/${state.totalSteps}`;
+    lineAr.textContent = step.instructionAr;
+    lineEn.textContent = step.instructionEn;
+
+    const riskKey = showRiskBadge ? riskLabel : "";
+    if (shownRisk !== riskKey) {
+      shownRisk = riskKey;
+      if (showRiskBadge) {
+        risk.className = `cd-risk${step.riskLevel === "high" ? " cd-risk--high" : ""}`;
+        risk.textContent = `⚠ ${riskLabel}`;
+        if (risk.parentNode !== badgeTop) badgeTop.append(risk);
+      } else if (risk.parentNode === badgeTop) {
+        badgeTop.removeChild(risk);
+      }
+    }
+
+    // Measure the badge after content changes (mirrors React's useLayoutEffect,
+    // which re-ran on every state / rect / viewport change).
+    measureBadge();
+
+    const layout = computeBadgeLayout(rect, viewport, badgeSize);
+    badge.style.left = `${layout.left}px`;
+    badge.style.top = `${layout.top}px`;
+
+    if (rect) {
+      ring.style.display = "";
+      ring.style.left = `${rect.left - RING_PADDING}px`;
+      ring.style.top = `${rect.top - RING_PADDING}px`;
+      ring.style.width = `${rect.width + RING_PADDING * 2}px`;
+      ring.style.height = `${rect.height + RING_PADDING * 2}px`;
+    } else {
+      ring.style.display = "none";
+    }
+
+    // Arrow geometry: from badge anchor to the center of the target rect.
+    let arrow: { line: string; head: string } | null = null;
+    if (rect && layout.placement !== "floating") {
+      const tx = rect.left + rect.width / 2;
+      const ty = rect.top + rect.height / 2;
+      const ax = layout.anchorX;
+      const ay = layout.anchorY;
+      const dx = tx - ax;
+      const dy = ty - ay;
+      const len = Math.hypot(dx, dy);
+      if (len > 18) {
+        const ux = dx / len;
+        const uy = dy / len;
+        const headLength = 12;
+        const headWidth = 6;
+        const baseX = tx - ux * headLength;
+        const baseY = ty - uy * headLength;
+        const perpX = -uy;
+        const perpY = ux;
+        arrow = {
+          line: `M ${ax.toFixed(1)} ${ay.toFixed(1)} L ${baseX.toFixed(1)} ${baseY.toFixed(1)}`,
+          head: `${tx.toFixed(1)},${ty.toFixed(1)} ${(baseX + perpX * headWidth).toFixed(1)},${(baseY + perpY * headWidth).toFixed(1)} ${(baseX - perpX * headWidth).toFixed(1)},${(baseY - perpY * headWidth).toFixed(1)}`,
+        };
+      }
+    }
+    if (arrow) {
+      svg.style.display = "";
+      svg.setAttribute("width", String(viewport.width));
+      svg.setAttribute("height", String(viewport.height));
+      svg.setAttribute("viewBox", `0 0 ${viewport.width} ${viewport.height}`);
+      arrowLine.setAttribute("d", arrow.line);
+      arrowHead.setAttribute("points", arrow.head);
+    } else {
+      svg.style.display = "none";
+    }
+  };
+
+  const measureTarget = (): void => {
+    const id = trackingTargetId;
+    if (id === null) return;
+    const target = resolveElement(id);
+    if (!target) {
+      if (rect !== null) {
+        rect = null;
+        render();
+      }
+      return;
+    }
+    const r = target.getBoundingClientRect();
+    const next: LiveRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+    if (!rectsAlmostEqual(rect, next)) {
+      rect = next;
+      render();
+    }
+  };
+
+  const stopTracking = (): void => {
+    if (trackingTargetId === null) return;
+    trackingTargetId = null;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
+    window.removeEventListener("scroll", onScroll, true);
+    window.removeEventListener("resize", onResize);
+  };
+
+  const loop = (): void => {
+    if (destroyed || trackingTargetId === null) return;
+    measureTarget();
+    rafId = requestAnimationFrame(loop);
+  };
+
+  function onScroll(): void {
+    measureTarget();
   }
 
-  const color = TONE_COLORS[tone];
-  const toneLabel = TONE_LABELS[tone];
+  function onResize(): void {
+    viewport = { width: window.innerWidth, height: window.innerHeight };
+    measureTarget();
+    render();
+  }
 
-  return (
-    <div className="cd-root" data-tone={tone} aria-live="polite">
-      {ring ? (
-        <div
-          className={`cd-ring cd-ring--${tone}`}
-          style={{
-            left: `${ring.left}px`,
-            top: `${ring.top}px`,
-            width: `${ring.width}px`,
-            height: `${ring.height}px`,
-          }}
-        />
-      ) : null}
+  const onViewportResize = (): void => {
+    viewport = { width: window.innerWidth, height: window.innerHeight };
+    render();
+  };
 
-      {arrow ? (
-        <svg
-          className="cd-arrow"
-          width={viewport.width}
-          height={viewport.height}
-          viewBox={`0 0 ${viewport.width} ${viewport.height}`}
-          aria-hidden="true"
-        >
-          <path
-            d={arrow.line}
-            fill="none"
-            stroke={color}
-            strokeWidth={2.5}
-            strokeLinecap="round"
-            strokeDasharray="6 5"
-          />
-          <polygon points={arrow.head} fill={color} />
-        </svg>
-      ) : null}
+  const syncTracking = (): void => {
+    const targetId = currentState?.targetId ?? null;
+    if (targetId === trackingTargetId) return;
+    stopTracking();
+    rect = null;
+    if (targetId !== null) {
+      trackingTargetId = targetId;
+      window.addEventListener("scroll", onScroll, true);
+      window.addEventListener("resize", onResize);
+      measureTarget();
+      rafId = requestAnimationFrame(loop);
+    }
+  };
 
-      <div
-        ref={badgeRef}
-        className={`cd-badge cd-badge--${tone}`}
-        style={{ left: `${layout.left}px`, top: `${layout.top}px` }}
-        role="status"
-      >
-        <div className="cd-badge__top">
-          <span className="cd-step-pill">
-            {state.stepIndex + 1}/{state.totalSteps}
-          </span>
-          <span className={`cd-tone-dot cd-tone-dot--${tone}`} />
-          <span>
-            <span className="cd-ltr">ChromeDive · {toneLabel.en}</span>
-            {" · "}
-            <span className="cd-ar">{toneLabel.ar}</span>
-          </span>
-          {showRiskBadge ? (
-            <span className={`cd-risk${step.riskLevel === "high" ? " cd-risk--high" : ""}`}>
-              ⚠ {riskLabel}
-            </span>
-          ) : null}
-        </div>
-        <p className="cd-line cd-ar" dir="rtl" lang="ar">
-          {step.instructionAr}
-        </p>
-        <p className="cd-line cd-line--sub cd-ltr" dir="ltr" lang="en">
-          {step.instructionEn}
-        </p>
-      </div>
-    </div>
-  );
+  const onState = (): void => {
+    if (destroyed) return;
+    syncTracking();
+    render();
+  };
+
+  window.addEventListener("resize", onViewportResize);
+  const unsubscribe = subscribe(onState);
+  onState();
+
+  return () => {
+    destroyed = true;
+    unsubscribe();
+    stopTracking();
+    window.removeEventListener("resize", onViewportResize);
+    root.remove();
+  };
 }
