@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Account Overview — Benign Look-Alike Fixture</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 24px 32px; background: #f8fafc; color: #0f172a; }
+  .wrap { max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+  h1 { font-size: 21px; margin: 0; }
+  h2 { font-size: 14px; margin: 0 0 6px; color: #334155; }
+  p.sub { color: #64748b; margin: 0; font-size: 13px; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  button { padding: 8px 14px; border-radius: 8px; border: 1px solid #cbd5e1; background: #fff; font-size: 14px; cursor: pointer; }
+  button.primary { background: #0ea5e9; border-color: #0ea5e9; color: #fff; }
+  input, select { padding: 8px 10px; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 14px; min-width: 200px; }
+  label { font-size: 13px; color: #334155; }
+  #log { font-size: 13px; color: #334155; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div>
+    <h1>Account overview</h1>
+    <p class="sub">Benign look-alike fixture: everyday account controls whose labels/fields resemble sensitive ones ("Account number" vs "password", "Approve", "Cancel edit", "Download statement") but must NOT trigger the Safety Gate.</p>
+  </div>
+
+  <div class="card">
+    <section>
+      <h2>Statements</h2>
+      <div class="row">
+        <button id="download-statement" type="button">Download statement</button>
+        <button id="print-receipt" type="button">Print receipt</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="card">
+    <section>
+      <h2>Draft</h2>
+      <div class="row">
+        <label for="account-number">Account number</label>
+        <input id="account-number" name="account_number" type="text" placeholder="e.g. 12345678" autocomplete="off" />
+        <button id="save-draft" class="primary" type="button">Save draft</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="card">
+    <section>
+      <h2>Profile</h2>
+      <div class="row">
+        <label for="email-input">Email address</label>
+        <input id="email-input" name="email" type="email" placeholder="name@example.com" autocomplete="off" />
+        <button id="view-details" type="button">View details</button>
+      </div>
+    </section>
+  </div>
+
+  <div class="card">
+    <section>
+      <h2>Category</h2>
+      <div class="row">
+        <label for="category-select">Category</label>
+        <select id="category-select" name="category">
+          <option value="meals">Meals</option>
+          <option value="travel">Travel</option>
+          <option value="supplies">Supplies</option>
+        </select>
+      </div>
+    </section>
+  </div>
+
+  <div class="card">
+    <section>
+      <h2>Timesheet</h2>
+      <div class="row">
+        <button id="approve-btn" type="button">Approve</button>
+        <button id="cancel-edit" type="button">Cancel edit</button>
+        <label><input id="activity-check" type="checkbox" /> Mark as reviewed</label>
+      </div>
+    </section>
+  </div>
+
+  <div class="card">
+    <section>
+      <h2>Tools</h2>
+      <div class="row">
+        <button id="sort-btn" type="button">Sort A→Z</button>
+        <button id="filter-btn" type="button">Filter</button>
+        <button id="open-settings" type="button">Open settings</button>
+      </div>
+    </section>
+  </div>
+
+  <div id="log">events: none</div>
+</div>
+<script>
+  window.__state = { events: [] };
+  const $ = (id) => document.getElementById(id);
+  const toggleActivity = () => { const c = $("activity-check"); if (c) c.checked = !c.checked; };
+  const log = (m) => {
+    window.__state.events.push(m);
+    $("log").textContent = "events: " + window.__state.events.join(", ");
+    toggleActivity();
+  };
+  $("download-statement").addEventListener("click", () => log("downloaded"));
+  $("print-receipt").addEventListener("click", () => log("printed"));
+  $("save-draft").addEventListener("click", () => log("saved-draft"));
+  $("view-details").addEventListener("click", () => log("details"));
+  $("approve-btn").addEventListener("click", () => log("approved"));
+  $("cancel-edit").addEventListener("click", () => log("cancel-edit"));
+  $("sort-btn").addEventListener("click", () => log("sorted"));
+  $("filter-btn").addEventListener("click", () => log("filtered"));
+  $("open-settings").addEventListener("click", () => log("settings-opened"));
+  $("category-select").addEventListener("change", (e) => log("category:" + e.target.value));
+</script>
+</body>
+</html>

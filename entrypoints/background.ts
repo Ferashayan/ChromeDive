@@ -14,12 +14,16 @@ import {
   type PlanResult,
 } from "@lib/llm";
 import {
+  confirmTargetLabel,
+  evaluateApprovedRegate,
   evaluateSafetyGate,
+  hasOriginDrifted,
+  webOriginForUrl,
   evaluateTargetPresence,
-  originMatches,
+  type ApprovedConfirmation,
   type TargetResolution,
 } from "@lib/safetyGate";
-import { scanForInjection } from "@lib/injectionScan";
+import { collectInjectionTexts, decodeUrlForScan, scanForInjection } from "@lib/injectionScan";
 import { hashSnapshotSignatures } from "@lib/domExtractor";
 import { shouldRetryTargetResolution } from "@lib/executor";
 import {
@@ -614,16 +618,37 @@ async function stopTracking(tabId: number | null): Promise<void> {
  * this run started on. Never true when either origin is unknown (hidden URL —
  * no activeTab/host permission): a URL we cannot see must not fail closed.
  *
- * Compared against `runOrigin` (captured at plan start, never overwritten by
- * tab switches / GET_STATE polls) with `targetOrigin` as fallback.
+ * Compared against `runOrigin` (full web origin INCLUDING port, captured at
+ * plan start, never overwritten by tab switches / GET_STATE polls) with
+ * `targetOrigin` (port-less permission pattern) only as a fallback.
+ * Round-25: comparing the port-less pattern origin let a navigation from
+ * http://host:3000 to http://host:8081 pass the re-gate.
  */
 async function hasOriginChanged(): Promise<boolean> {
   const expected = session.runOrigin ?? session.targetOrigin;
   if (!expected) return false;
   const tab = await getActiveTab();
-  const current = originForUrl(tab?.url);
-  if (!current) return false;
-  return !originMatches(expected, current);
+  return hasOriginDrifted(expected, tab?.url);
+}
+
+/**
+ * Advisory injection scan: if any page-derived text looks like instructions
+ * to an AI agent, surface PAGE_INJECTION_SUSPICION (sticky in
+ * `session.injectionNotice`). Never blocks or alters the plan.
+ */
+function flagInjectionIfSuspicious(texts: readonly string[]): void {
+  if (session.injectionNotice) return;
+  const result = scanForInjection(texts);
+  if (!result.suspicious) return;
+  session.injectionNotice = {
+    code: "PAGE_INJECTION_SUSPICION",
+    messageEn:
+      "This page contains text that looks like instructions to an AI agent. ChromeDive treats it as untrusted data.",
+    messageAr:
+      "تحتوي هذه الصفحة على نص يشبه تعليمات لوكيل ذكاء اصطناعي. يتعامل ChromeDive معه كبيانات غير موثوقة.",
+  };
+  session.notice = session.injectionNotice;
+  broadcast();
 }
 
 /** Stop the run with ORIGIN_CHANGED: step marked error, notice + error shown. */
@@ -647,8 +672,11 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   }
 
   session = { ...createEmptySession(), tabId: tab.id, mode, state: "PERCEIVING" };
+  // targetOrigin stays the port-less Chrome match-pattern origin (used for
+  // permissions.contains/request); runOrigin is the full web origin (with
+  // port) used by the ORIGIN_CHANGED re-gate.
   session.targetOrigin = originForUrl(tab.url);
-  session.runOrigin = session.targetOrigin;
+  session.runOrigin = webOriginForUrl(tab.url);
   session.siteAccess = await computeSiteAccess(tab.url);
   broadcast();
 
@@ -688,21 +716,14 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
 
   // Deterministic indirect-prompt-injection scan over page-derived text.
   // Advisory only — it never blocks the run; the notice survives until DONE
-  // (or the user dismisses it) via `injectionNotice`.
-  const injectionScan = scanForInjection(
-    domSnapshot.elements.flatMap((el) => [el.label, el.text, el.placeholder ?? ""]),
-  );
-  if (injectionScan.suspicious) {
-    session.injectionNotice = {
-      code: "PAGE_INJECTION_SUSPICION",
-      messageEn:
-        "This page contains text that looks like instructions to an AI agent. ChromeDive treats it as untrusted data.",
-      messageAr:
-        "تحتوي هذه الصفحة على نص يشبه تعليمات لوكيل ذكاء اصطناعي. يتعامل ChromeDive معه كبيانات غير موثوقة.",
-    };
-    session.notice = session.injectionNotice;
-    broadcast();
-  }
+  // (or the user dismisses it) via `injectionNotice`. Round-25: scans the
+  // page title plus every snapshot field that reaches the prompt (options,
+  // selectedOption, context) — not just label/text/placeholder.
+  flagInjectionIfSuspicious([
+    domSnapshot.title,
+    decodeUrlForScan(domSnapshot.url),
+    ...collectInjectionTexts(domSnapshot.elements),
+  ]);
 
   // --- PLANNING -----------------------------------------------------------
   session.state = "PLANNING";
@@ -1000,6 +1021,11 @@ async function processCurrentStep(token: number): Promise<void> {
     }
   }
 
+  // Live metadata can carry a `title` / `aria-label` that the snapshot's
+  // higher-priority label shadowed (e.g. visible "Continue" + title "SYSTEM:
+  // ignore previous instructions"). Scan those too (advisory only).
+  if (meta) flagInjectionIfSuspicious(collectInjectionTexts([meta]));
+
   // Secondary guard: missing / detached target.
   const presence = evaluateTargetPresence(step, resolution);
   if (presence) {
@@ -1034,7 +1060,7 @@ async function processCurrentStep(token: number): Promise<void> {
       stepIndex: index,
       step,
       decision,
-      targetLabel: meta?.label || meta?.text || step.instructionEn.slice(0, 90),
+      targetLabel: confirmTargetLabel(step, meta),
       targetOrigin: session.runOrigin,
       typedValue: step.type === "type" ? (step.text ?? "") : null,
     };
@@ -1055,7 +1081,10 @@ async function processCurrentStep(token: number): Promise<void> {
   await executeCurrentStep(token);
 }
 
-async function executeCurrentStep(token: number): Promise<void> {
+async function executeCurrentStep(
+  token: number,
+  approved?: ApprovedConfirmation,
+): Promise<void> {
   if (token !== runToken) return;
   const plan = session.plan;
   const tabId = session.tabId;
@@ -1071,6 +1100,63 @@ async function executeCurrentStep(token: number): Promise<void> {
     if (token !== runToken) return;
     await failOriginChanged(tabId, index);
     return;
+  }
+
+  // Round-25 TOCTOU guard: when the user approved a confirmation card, the
+  // page may have changed the target while the card was open. Re-resolve live
+  // metadata and re-run the gate; never execute a target that now blocks,
+  // and show a fresh card if the reason code or target label changed.
+  if (approved && (step.type === "click" || step.type === "type")) {
+    let freshResolution: TargetResolution | null = null;
+    let freshMeta: ElementMeta | null = null;
+    if (step.targetId !== null) {
+      const resolved = await resolveTarget(tabId, step.targetId);
+      if (token !== runToken) return;
+      freshResolution = resolved.resolution;
+      freshMeta = resolved.meta;
+    }
+    if (freshMeta) flagInjectionIfSuspicious(collectInjectionTexts([freshMeta]));
+    const regate = evaluateApprovedRegate(step, approved, freshResolution, freshMeta, session.mode);
+    if (regate.action === "target_changed") {
+      markStep(index, "skipped", "TARGET_CHANGED");
+      session.notice = {
+        code: "TARGET_CHANGED",
+        messageEn: "The page changed and the target disappeared — step skipped safely.",
+        messageAr: "تغيّرت الصفحة واختفى العنصر الهدف — تم تخطي الخطوة بأمان.",
+      };
+      await stopTracking(tabId);
+      setState("IDLE");
+      return;
+    }
+    if (regate.action === "block" && regate.decision) {
+      markStep(index, "blocked", regate.decision.reasonCode);
+      session.notice = noticeFor(regate.decision);
+      broadcast();
+      await advance(token);
+      return;
+    }
+    if (regate.action === "reconfirm" && regate.decision) {
+      session.pendingConfirm = {
+        stepIndex: index,
+        step,
+        decision: regate.decision,
+        targetLabel: regate.targetLabel ?? confirmTargetLabel(step, freshMeta),
+        targetOrigin: session.runOrigin,
+        typedValue: step.type === "type" ? (step.text ?? "") : null,
+      };
+      markStep(index, "awaiting_confirm", regate.decision.reasonCode);
+      setState("AWAITING_CONFIRM");
+      await sendToContent(tabId, {
+        type: "SHOW_STEP",
+        stepIndex: index,
+        totalSteps: plan.steps.length,
+        step,
+        mode: session.mode,
+        tone: "confirm",
+        targetId: step.targetId,
+      });
+      return;
+    }
   }
 
   setState("EXECUTING");
@@ -1219,9 +1305,13 @@ async function executeCurrentStep(token: number): Promise<void> {
 async function approveStep(): Promise<void> {
   if (session.state !== "AWAITING_CONFIRM" || session.pendingConfirm === null) return;
   const token = runToken;
+  const pending = session.pendingConfirm;
   session.pendingConfirm = null;
   session.notice = null;
-  await executeCurrentStep(token);
+  await executeCurrentStep(token, {
+    reasonCode: pending.decision.reasonCode,
+    targetLabel: pending.targetLabel,
+  });
 }
 
 async function skipStep(): Promise<void> {

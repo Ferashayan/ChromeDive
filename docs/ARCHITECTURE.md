@@ -370,6 +370,25 @@ Notes (checked against `evaluateSafetyGate` in `src/lib/safetyGate.ts`):
 
 - Rows 4a–7 only run when `elementMeta` is non-null; row 8 runs even when no
   metadata was available.
+- **Round 25 additions:** row 4a's visible strings also include
+  `elementMeta.pseudo` (CSS `::before`/`::after` string content, read by
+  `pseudoContentText`); `extractElementMeta` falls back to
+  `aria-describedby` text for `meta.ariaLabel`; a `type` step into a
+  `<select>` whose chosen option text (`step.text`) matches a sensitive
+  keyword is treated as row 4a (checked after the visible strings, before
+  4b). `isSensitiveField` hints are normalized (NFKC + invisible chars +
+  homoglyph folding + identifier split) and `iban` is boundary-checked.
+- **Post-approval re-gate (TOCTOU):** `APPROVE_STEP` passes the approved
+  `{reasonCode, targetLabel}` to `executeCurrentStep`, which re-resolves the
+  target and runs `evaluateApprovedRegate`: target missing/detached →
+  `TARGET_CHANGED` skip; fresh `block` → step blocked (never executed);
+  fresh `require_confirm` with a different reason code or card label → a
+  fresh confirmation card; fresh `allow` or the identical confirmation →
+  execute. The normal (non-approve) path pays no extra round trip.
+- **Origin re-gate:** `session.runOrigin = webOriginForUrl(tab.url)` is the
+  full web origin including port; `hasOriginDrifted(runOrigin, tab.url)`
+  detects scheme/host/port changes. `targetOrigin` remains the port-less
+  Chrome match-pattern origin used by `permissions.contains/request`.
 - `SENSITIVE_VALUE` is the last escalation: it is reached only when the step
   would otherwise be allowed, so it never masks a stronger reason code.
 - Guide mode blocks `click`/`type` unconditionally, and the executor refuses
