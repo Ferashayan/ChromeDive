@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildDialogContext,
   buildTableContext,
   columnLetter,
   describedByLabel,
+  dialogContextFor,
+  dialogNameFor,
   hashSnapshotSignatures,
   shouldSkipHiddenAncestor,
   tableContextForCell,
@@ -128,6 +131,94 @@ describe("describedByLabel (aria-describedby fallback)", () => {
   });
 });
 
+describe("dialog context helpers", () => {
+  it("prefixes 'Dialog: <name>' when there is no existing context", () => {
+    expect(buildDialogContext("Checkout", "")).toBe("Dialog: Checkout");
+    expect(buildDialogContext("  Checkout ", "")).toBe("Dialog: Checkout");
+    expect(buildDialogContext("Checkout")).toBe("Dialog: Checkout");
+  });
+
+  it("returns the existing context unchanged when there is no dialog name", () => {
+    expect(buildDialogContext("", "")).toBe("");
+    expect(buildDialogContext("", "Shipping address")).toBe("Shipping address");
+    expect(dialogContextFor("", "Shipping address")).toBe("Shipping address");
+  });
+
+  it("prefixes when the existing context is just the dialog name", () => {
+    expect(buildDialogContext("Checkout", "Checkout")).toBe("Dialog: Checkout");
+    expect(buildDialogContext("checkout", " Checkout ")).toBe("Dialog: Checkout");
+  });
+
+  it("keeps an already-prefixed context as-is", () => {
+    expect(buildDialogContext("Checkout", "Dialog: Checkout")).toBe("Dialog: Checkout");
+    expect(buildDialogContext("Other", "dialog: Previously opened")).toBe("dialog: Previously opened");
+  });
+
+  it("combines dialog name with a plain existing context when it fits", () => {
+    expect(buildDialogContext("Checkout", "Shipping address")).toBe(
+      "Dialog: Checkout · Shipping address",
+    );
+    expect(dialogContextFor("Checkout", "Shipping address")).toBe(
+      "Dialog: Checkout · Shipping address",
+    );
+  });
+
+  it("prefers a more specific existing context over losing information", () => {
+    // An existing context that already names the dialog is prefixed if it fits.
+    expect(buildDialogContext("SheetDive", "SheetDive · Row 2 · B — Total ($)")).toBe(
+      "Dialog: SheetDive · Row 2 · B — Total ($)",
+    );
+    // A different composite (table/section) context is never truncated by a prefix.
+    expect(buildDialogContext("Expense review", "SheetDive · Row 2 · B — Total ($)")).toBe(
+      "SheetDive · Row 2 · B — Total ($)",
+    );
+    // A combined context that would exceed 60 chars keeps the specific one.
+    const longSpecific = "Shipping ".repeat(7).trim();
+    expect(buildDialogContext("Checkout", longSpecific)).toBe(longSpecific.slice(0, 59) + "…");
+  });
+
+  it("never exceeds 60 characters", () => {
+    expect(buildDialogContext("A".repeat(80), "").length).toBeLessThanOrEqual(60);
+    expect(buildDialogContext("Checkout", "A".repeat(80)).length).toBeLessThanOrEqual(60);
+  });
+
+  it("dialogContextFor is the no-name passthrough of buildDialogContext", () => {
+    expect(dialogContextFor("Checkout")).toBe(buildDialogContext("Checkout"));
+    expect(dialogContextFor("Checkout", "Shipping address")).toBe(
+      buildDialogContext("Checkout", "Shipping address"),
+    );
+  });
+});
+
+describe("dialogNameFor (accessible dialog name)", () => {
+  function fakeDialog(
+    attrs: Record<string, string>,
+    headingText = "",
+  ): Element {
+    return {
+      getAttribute: (name: string) => attrs[name] ?? null,
+      querySelector: (selector: string) =>
+        selector.includes("h1") && headingText ? { innerText: headingText } : null,
+      getRootNode: () => null,
+    } as unknown as Element;
+  }
+
+  it("prefers aria-label over a heading and title", () => {
+    expect(dialogNameFor(fakeDialog({ "aria-label": "Confirm  purchase " }, "Heading"))).toBe(
+      "Confirm purchase",
+    );
+    expect(dialogNameFor(fakeDialog({ title: "Tooltip" }, "Heading"))).toBe("Heading");
+    expect(dialogNameFor(fakeDialog({ title: " Tooltip " }))).toBe("Tooltip");
+    expect(dialogNameFor(fakeDialog({}))).toBe("");
+  });
+
+  it("caps the name at 60 characters", () => {
+    const name = dialogNameFor(fakeDialog({ "aria-label": "A".repeat(120) }));
+    expect(name.length).toBeLessThanOrEqual(60);
+    expect(name.endsWith("…")).toBe(true);
+  });
+});
+
 describe("hashSnapshotSignatures (no-visible-change detection)", () => {
   const base: DomElementSnapshot = {
     id: 1,
@@ -200,6 +291,15 @@ describe("hashSnapshotSignatures (no-visible-change detection)", () => {
     const relabeled = snaps();
     relabeled[2] = { ...button, label: "Saved", text: "Saved" };
     expect(hashSnapshotSignatures(relabeled)).not.toBe(hashSnapshotSignatures(snaps()));
+  });
+
+  it("changes the hash when an element enters or leaves a dialog", () => {
+    const inDialog = snaps();
+    inDialog[2] = { ...button, inDialog: true };
+    expect(hashSnapshotSignatures(inDialog)).not.toBe(hashSnapshotSignatures(snaps()));
+    const explicitFalse = snaps();
+    explicitFalse[2] = { ...button, inDialog: false };
+    expect(hashSnapshotSignatures(explicitFalse)).toBe(hashSnapshotSignatures(snaps()));
   });
 
   it("changes the hash when the element count changes", () => {

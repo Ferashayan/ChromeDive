@@ -216,6 +216,53 @@ describe("TraceSchema per-phase timing", () => {
   });
 });
 
+describe("DomElementSnapshot inDialog flag", () => {
+  const payload = {
+    url: "https://example.com",
+    title: "Example",
+    viewport: { width: 1280, height: 720, scrollX: 0, scrollY: 0 },
+    elements: [] as unknown[],
+    isDelta: false,
+  };
+  const element = {
+    id: 1,
+    role: "button",
+    tag: "button",
+    label: "Pay",
+    text: "Pay",
+    valueMasked: false,
+    disabled: false,
+    rect: { x: 0, y: 0, width: 10, height: 10 },
+  };
+
+  it("accepts elements with and without the optional inDialog flag", () => {
+    expect(DomSnapshotPayloadSchema.safeParse({ ...payload, elements: [element] }).success).toBe(
+      true,
+    );
+    expect(
+      DomSnapshotPayloadSchema.safeParse({
+        ...payload,
+        elements: [{ ...element, inDialog: true }],
+      }).success,
+    ).toBe(true);
+    expect(
+      DomSnapshotPayloadSchema.safeParse({
+        ...payload,
+        elements: [{ ...element, inDialog: false }],
+      }).success,
+    ).toBe(true);
+  });
+
+  it("rejects non-boolean inDialog values", () => {
+    expect(
+      DomSnapshotPayloadSchema.safeParse({
+        ...payload,
+        elements: [{ ...element, inDialog: "yes" }],
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe("nested interactive dedupe (domExtractor)", () => {
   it("skips click-like descendants nested inside another interactive element", () => {
     expect(shouldSkipNestedInteractive("A", true)).toBe(true);

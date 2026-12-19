@@ -271,6 +271,40 @@ describe("prompt construction", () => {
     expect(buildUserPrompt("x", rich, "act")).toContain(text);
   });
 
+  it("serializes inDialog as the G flag and recovers it from the positional line", () => {
+    const inDialog: DomSnapshotPayload = {
+      ...snapshot,
+      elements: [
+        {
+          ...snapshot.elements[1]!,
+          context: "Dialog: Checkout",
+          inDialog: true,
+          inViewport: true,
+        },
+      ],
+    };
+    const lines = serializeDomForPrompt(inDialog).split("\n");
+    expect(lines[2]).toBe(
+      '2|button|button|-|"Add to cart"|"Add to cart"|VG|ctx="Dialog: Checkout"',
+    );
+    const fields = splitPositional(lines[2]!);
+    expect(fields[6]).toBe("VG");
+    expect(fields[6]).toContain("G");
+    expect(fields[7]).toBe('ctx="Dialog: Checkout"');
+    // compactDomForPrompt (and thus hashDomSnapshot) carries the field too.
+    const compact = compactDomForPrompt(inDialog).elements[0]!;
+    expect(compact.inDialog).toBe(true);
+    // Absent / false elements never emit G.
+    expect(serializeDomForPrompt(snapshot).split("\n")[2]).not.toContain("G");
+    const notInDialog = serializeDomForPrompt({
+      ...snapshot,
+      elements: [{ ...snapshot.elements[1]!, inDialog: false }],
+    });
+    expect(notInDialog.split("\n")[2]).not.toContain("G");
+    // The system prompt documents the new flag letter.
+    expect(buildSystemPrompt("act", "en")).toContain("G=inDialog");
+  });
+
   it("round-trips hostile page text through the positional encoding", () => {
     const hostile: DomSnapshotPayload = {
       ...snapshot,

@@ -116,6 +116,90 @@ export function isInsideOverlay(el: Element): boolean {
 }
 
 /* -------------------------------------------------------------------------- */
+/*  Dialog / modal context helpers                                            */
+/* -------------------------------------------------------------------------- */
+
+/** Matches an open native <dialog> or an ARIA dialog/modal container. */
+export const DIALOG_SELECTOR =
+  "dialog[open], [role='dialog'], [role='alertdialog'], [aria-modal='true']";
+export const MAX_DIALOG_CONTEXT_LENGTH = 60;
+
+/** Live: nearest open dialog/modal ancestor of `el` (shadow-aware), or null. */
+export function closestDialog(el: Element): Element | null {
+  return composedClosest(el, DIALOG_SELECTOR);
+}
+
+/**
+ * Live: accessible name of a dialog element, in priority order:
+ * aria-label → aria-labelledby → first heading → title. Collapsed, ≤60 chars.
+ */
+export function dialogNameFor(dialog: Element): string {
+  const ariaLabel = (dialog.getAttribute("aria-label") ?? "").replace(/\s+/g, " ").trim();
+  if (ariaLabel) return truncate(ariaLabel, MAX_DIALOG_CONTEXT_LENGTH);
+  const labelledBy = (dialog.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean);
+  if (labelledBy.length > 0) {
+    const text = labelledBy
+      .map((id) => {
+        const target = getElementByIdInScope(dialog, id);
+        return target ? target.innerText || target.textContent || "" : "";
+      })
+      .join(" ");
+    const cleaned = text.replace(/\s+/g, " ").trim();
+    if (cleaned) return truncate(cleaned, MAX_DIALOG_CONTEXT_LENGTH);
+  }
+  const heading = dialog.querySelector("h1, h2, h3, h4, h5, h6, [role='heading']");
+  if (heading) {
+    const text = (heading as HTMLElement).innerText || heading.textContent || "";
+    const cleaned = text.replace(/\s+/g, " ").trim();
+    if (cleaned) return truncate(cleaned, MAX_DIALOG_CONTEXT_LENGTH);
+  }
+  const title = (dialog.getAttribute("title") ?? "").replace(/\s+/g, " ").trim();
+  return title ? truncate(title, MAX_DIALOG_CONTEXT_LENGTH) : "";
+}
+
+/**
+ * Pure: enrich an element's context with `"Dialog: <name>"` (≤60 chars).
+ *
+ * - No dialog name → existing context unchanged.
+ * - No existing context → `"Dialog: <name>"`.
+ * - Existing context is just the dialog name → `"Dialog: <name>"`.
+ * - Existing context already starts with `"Dialog:"` → unchanged.
+ * - Existing context is a composite (`" · "`, e.g. table cell) or already
+ *   mentions the dialog name → prefixed with `"Dialog: "` when it fits, else
+ *   the more specific existing context wins.
+ * - Otherwise → `"Dialog: <name> · <existing>"` when it fits in 60 chars,
+ *   else the more specific existing context wins.
+ */
+export function buildDialogContext(name: string, existing = ""): string {
+  const dialogName = name.replace(/\s+/g, " ").trim();
+  const prior = existing.replace(/\s+/g, " ").trim();
+  if (!dialogName) return truncate(prior, MAX_DIALOG_CONTEXT_LENGTH);
+  if (!prior) return truncate(`Dialog: ${dialogName}`, MAX_DIALOG_CONTEXT_LENGTH);
+  if (/^dialog:/i.test(prior)) return truncate(prior, MAX_DIALOG_CONTEXT_LENGTH);
+  const lowerPrior = prior.toLowerCase();
+  const lowerName = dialogName.toLowerCase();
+  if (lowerPrior === lowerName) {
+    return truncate(`Dialog: ${prior}`, MAX_DIALOG_CONTEXT_LENGTH);
+  }
+  if (lowerPrior.includes(lowerName)) {
+    const prefixed = `Dialog: ${prior}`;
+    return prefixed.length <= MAX_DIALOG_CONTEXT_LENGTH
+      ? prefixed
+      : truncate(prior, MAX_DIALOG_CONTEXT_LENGTH);
+  }
+  if (prior.includes(" · ")) return truncate(prior, MAX_DIALOG_CONTEXT_LENGTH);
+  const combined = `Dialog: ${dialogName} · ${prior}`;
+  return combined.length <= MAX_DIALOG_CONTEXT_LENGTH
+    ? combined
+    : truncate(prior, MAX_DIALOG_CONTEXT_LENGTH);
+}
+
+/** Pure: dialog context for an element given its dialog's name and existing context. */
+export function dialogContextFor(dialogName: string, existing = ""): string {
+  return dialogName ? buildDialogContext(dialogName, existing) : existing;
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Pure label / table-context helpers                                        */
 /* -------------------------------------------------------------------------- */
 
@@ -451,9 +535,13 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     const ariaChecked = el.getAttribute("aria-checked");
     if (ariaChecked === "true" || ariaChecked === "false") snapshot.checked = ariaChecked === "true";
   }
+  const dialog = composedClosest(el, DIALOG_SELECTOR);
+  const dialogName = dialog ? dialogNameFor(dialog) : "";
   let context = nearbyContext(el);
   if (!context) context = tableContextForElement(el);
+  if (dialog) context = dialogContextFor(dialogName, context);
   if (context) snapshot.context = context;
+  if (dialog) snapshot.inDialog = true;
   const r = snapshot.rect;
   snapshot.inViewport = r.y + r.height > 0 && r.x + r.width > 0 && r.y < window.innerHeight && r.x < window.innerWidth;
   return snapshot;
@@ -462,7 +550,10 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
 /** Resolve an id within the element's own tree (document or shadow root). */
 function getElementByIdInScope(el: Element, id: string): HTMLElement | null {
   const root = el.getRootNode();
-  if (root instanceof ShadowRoot || root instanceof Document) {
+  if (typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot) {
+    return root.getElementById(id) as HTMLElement | null;
+  }
+  if (typeof Document !== "undefined" && root instanceof Document) {
     return root.getElementById(id) as HTMLElement | null;
   }
   return null;
@@ -576,6 +667,7 @@ function signatureOf(snapshot: DomElementSnapshot): string {
     snapshot.checked ?? "",
     snapshot.selectedOption ?? "",
     (snapshot.options ?? []).join("|"),
+    snapshot.inDialog ?? false,
   ]);
 }
 

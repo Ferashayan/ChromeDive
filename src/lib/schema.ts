@@ -67,6 +67,8 @@ export const DomElementSnapshotSchema = z.strictObject({
   selectedOption: z.string().max(60).optional(),
   /** Nearest enclosing section/form heading or legend, for disambiguation. */
   context: z.string().max(60).optional(),
+  /** True when the element sits inside an open dialog / modal container. */
+  inDialog: z.boolean().optional(),
   /** Whether the element's rect intersects the viewport at snapshot time. */
   inViewport: z.boolean().optional(),
   rect: RectSchema,
