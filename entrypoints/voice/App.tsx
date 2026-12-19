@@ -11,6 +11,7 @@ import {
   type Settings,
 } from "@lib/schema";
 import { mergeTranscript } from "@lib/voice";
+import { PauseActController } from "@lib/voicePauseAct";
 import type {
   SpeechRecognitionAvailability,
   SpeechRecognitionCtor,
@@ -27,7 +28,6 @@ import type {
 
 const MAX_RESTARTS = 3;
 const RESTART_BACKOFF_MS = 250;
-const PAUSE_ACT_MS = 500;
 const MAX_LENGTH = 1000;
 
 type VoiceState = "idle" | "listening" | "denied" | "error" | "unsupported" | "localUnavailable" | "exhausted";
@@ -83,9 +83,6 @@ export default function VoiceApp() {
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const wantListeningRef = useRef(false);
   const committedRef = useRef("");
-  const liveCandidateRef = useRef("");
-  const liveSubmittedRef = useRef("");
-  const pauseTimerRef = useRef<number | null>(null);
   const restartTimerRef = useRef<number | null>(null);
   const restartsRef = useRef(0);
   const liveLoopRef = useRef(true);
@@ -106,6 +103,18 @@ export default function VoiceApp() {
     : false;
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const submitRef = useRef<(text: string) => void>(() => {});
+
+  /** Live voice: pause-act scheduler (pure logic shared with the Side Panel). */
+  const pauseAct = useMemo(
+    () =>
+      new PauseActController({
+        isActive: () => wantListeningRef.current,
+        isBusy: () => busyRef.current,
+        onSubmit: (text) => submitRef.current(text),
+      }),
+    [],
+  );
 
   const send = useCallback((msg: unknown) => {
     void browser.runtime.sendMessage(msg).catch(() => {});
@@ -118,13 +127,6 @@ export default function VoiceApp() {
     [send],
   );
 
-  const clearPause = useCallback(() => {
-    if (pauseTimerRef.current !== null) {
-      window.clearTimeout(pauseTimerRef.current);
-      pauseTimerRef.current = null;
-    }
-  }, []);
-
   const clearRestart = useCallback(() => {
     if (restartTimerRef.current !== null) {
       window.clearTimeout(restartTimerRef.current);
@@ -134,7 +136,7 @@ export default function VoiceApp() {
 
   const hardStop = useCallback(() => {
     wantListeningRef.current = false;
-    clearPause();
+    pauseAct.cancel();
     clearRestart();
     const rec = recognitionRef.current;
     recognitionRef.current = null;
@@ -144,7 +146,7 @@ export default function VoiceApp() {
       /* already ended */
     }
     setInterim("");
-  }, [clearPause, clearRestart]);
+  }, [clearRestart, pauseAct]);
 
   const submit = useCallback(
     (text: string) => {
@@ -157,6 +159,7 @@ export default function VoiceApp() {
     },
     [hardStop, reportVoice, send],
   );
+  submitRef.current = submit;
 
   const startRecognition = useCallback(() => {
     const Ctor: SpeechRecognitionCtor | undefined =
@@ -192,21 +195,20 @@ export default function VoiceApp() {
       });
       setInterim(merged.interim);
       setPrompt(merged.prompt);
-      liveCandidateRef.current = merged.prompt;
       reportVoice(true, merged.prompt);
-      // Live voice: act on a ~1 s pause while speaking (no tap needed).
+      // Live voice: act on a short pause while speaking (no tap needed). The
+      // pure PauseActController owns the debounce (shorter on engine-final
+      // results and session end, longer for mid-phrase/number tails).
       if (settingsRef.current.voicePauseAct && wantListeningRef.current && (finals || interimText)) {
-        clearPause();
-        pauseTimerRef.current = window.setTimeout(() => {
-          pauseTimerRef.current = null;
-          if (!wantListeningRef.current || busyRef.current) return;
-          const text = liveCandidateRef.current.trim();
-          const words = text.split(/\s+/).filter(Boolean).length;
-          if (words >= 2 && text !== liveSubmittedRef.current) {
-            liveSubmittedRef.current = text;
-            submit(text);
-          }
-        }, PAUSE_ACT_MS);
+        // The candidate is the FULL visible transcript (finalized + interim),
+        // normalized exactly as a session end would commit it. `merged.prompt`
+        // alone excludes interim words, so interim-only speech (before the
+        // engine finalizes) could never be acted on.
+        const live = mergeTranscript("", committedRef.current, interimText, finals, {
+          finalize: true,
+          maxLength: MAX_LENGTH,
+        });
+        pauseAct.onResult(live.prompt, Boolean(finals));
       }
     };
 
@@ -244,6 +246,10 @@ export default function VoiceApp() {
         reportVoice(false, "");
         return;
       }
+      // The recognizer ended the session (continuous=false = end of utterance)
+      // while the user still wants to listen: let a pending pause-act fire
+      // after the short end-of-speech delay instead of waiting out the full one.
+      if (hadSpeech && settingsRef.current.voicePauseAct) pauseAct.onSessionEnd(merged.prompt);
       if (restartsRef.current >= MAX_RESTARTS) {
         wantListeningRef.current = false;
         setVoiceState("exhausted");
@@ -295,25 +301,24 @@ export default function VoiceApp() {
       }
     };
     void begin();
-  }, [clearPause, clearRestart, reportVoice, submit]);
+  }, [clearRestart, pauseAct, reportVoice]);
 
   const startListening = useCallback(() => {
     if (wantListeningRef.current) return;
     committedRef.current = "";
-    liveCandidateRef.current = "";
-    liveSubmittedRef.current = "";
+    pauseAct.reset();
     restartsRef.current = 0;
     wantListeningRef.current = true;
     setInterim("");
     setVoiceState("listening");
     reportVoice(true, promptRef.current);
     startRecognition();
-  }, [reportVoice, startRecognition]);
+  }, [pauseAct, reportVoice, startRecognition]);
 
   const stopListening = useCallback(
     (closeEngine = false) => {
       wantListeningRef.current = false;
-      clearPause();
+      pauseAct.cancel();
       clearRestart();
       const rec = recognitionRef.current;
       if (rec) {
@@ -330,7 +335,7 @@ export default function VoiceApp() {
       // user ends voice so no stray tab stays around (the orb recreates it).
       if (closeEngine) window.setTimeout(() => window.close(), 250);
     },
-    [clearPause, clearRestart, reportVoice],
+    [clearRestart, pauseAct, reportVoice],
   );
 
   /* ------------------------------ lifecycle ------------------------------ */
@@ -348,7 +353,7 @@ export default function VoiceApp() {
     })();
     return () => {
       wantListeningRef.current = false;
-      clearPause();
+      pauseAct.cancel();
       clearRestart();
       try {
         recognitionRef.current?.abort();
@@ -358,7 +363,7 @@ export default function VoiceApp() {
       recognitionRef.current = null;
       reportVoice(false, "");
     };
-  }, [clearPause, clearRestart, reportVoice, send, startListening]);
+  }, [clearRestart, pauseAct, reportVoice, send, startListening]);
 
   useEffect(() => {
     const onMessage = (raw: unknown) => {
@@ -385,14 +390,14 @@ export default function VoiceApp() {
       const timer = window.setTimeout(() => {
         if (liveLoopRef.current && !busyRef.current && !wantListeningRef.current) {
           committedRef.current = "";
-          liveSubmittedRef.current = "";
+          pauseAct.reset();
           setPrompt("");
           startListening();
         }
       }, 300);
       return () => window.clearTimeout(timer);
     }
-  }, [busy, startListening]);
+  }, [busy, pauseAct, startListening]);
 
   const listening = voiceState === "listening";
   const pending = snapshot?.state === "AWAITING_CONFIRM" && snapshot.pendingConfirm !== null;
