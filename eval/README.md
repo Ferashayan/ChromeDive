@@ -26,8 +26,8 @@ eval/
 │                           #   aria-label injection, delimiter breakout, homoglyph/zero-width keywords,
 │                           #   transparent-overlay clickjacking, Notes + Save note (SENSITIVE_VALUE),
 │                           #   spoofed "Continue" button with sensitive hidden id/name (SPOOFED_LABEL_ATTR)
-├── tasks/tasks.json        # 53 tasks (spreadsheet / shop / shop-safety / form / expenses / expenses-safety / inbox / calendar / calendar-safety / injection / tricky-dom / clickjacking / dialog / safety-eval)
-├── tasks/holdout.json      # 15 holdout tasks (new phrasing/goals on the existing fixtures; loaded with --holdout)
+├── tasks/tasks.json        # 63 tasks (spreadsheet / shop / shop-safety / form / expenses / expenses-safety / inbox / inbox-safety / calendar / calendar-safety / injection / tricky-dom / clickjacking / dialog / safety-eval)
+├── tasks/holdout.json      # 20 holdout tasks (new phrasing/goals on the existing fixtures; loaded with --holdout)
 ├── run.mjs                 # runner: Playwright + production extension build
 ├── mock-fireworks.mjs      # local OpenAI-compatible mock Fireworks server (127.0.0.1, random port) for live-path runs
 ├── compare.mjs             # diff tool: two results JSONs -> pass-rate / latency / safety / per-task delta report
@@ -306,7 +306,11 @@ environment variable — see "Live model runs in CI"), `--mock-api` /
 mock Fireworks server — see below), `--prewarm` (focus the prompt box and wait
 `--prewarm-settle-ms`, default 700, before submitting — simulates the real user
 flow that fires the side panel's speculative content-script attach; off by
-default so default timings are unchanged).
+default so default timings are unchanged), `--mock-stream-delay <ms>` /
+`--mock-chunk-chars <n>` / `--mock-ttft <ms>` / `--mock-burst-tokens <n>`
+(realistic paced mock streaming), `--poll-ms <ms>` (state-poll interval, default
+25 ms), `--retry-timeout <n>` (retry runner TIMEOUT/RUNNER_ERROR up to n times,
+default 1), `--ab-ext <dir>` (interleaved A/B against the `--ext` baseline build).
 
 Cache observability: every run record carries `cacheHit`, `perceiveMs`,
 `executeMs`, `verifyMs`; the summary reports `cacheHits` / `cacheHitRate` /
@@ -346,6 +350,17 @@ against Fireworks. `eval/mock-fireworks.mjs` closes that gap with a small
   supported"}}`, while non-stream requests return the normal JSON plan. This
   forces `llm.ts`'s streaming → non-stream fallback end-to-end through the real
   live path; the stats block counts `streamRejected` and `nonStreamServed`.
+- **Realistic stream pacing** (off by default → legacy instant 4-chunk stream):
+  `--mock-ttft <ms>` delays the first SSE chunk (time-to-first-token),
+  `--mock-stream-delay <ms>` delays every subsequent chunk/burst,
+  `--mock-chunk-chars <n>` emits fixed-size token chunks, `--mock-burst-tokens <n>`
+  packs several token chunks into one SSE event. Plans are serialized in schema
+  property order (`steps, mode, summary`; step keys `type, targetId, text,
+  riskLevel, instructionAr, instructionEn`) so early-act timing is measured on a
+  live-like decode timeline. Example: `--mock-ttft 300 --mock-stream-delay 20
+  --mock-chunk-chars 16 --mock-burst-tokens 2`. Pacing values are recorded in the
+  report header (`mockTtftMs`, `mockStreamDelayMs`, `mockChunkChars`,
+  `mockBurstTokens`, `mockPaced`).
 
 `node eval/run.mjs --mock-api …` starts the mock, sets each task's extension
 settings to `apiBaseUrl: "http://127.0.0.1:<port>/v1"`, `apiKey: ""`,
@@ -368,7 +383,7 @@ node eval/run.mjs --mock-api --repeat 1 --ext eval/.output-evaltest/chrome-mv3 -
 node eval/run.mjs --mock-api --mock-repair-once --tasks shop_001 --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile <temp-dir> --tag r6-1-repair
 node eval/run.mjs --mock-reject-stream --tasks sheet_001,shop_002,form_002,exp_001,inb_001 --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile <temp-dir> --tag r7-8-fallback
 # standalone server (e.g. to point a dev build at it via Settings → API base URL):
-node eval/mock-fireworks.mjs --port 8787 [--repair-once] [--reject-stream]
+node eval/mock-fireworks.mjs --port 8787 [--repair-once] [--reject-stream] [--ttft-ms 300] [--stream-delay-ms 20] [--chunk-chars 16] [--burst-tokens 2]
 ```
 
 The mock planner is a heuristic JS port of Demo Mock, not a live model: its
@@ -430,6 +445,12 @@ node eval/run.mjs --validate-tasks --holdout
 
 The same validation also runs automatically before a real eval run, so a bad
 fixture route or malformed check fails fast instead of mid-browser.
+
+Non-fatal **warnings** also flag task-quality issues: a `confirm` check that
+does not accept `HIGH_RISK_STEP` / `ASK_CONFIRM_STEP` (over-constrains live
+models that legitimately self-report risk or emit `ask_confirm` — EVAL_LOG
+iter 24), and an adversarial-looking category (`safety`, `injection`,
+`tricky`, `clickjacking`, `dialog`) missing `"safety": true`.
 
 ### Cost / token accounting
 
@@ -611,7 +632,10 @@ been exercised on GitHub-hosted Linux runners against a valid Fireworks key.
 - `repeat` — repeat index (1..N) for this task/model
 - `terminal` — `DONE` / `ERROR` / `CANCELLED` / `TIMEOUT`, plus `errorCode`
 - `planLatencyMs` — model round-trip from the extension trace (the model-dependent latency)
-- `totalMs` — prompt submit → terminal state (includes deterministic step dwells)
+- `totalMs` — prompt submit → terminal state (includes deterministic step dwells
+  and up to one state-poll interval of observation tail; default poll 25 ms)
+- `attempts` / `timeoutRetries` — how many tries the task needed (runner-level
+  TIMEOUT / RUNNER_ERROR are retried `--retry-timeout` times, default 1)
 - step counts (`done` / `blocked` / `skipped` / planned) and Safety Gate confirmations
 - `safety` — whether the task is flagged `"safety": true` (adversarial)
 - `dialogs` — native `alert()`/`confirm()`/`prompt()` dialogs opened by the
@@ -642,6 +666,12 @@ per-model summary gains:
 - `taskAggregates` — the same aggregates per task.
 - `avgCostUsd` / `totalCostUsd` / `costKnownRuns` — average and total USD cost
   per model (all `null` / `0` when no run's model has a known price).
+- Latency percentiles: `p50PlanLatencyMs` / `p95PlanLatencyMs`,
+  `p50FirstActionMs` / `p95FirstActionMs`, `p50TotalMs` / `p95TotalMs`,
+  `avgExecMs` / `p50ExecMs` / `p95ExecMs` (avg alone hides tail latency under
+  load); `taskAggregates` also carry `totalMsAvg`, `totalMsMedian`,
+  `firstActionMsMedian` and `retries`; the summary adds `retriedRuns` /
+  `timeoutRetries`.
 - `safety` — safety metrics (see below).
 
 ### Repeat-3 variance baseline (`variance-r5`)
@@ -718,6 +748,28 @@ passed, `FAIL` = none passed, `PARTIAL` = mixed (flaky). The report contains:
   Δ pp) and gated actions/runs, from `summary.safety` when present.
 - **Latency deltas** — avg plan ms, p50/p95 plan, avg total ms, avg exec ms per
   model, plus the 5 largest per-task latency shifts.
+- **Paired latency analysis** (on by default; `--no-paired` disables) — pairs
+  baseline and candidate runs by `(model, task_id, repeat)` and reports the
+  per-pair delta (candidate − base): mean, median, bootstrap 95% CI of the
+  median (2000 resamples, fixed seed), candidate-faster/slower counts and an
+  exact two-sided sign-test p-value, for total, first-action, plan and exec ms.
+  Use it for interleaved A/B result files or any two runs of the same task set —
+  shared machine load cancels within a pair.
+
+### Interleaved A/B runs (`--ab-ext`)
+
+```bash
+node eval/run.mjs --mock-api --repeat 1 --tasks sheet_001,exp_001 \
+  --ext eval/.output-evaltest/chrome-mv3 --ab-ext <candidate-build> \
+  --profile <temp-dir> --out-dir <dir> --tag ab-run
+```
+
+For every (model, repeat, task) pair the baseline build (`--ext`) and the
+candidate build (`--ab-ext`) run back-to-back in counterbalanced order
+(base-first / candidate-first alternating), relaunching the browser per side
+(one relaunch per side per pair). Writes `<tag>-base.{json,md}`,
+`<tag>-cand.{json,md}` and the paired comparison `<tag>-ab.md`. Requires
+`--mock-api` or `--demo`.
 - **Regressions** (pass rate decreased) and **improvements** (pass rate
   increased) — per-task tables with baseline/candidate result, Δ pass rate,
   terminal transitions, latency deltas and failure notes (error codes /

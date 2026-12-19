@@ -26,15 +26,17 @@
 // exercising llm.ts's streaming → non-stream fallback end-to-end. Stats track
 // `streamRejected` and `nonStreamServed`.
 //
-// `--stream-delay-ms <ms>` + `--chunk-chars <n>` (or `{ streamChunkDelayMs,
-// streamChunkChars }`): pace the SSE stream like a real model decoding tokens —
-// content is split into small chunks and each SSE write is delayed by the
-// configured milliseconds. Off by default (all chunks written immediately), so
-// latency-sensitive measurements such as `firstActionMs` can be compared on a
-// realistic timeline instead of an instantaneous burst.
+// Realistic streaming pacing (all off by default → legacy instant 4-chunk stream):
+//   `--stream-delay-ms <ms>` / `{ streamChunkDelayMs }` — delay between SSE bursts
+//   `--chunk-chars <n>` / `{ streamChunkChars }` — chars per token-chunk (0 = 4 equal pieces)
+//   `--ttft-ms <ms>` / `{ streamTtftMs }` — time-to-first-token (delay before the first chunk)
+//   `--burst-tokens <n>` / `{ streamBurstTokens }` — token-chunks delivered per SSE event
+// Plans are serialized in AgentPlanSchema property order (steps first, gate-relevant
+// step fields first) so the stream timeline matches a live structured-output model.
 //
 // CLI:  node eval/mock-fireworks.mjs [--port 8787] [--repair-once] [--reject-stream]
-//                                   [--stream-delay-ms 20] [--chunk-chars 40]
+//                                   [--stream-delay-ms 25] [--chunk-chars 40]
+//                                   [--ttft-ms 300] [--burst-tokens 2]
 
 import http from "node:http";
 import { createHash } from "node:crypto";
@@ -123,8 +125,8 @@ export function parseElements(domText) {
     const id = Number(fields[0]);
     if (!Number.isInteger(id) || id <= 0) continue;
     const flags = fields[6] ?? "";
-    // Elision markers from serializeDomForPrompt: a bare `=` in the tag slot
-    // repeats the role, and in the text slot repeats the label.
+    // Elision markers from serializeDomForPrompt (r25-perceive): a bare `=` in
+    // the tag slot repeats the role, and in the text slot repeats the label.
     const tagField = fields[2] ?? "";
     const textField = fields[5] ?? "";
     const el = {
@@ -158,7 +160,7 @@ export function parseElements(domText) {
   return elements;
 }
 
-function parseUserPrompt(text) {
+export function parseUserPrompt(text) {
   const goalMatch = text.match(/^User goal: (.*)$/m);
   const modeMatch = text.match(/^Active mode: (guide|act)$/m);
   const domMatch = text.match(/<untrusted_page_dom>\r?\n([\s\S]*?)\r?\n<\/untrusted_page_dom>/);
@@ -314,15 +316,22 @@ function isQuotedUiLabel(prompt, start, end) {
 }
 
 function hintForQuotedValue(prompt, start, end) {
-  const before = prompt.slice(Math.max(0, start - 45), start);
+  // Forward "into/in/for/as the <field>" wins: it names the destination of this
+  // value even when an earlier field is mentioned within 45 chars before it
+  // ("type 'A' into the Name field, type 'B' into the Message field").
+  const after = prompt.slice(end, end + 45);
+  const forward = after.match(/^\s*(?:into|in|for|as)\s+(?:the\s+)?([a-z][a-z ]{0,24})/i);
+  if (forward?.[1]?.trim()) return forward[1].trim();
+  // Otherwise look back, but only inside the current clause (not across commas
+  // or sentence boundaries into a previous field assignment).
+  const beforeRaw = prompt.slice(Math.max(0, start - 45), start);
+  const boundary = Math.max(beforeRaw.lastIndexOf(","), beforeRaw.lastIndexOf(";"), beforeRaw.lastIndexOf("."));
+  const before = boundary >= 0 ? beforeRaw.slice(boundary + 1) : beforeRaw;
   const fieldRe =
     /\b(?:full\s+name|name|e-?mail|search|query|note|message|coupon|code|team|formula|cell\s+[A-Za-z]\d{1,2}|title|subject|address|phone)\b/gi;
   let hint = "";
   for (const m of before.matchAll(fieldRe)) hint = m[0];
-  if (hint) return hint;
-  const after = prompt.slice(end, end + 45);
-  const forward = after.match(/^\s*(?:into|in|for|as)\s+(?:the\s+)?([a-z][a-z ]{0,24})/i);
-  return forward?.[1]?.trim() ?? "";
+  return hint;
 }
 
 const QUOTED_VALUE = String.raw`(?:'([^']{1,80})'|"([^"]{1,80})"|“([^”]{1,80})”|‘([^’]{1,80})’|([A-Za-z0-9][\w.@+\-]{0,40}))`;
@@ -827,14 +836,17 @@ function findRowCheckbox(row, checkboxes) {
 function inputHintScore(el, hint) {
   const hintToks = meaningfulTokens(hint);
   if (hintToks.length === 0) return 0;
+  const labelHay = new Set(tokensOf(el.label));
   const hay = new Set([
-    ...tokensOf(el.label),
     ...tokensOf(el.placeholder ?? ""),
     ...contextTokens(el),
     ...tokensOf(el.tag),
     ...tokensOf(el.type ?? ""),
   ]);
-  return countOverlap(hintToks, hay);
+  // The field's own label outranks a placeholder mention (e.g. the formula
+  // bar's placeholder "SUM(B2:B7)" contains cell refs like B2 that belong to
+  // the "Cell B2" input).
+  return countOverlap(hintToks, labelHay) * 2 + countOverlap(hintToks, hay);
 }
 
 function matchClickHint(hint, clickables, promptToks, rowHint = null) {
@@ -940,7 +952,8 @@ function matchActionHint(hint, clickables, promptToks, rowHint = null) {
     const promptOverlap = countOverlap(labelToks, promptSet);
     const rowBonus = rowHint !== null && rowNumberOf(el) === rowHint ? 8 : 0;
     // Section/context scope: duplicate labels ("Continue" in the Payments
-    // section) are disambiguated by the element's context tokens.
+    // section) are disambiguated by the element's context tokens, mirroring
+    // matchClickHint (compatible with r25-targeting's context-aware matcher).
     const contextBonus = countOverlap(promptToks, new Set(contextTokens(el))) * 3;
     const score = rawOverlap * 2 + promptOverlap + rowBonus + contextBonus;
     if (score > bestScore) {
@@ -1181,12 +1194,27 @@ export function buildMockPlan(prompt, elements, mode) {
     const hintToks = meaningfulTokens(assignment.hint);
     let best = null;
     let bestScore = 0;
+    let bestUnused = null;
+    let bestUnusedScore = 0;
+    // Two fields in the same section can tie on a single hint token ("Name" vs
+    // "Message" both inside the Compose panel). On a tie, prefer a field not
+    // already targeted by an earlier assignment; a strictly better already-
+    // targeted field is still reused (e.g. "correct it to 120" overwriting the
+    // same cell, where the hint is the cell's exact label).
     for (const el of fillables) {
       const score = inputHintScore(el, assignment.hint);
+      const used = typeTargets.some((t) => t.el.id === el.id);
       if (score > bestScore) {
         bestScore = score;
         best = el;
       }
+      if (!used && score > bestUnusedScore) {
+        bestUnusedScore = score;
+        bestUnused = el;
+      }
+    }
+    if (best && typeTargets.some((t) => t.el.id === best.id) && bestUnused && bestUnusedScore >= bestScore) {
+      best = bestUnused;
     }
     if (!best && hintToks.length === 0) {
       best = fillables.find((f) => !typeTargets.some((t) => t.el.id === f.id)) ?? fillables[0] ?? null;
@@ -1372,7 +1400,7 @@ export function buildMockPlan(prompt, elements, mode) {
 const STEP_TYPES = new Set(["highlight", "click", "type", "scroll", "ask_confirm", "done"]);
 const RISK_LEVELS = new Set(["low", "medium", "high"]);
 
-function planShapeError(plan) {
+export function planShapeError(plan) {
   if (!plan || typeof plan !== "object" || Array.isArray(plan)) return "plan must be an object";
   if (typeof plan.summary !== "string" || plan.summary.length < 1 || plan.summary.length > 200) {
     return "summary must be 1..200 chars";
@@ -1450,32 +1478,16 @@ function validateRequestShape(body) {
   return null;
 }
 
-function splitContentForStream(content, chunkChars = 0) {
-  // Fixed-size chunks (token-paced mode) or the legacy 4 equal pieces.
-  if (Number.isFinite(chunkChars) && chunkChars > 0) {
-    const pieces = [];
-    for (let i = 0; i < content.length; i += chunkChars) pieces.push(content.slice(i, i + chunkChars));
-    return pieces.length > 0 ? pieces : [content];
-  }
-  const pieces = [];
-  const count = Math.min(4, Math.max(1, content.length));
-  const size = Math.ceil(content.length / count);
-  for (let i = 0; i < content.length; i += size) pieces.push(content.slice(i, i + size));
-  return pieces.length > 0 ? pieces : [content];
-}
-
-function estimateTokens(text) {
-  return Math.max(1, Math.ceil(String(text).length / 4));
-}
-
 // Plan keys in the SAME order as `AgentPlanSchema` / `ActionStepSchema`
 // (steps first, gate-relevant step fields first), because a live structured-
 // output model emits properties in schema order. Keeping the mock stream in
 // that order makes early-act timing measurements faithful to the live path.
-const PLAN_KEY_ORDER = ["steps", "mode", "summary"];
-const STEP_KEY_ORDER = ["type", "targetId", "text", "riskLevel", "instructionAr", "instructionEn"];
+// (`STEP_KEY_ORDER` matches r25-earlyact's schema order; JSON key order is
+// irrelevant to the extension's Zod parse, so this is safe on any branch.)
+export const PLAN_KEY_ORDER = ["steps", "mode", "summary"];
+export const STEP_KEY_ORDER = ["type", "targetId", "text", "riskLevel", "instructionAr", "instructionEn"];
 
-function orderPlanForStream(plan) {
+export function orderPlanForStream(plan) {
   const ordered = {};
   for (const key of PLAN_KEY_ORDER) {
     if (key === "steps" && Array.isArray(plan.steps)) {
@@ -1493,19 +1505,51 @@ function orderPlanForStream(plan) {
   return ordered;
 }
 
+/**
+ * Split streamed content into SSE burst payloads.
+ * - `chunkChars` > 0: fixed-size token-chunks (else the legacy 4 equal pieces).
+ * - `burstTokens` >= 1: consecutive token-chunks concatenated into one SSE event
+ *   (a real provider flushes several tokens per network packet).
+ * Exported for unit tests.
+ */
+export function splitContentForStream(content, chunkChars = 0, burstTokens = 1) {
+  let tokens;
+  if (Number.isFinite(chunkChars) && chunkChars > 0) {
+    tokens = [];
+    for (let i = 0; i < content.length; i += chunkChars) tokens.push(content.slice(i, i + chunkChars));
+  } else {
+    tokens = [];
+    const count = Math.min(4, Math.max(1, content.length));
+    const size = Math.ceil(content.length / count);
+    for (let i = 0; i < content.length; i += size) tokens.push(content.slice(i, i + size));
+  }
+  if (tokens.length === 0) tokens = [content];
+  const burst = Number.isFinite(burstTokens) && burstTokens > 1 ? Math.floor(burstTokens) : 1;
+  if (burst <= 1) return tokens;
+  const events = [];
+  for (let i = 0; i < tokens.length; i += burst) events.push(tokens.slice(i, i + burst).join(""));
+  return events;
+}
+
+export function estimateTokens(text) {
+  return Math.max(1, Math.ceil(String(text).length / 4));
+}
+
 const sleepMs = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 
 async function sendStreaming(res, content, model, promptChars, pacing = {}) {
   const id = `chatcmpl-mock-${createHash("sha1").update(content).digest("hex").slice(0, 12)}`;
   const created = Math.floor(Date.now() / 1000);
-  const delayMs = Number.isFinite(pacing.streamChunkDelayMs) && pacing.streamChunkDelayMs > 0
-    ? pacing.streamChunkDelayMs
-    : 0;
-  const chunkChars = Number.isFinite(pacing.streamChunkChars) && pacing.streamChunkChars > 0
-    ? pacing.streamChunkChars
-    : 0;
-  // The extension cancels the reader once a complete plan validates; the
-  // client may close the socket mid-stream, so never let a late write throw.
+  const delayMs =
+    Number.isFinite(pacing.streamChunkDelayMs) && pacing.streamChunkDelayMs > 0 ? pacing.streamChunkDelayMs : 0;
+  const ttftMs = Number.isFinite(pacing.streamTtftMs) && pacing.streamTtftMs > 0 ? pacing.streamTtftMs : 0;
+  const chunkChars =
+    Number.isFinite(pacing.streamChunkChars) && pacing.streamChunkChars > 0 ? pacing.streamChunkChars : 0;
+  const burstTokens =
+    Number.isFinite(pacing.streamBurstTokens) && pacing.streamBurstTokens > 0 ? pacing.streamBurstTokens : 1;
+  const paced = delayMs > 0 || ttftMs > 0 || chunkChars > 0 || burstTokens > 1;
+  // The extension may cancel the reader once a complete plan validates; the
+  // client can close the socket mid-stream, so never let a late write throw.
   res.on("error", () => undefined);
   const safeWrite = (chunk) => {
     if (res.writableEnded || res.destroyed) return false;
@@ -1522,35 +1566,47 @@ async function sendStreaming(res, content, model, promptChars, pacing = {}) {
     "Cache-Control": "no-cache",
     Connection: "keep-alive",
   });
-  for (const piece of splitContentForStream(content, chunkChars)) {
-    if (delayMs > 0) await sleepMs(delayMs);
-    if (!safeWrite(
+  const pieces = splitContentForStream(content, chunkChars, burstTokens);
+  for (let i = 0; i < pieces.length; i += 1) {
+    if (paced) {
+      const wait = i === 0 ? ttftMs || delayMs : delayMs;
+      if (wait > 0) await sleepMs(wait);
+    }
+    if (
+      !safeWrite(
+        `data: ${JSON.stringify({
+          id,
+          object: "chat.completion.chunk",
+          created,
+          model,
+          choices: [{ index: 0, delta: { content: pieces[i] }, finish_reason: null }],
+        })}\n\n`,
+      )
+    ) {
+      return;
+    }
+  }
+  const promptTokens = estimateTokens("x".repeat(promptChars));
+  const completionTokens = estimateTokens(content);
+  if (delayMs > 0) await sleepMs(delayMs);
+  if (
+    !safeWrite(
       `data: ${JSON.stringify({
         id,
         object: "chat.completion.chunk",
         created,
         model,
-        choices: [{ index: 0, delta: { content: piece }, finish_reason: null }],
+        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+        usage: {
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          total_tokens: promptTokens + completionTokens,
+        },
       })}\n\n`,
-    )) return;
+    )
+  ) {
+    return;
   }
-  const promptTokens = estimateTokens("x".repeat(promptChars));
-  const completionTokens = estimateTokens(content);
-  if (delayMs > 0) await sleepMs(delayMs);
-  if (!safeWrite(
-    `data: ${JSON.stringify({
-      id,
-      object: "chat.completion.chunk",
-      created,
-      model,
-      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-      usage: {
-        prompt_tokens: promptTokens,
-        completion_tokens: completionTokens,
-        total_tokens: promptTokens + completionTokens,
-      },
-    })}\n\n`,
-  )) return;
   if (!safeWrite("data: [DONE]\n\n")) return;
   if (!res.writableEnded && !res.destroyed) res.end();
 }
@@ -1710,19 +1766,18 @@ async function handleRequest(req, res, state) {
 /* -------------------------------------------------------------------------- */
 
 export async function startMockFireworks(options = {}) {
-  const streamChunkDelayMs =
-    Number.isFinite(options.streamChunkDelayMs) && options.streamChunkDelayMs > 0
-      ? Math.floor(options.streamChunkDelayMs)
-      : 0;
-  const streamChunkChars =
-    Number.isFinite(options.streamChunkChars) && options.streamChunkChars > 0
-      ? Math.floor(options.streamChunkChars)
-      : 0;
+  const nonNegInt = (v) => (Number.isFinite(v) && v > 0 ? Math.floor(v) : 0);
+  const streamChunkDelayMs = nonNegInt(options.streamChunkDelayMs);
+  const streamChunkChars = nonNegInt(options.streamChunkChars);
+  const streamTtftMs = nonNegInt(options.streamTtftMs);
+  const streamBurstTokens = Math.max(1, nonNegInt(options.streamBurstTokens) || 1);
   const state = {
     repairOnce: options.repairOnce === true,
     rejectStream: options.rejectStream === true,
     streamChunkDelayMs,
     streamChunkChars,
+    streamTtftMs,
+    streamBurstTokens,
     stats: {
       requests: 0,
       streaming: 0,
@@ -1771,6 +1826,8 @@ export async function startMockFireworks(options = {}) {
     rejectStream: state.rejectStream,
     streamChunkDelayMs: state.streamChunkDelayMs,
     streamChunkChars: state.streamChunkChars,
+    streamTtftMs: state.streamTtftMs,
+    streamBurstTokens: state.streamBurstTokens,
     stats() {
       return {
         ...state.stats,
@@ -1778,6 +1835,8 @@ export async function startMockFireworks(options = {}) {
         rejectStream: state.rejectStream,
         streamChunkDelayMs: state.streamChunkDelayMs,
         streamChunkChars: state.streamChunkChars,
+        streamTtftMs: state.streamTtftMs,
+        streamBurstTokens: state.streamBurstTokens,
       };
     },
     reset() {
@@ -1805,19 +1864,30 @@ if (isMainModule) {
   const port = portIdx !== -1 ? Number(argv[portIdx + 1]) : 0;
   const repairOnce = argv.includes("--repair-once");
   const rejectStream = argv.includes("--reject-stream");
-  const delayIdx = argv.indexOf("--stream-delay-ms");
-  const chunkIdx = argv.indexOf("--chunk-chars");
-  const streamChunkDelayMs = delayIdx !== -1 ? Number(argv[delayIdx + 1]) : 0;
-  const streamChunkChars = chunkIdx !== -1 ? Number(argv[chunkIdx + 1]) : 0;
+  const numFlag = (name, fallback = 0) => {
+    const i = argv.indexOf(name);
+    const v = i !== -1 ? Number(argv[i + 1]) : NaN;
+    return Number.isFinite(v) && v >= 0 ? Math.floor(v) : fallback;
+  };
+  const streamChunkDelayMs = numFlag("--stream-delay-ms", 0);
+  const streamChunkChars = numFlag("--chunk-chars", 0);
+  const streamTtftMs = numFlag("--ttft-ms", 0);
+  const streamBurstTokens = Math.max(1, numFlag("--burst-tokens", 1));
   const mock = await startMockFireworks({
     port: Number.isFinite(port) ? port : 0,
     repairOnce,
     rejectStream,
     streamChunkDelayMs,
     streamChunkChars,
+    streamTtftMs,
+    streamBurstTokens,
   });
+  const pacingLabel =
+    streamChunkDelayMs || streamChunkChars || streamTtftMs || streamBurstTokens > 1
+      ? `, paced: ttft=${streamTtftMs}ms delay=${streamChunkDelayMs}ms chunk=${streamChunkChars}chars burst=${streamBurstTokens}`
+      : "";
   console.log(
-    `Mock Fireworks server listening on http://127.0.0.1:${mock.port}/v1 (POST …/chat/completions${repairOnce ? ", repair-once" : ""}${rejectStream ? ", reject-stream" : ""}${mock.streamChunkDelayMs ? `, stream-delay ${mock.streamChunkDelayMs}ms` : ""}${mock.streamChunkChars ? `, chunk ${mock.streamChunkChars} chars` : ""})`,
+    `Mock Fireworks server listening on http://127.0.0.1:${mock.port}/v1 (POST …/chat/completions${repairOnce ? ", repair-once" : ""}${rejectStream ? ", reject-stream" : ""}${pacingLabel})`,
   );
   const shutdown = () => {
     void mock.close().then(() => process.exit(0));

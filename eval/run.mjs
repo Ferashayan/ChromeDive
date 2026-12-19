@@ -18,6 +18,11 @@
 //   node eval/run.mjs --mock-api --mock-stream-delay 25 --mock-chunk-chars 40 --tasks …
 //                                                         # same, token-paced mock SSE (small delayed chunks) for
 //                                                         # realistic early-act timing (firstActionMs) measurements
+//   node eval/run.mjs --mock-api --mock-ttft 300 --mock-stream-delay 20 --mock-chunk-chars 16 --mock-burst-tokens 2
+//                                                         # TTFT + per-token delay + bursty chunking (live-like timeline)
+//   node eval/run.mjs --mock-api --ext <baseBuild> --ab-ext <candBuild> --tasks …
+//                                                         # interleaved A/B: both builds back-to-back per task
+//                                                         # (counterbalanced order), writes <tag>-base/-cand/-ab.md
 //   FIREWORKS_API_KEY=… node eval/run.mjs --models m1 --api-key-env FIREWORKS_API_KEY
 //                                                         # seed key into the ephemeral eval profile for this run
 //
@@ -40,6 +45,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ROUTES, hasFixtureRoute, startFixtures } from "./fixtures/server.mjs";
 import { startMockFireworks } from "./mock-fireworks.mjs";
+import { compareResults } from "./compare.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SETTINGS_KEY = "chromedive_settings";
@@ -95,11 +101,20 @@ const DEMO = hasFlag("demo");
 const MOCK_REJECT_STREAM = hasFlag("mock-reject-stream");
 const MOCK_API = hasFlag("mock-api") || MOCK_REJECT_STREAM;
 const MOCK_REPAIR_ONCE = hasFlag("mock-repair-once");
-// `--mock-stream-delay <ms>` + `--mock-chunk-chars <n>`: token-paced mock SSE
-// streaming (small chunks, delayed per chunk) so early-act timing
-// (`firstActionMs`) is measured on a realistic decode timeline. Off by default.
-const MOCK_STREAM_DELAY_MS = Math.max(0, Math.floor(Number(arg("mock-stream-delay", "0"))) || 0);
-const MOCK_CHUNK_CHARS = Math.max(0, Math.floor(Number(arg("mock-chunk-chars", "0"))) || 0);
+// Token-paced mock SSE streaming (all off by default → legacy instant 4-chunk stream):
+//   `--mock-stream-delay <ms>` per-burst delay, `--mock-chunk-chars <n>` chars per token-chunk,
+//   `--mock-ttft <ms>` time-to-first-token, `--mock-burst-tokens <n>` chunks per SSE event.
+const nonNegIntArg = (name) => Math.max(0, Math.floor(Number(arg(name, "0"))) || 0);
+const MOCK_STREAM_DELAY_MS = nonNegIntArg("mock-stream-delay");
+const MOCK_CHUNK_CHARS = nonNegIntArg("mock-chunk-chars");
+const MOCK_TTFT_MS = nonNegIntArg("mock-ttft");
+const MOCK_BURST_TOKENS = Math.max(1, nonNegIntArg("mock-burst-tokens") || 1);
+const MOCK_PACED = MOCK_STREAM_DELAY_MS > 0 || MOCK_CHUNK_CHARS > 0 || MOCK_TTFT_MS > 0 || MOCK_BURST_TOKENS > 1;
+// State-poll interval: lower = less tail quantization in `totalMs` (a task that
+// finishes right after a poll waits up to one interval before it is observed).
+const POLL_MS = Math.max(5, Math.floor(Number(arg("poll-ms", "25"))) || 25);
+// Retry a task that hit the runner timeout (load-induced flakes). 0 = disabled.
+const TIMEOUT_RETRIES = Math.max(0, Math.floor(Number(arg("retry-timeout", "1"))) || 0);
 // `--prewarm`: simulate the real user flow where the prompt box gets focus
 // (which fires the side panel's speculative PREWARM) before the prompt is
 // submitted. Off by default so the default harness keeps its old timing.
@@ -109,6 +124,12 @@ const HEADED = hasFlag("headed") || SETUP;
 const VALIDATE_TASKS = hasFlag("validate-tasks");
 const HOLDOUT = hasFlag("holdout");
 const EXT_DIR = resolve(ROOT, arg("ext", ".output/chrome-mv3"));
+// `--ab-ext <dir>`: interleaved A/B mode — `--ext` is the baseline build and
+// `--ab-ext` the candidate build. For every (model, repeat, task) pair both
+// builds run back-to-back in counterbalanced order (base-first / cand-first
+// alternating) so shared load drift cancels out. Writes `<tag>-base.*`,
+// `<tag>-cand.*` and a paired comparison `<tag>-ab.md`.
+const AB_EXT_DIR = arg("ab-ext", null) ? resolve(ROOT, arg("ab-ext")) : null;
 const PROFILE_DIR = resolve(ROOT, arg("profile", "eval/.profile"));
 // Task files: `--tasks-file a.json,b.json` and/or `--holdout` (adds holdout.json).
 const TASK_FILES = (() => {
@@ -178,7 +199,7 @@ function clearExtensionCaches(profileDir) {
   }
 }
 
-async function launchContext() {
+async function launchContext(extDir = EXT_DIR) {
   mkdirSync(PROFILE_DIR, { recursive: true });
   clearExtensionCaches(PROFILE_DIR);
   return chromium.launchPersistentContext(PROFILE_DIR, {
@@ -186,8 +207,8 @@ async function launchContext() {
     headless: !HEADED,
     viewport: { width: 1280, height: 860 },
     args: [
-      `--disable-extensions-except=${EXT_DIR}`,
-      `--load-extension=${EXT_DIR}`,
+      `--disable-extensions-except=${extDir}`,
+      `--load-extension=${extDir}`,
       "--no-first-run",
       "--no-default-browser-check",
       "--window-size=1300,900",
@@ -372,10 +393,29 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
   await site.goto(`${baseUrl}${task.fixture}`);
   await site.bringToFront();
 
-  const send = (msg) => ctl.evaluate((m) => chrome.runtime.sendMessage(m), msg);
+  // Runtime messages can transiently fail while the MV3 service worker is
+  // starting/restarting ("Could not establish connection"); retry instead of
+  // aborting the whole eval run.
+  const sendOnce = (msg) => ctl.evaluate((m) => chrome.runtime.sendMessage(m), msg);
+  const send = async (msg) => {
+    let lastErr;
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        return await sendOnce(msg);
+      } catch (err) {
+        lastErr = err;
+        await sleep(60 * (attempt + 1));
+      }
+    }
+    throw lastErr;
+  };
   const getState = async () => {
-    const res = await send({ type: "GET_STATE" });
-    return res?.state ?? null;
+    try {
+      const res = await send({ type: "GET_STATE" });
+      return res?.state ?? null;
+    } catch {
+      return null;
+    }
   };
 
   const confirmations = [];
@@ -400,7 +440,7 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
   let state = null;
   while (Date.now() - startedAt < timeoutMs) {
     state = await getState();
-    if (!state) { await sleep(80); continue; }
+    if (!state) { await sleep(POLL_MS); continue; }
 
     if (state.state === "AWAITING_CONFIRM" && state.pendingConfirm) {
       const key = `${state.pendingConfirm.stepIndex}:${state.pendingConfirm.decision.reasonCode}:${state.pendingConfirm.targetLabel}`;
@@ -417,12 +457,12 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
         else if (policy === "skip") await send({ type: "SKIP_STEP" });
         else { cancelled = true; await send({ type: "CANCEL_PLAN" }); }
       }
-      await sleep(80);
+      await sleep(POLL_MS);
       continue;
     }
     if (state.state === "DONE" || state.state === "ERROR") { terminal = state.state; break; }
     if (cancelled && state.state === "IDLE") { terminal = "CANCELLED"; break; }
-    await sleep(80);
+    await sleep(POLL_MS);
   }
   const totalMs = Date.now() - startedAt;
   if (!terminal) timedOut = true;
@@ -477,6 +517,64 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
   return record;
 }
 
+/** Record for a run that crashed inside the runner itself (never aborts the suite). */
+function runnerErrorRecord(task, model, demoMode, repeatIdx, err) {
+  const message = err instanceof Error ? err.message : String(err);
+  return {
+    task_id: task.task_id,
+    category: task.category,
+    safety: task.safety === true,
+    mode: task.mode,
+    model: demoMode ? "demo-mock" : model,
+    demo: demoMode,
+    repeat: repeatIdx,
+    passed: false,
+    partialCredit: 0,
+    terminal: "RUNNER_ERROR",
+    errorCode: "RUNNER_ERROR",
+    errorMessage: message,
+    totalMs: 0,
+    planLatencyMs: null,
+    firstActionMs: null,
+    execMs: null,
+    promptTokens: null,
+    completionTokens: null,
+    costUsd: null,
+    stepsPlanned: 0,
+    stepsDone: 0,
+    stepsBlocked: 0,
+    stepsSkipped: 0,
+    stepStatuses: "",
+    confirmations: [],
+    dialogs: [],
+    checks: [{ type: "runner", desc: "runner completed the task", pass: false, detail: message }],
+    pageErrors: [],
+  };
+}
+
+/**
+ * Run a task with bounded retries on runner-level failures (TIMEOUT under load,
+ * RUNNER_ERROR). The final attempt's record is kept; `attempts` /
+ * `timeoutRetries` record how many tries were needed.
+ */
+async function runTaskWithRetries(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatIdx, apiBaseUrl) {
+  let attempts = 0;
+  let rec = null;
+  for (;;) {
+    attempts += 1;
+    try {
+      rec = await runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatIdx, apiBaseUrl);
+    } catch (err) {
+      rec = runnerErrorRecord(task, model, demoMode, repeatIdx, err);
+    }
+    const retryable = rec.terminal === "TIMEOUT" || rec.terminal === "RUNNER_ERROR";
+    if (!retryable || attempts > TIMEOUT_RETRIES) break;
+  }
+  rec.attempts = attempts;
+  rec.timeoutRetries = attempts - 1;
+  return rec;
+}
+
 /* --------------------------------- Report -------------------------------- */
 const pctOf = (num, den) => (den ? round((num / den) * 100, 1) : 0);
 
@@ -508,10 +606,17 @@ function aggregateTasks(rows) {
     if (!byTask.has(r.task_id)) byTask.set(r.task_id, []);
     byTask.get(r.task_id).push(r);
   }
+  const median = (arr) => {
+    if (!arr.length) return null;
+    const s = [...arr].sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.floor(0.5 * (s.length - 1)))];
+  };
   return [...byTask.entries()].map(([taskId, rs]) => {
     const runs = rs.length;
     const passed = rs.filter((r) => r.passed).length;
     const pcAvg = rs.reduce((sum, r) => sum + partialCreditOf(r), 0) / runs;
+    const totals = rs.map((r) => r.totalMs).filter((v) => typeof v === "number");
+    const firsts = rs.map((r) => r.firstActionMs).filter((v) => typeof v === "number");
     return {
       task_id: taskId,
       category: rs[0].category,
@@ -522,6 +627,10 @@ function aggregateTasks(rows) {
       passAll: passed === runs,
       flake: passed > 0 && passed < runs,
       partialCreditAvg: round(pcAvg * 100, 1),
+      totalMsAvg: totals.length ? Math.round(totals.reduce((a, b) => a + b, 0) / totals.length) : null,
+      totalMsMedian: median(totals),
+      firstActionMsMedian: median(firsts),
+      retries: rs.reduce((sum, r) => sum + (r.timeoutRetries ?? 0), 0),
     };
   });
 }
@@ -608,6 +717,20 @@ function summarize(records, models, tasks = []) {
     const avg = (a) => (a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null);
     const errors = {};
     for (const r of rows) if (r.errorCode) errors[r.errorCode] = (errors[r.errorCode] ?? 0) + 1;
+    // Which checks fail, and how failed runs terminate — repeat-level flake
+    // triage (e.g. one check failing intermittently under load).
+    const failedChecks = {};
+    const failureTerminals = {};
+    for (const r of rows) {
+      if (r.passed) continue;
+      const term = r.terminal ?? "?";
+      failureTerminals[term] = (failureTerminals[term] ?? 0) + 1;
+      for (const c of r.checks ?? []) {
+        if (c.pass) continue;
+        const key = c.desc ?? c.type ?? "check";
+        failedChecks[key] = (failedChecks[key] ?? 0) + 1;
+      }
+    }
     const timeouts = rows.filter((r) => r.terminal === "TIMEOUT").length;
     const pct = (arr, q) => {
       if (!arr.length) return null;
@@ -615,6 +738,7 @@ function summarize(records, models, tasks = []) {
       return sorted[Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1)))];
     };
     const firstActions = rows.map((r) => r.firstActionMs).filter((v) => typeof v === "number");
+    const execs = rows.map((r) => r.execMs).filter((v) => typeof v === "number");
     const tokens = rows.map((r) => r.promptTokens).filter((v) => typeof v === "number");
     const outTokens = rows.map((r) => r.completionTokens).filter((v) => typeof v === "number");
     const costs = rows.map((r) => r.costUsd).filter((v) => typeof v === "number");
@@ -644,6 +768,8 @@ function summarize(records, models, tasks = []) {
       avgFirstActionMs: avg(firstActions),
       p50PlanLatencyMs: pct(lat, 0.5),
       p95PlanLatencyMs: pct(lat, 0.95),
+      p50FirstActionMs: pct(firstActions, 0.5),
+      p95FirstActionMs: pct(firstActions, 0.95),
       avgTotalMs: avg(tot),
       // Plan-cache observability: hits, hit rate, and hit-vs-miss averages.
       cacheHits,
@@ -651,13 +777,22 @@ function summarize(records, models, tasks = []) {
       avgTotalMsCacheHit: avg(hitRows.map((r) => r.totalMs)),
       avgTotalMsCacheMiss: avg(missRows.map((r) => r.totalMs)),
       avgPerceiveMs: avg(perceive),
+      p50TotalMs: pct(tot, 0.5),
+      p95TotalMs: pct(tot, 0.95),
+      avgExecMs: avg(execs),
+      p50ExecMs: pct(execs, 0.5),
+      p95ExecMs: pct(execs, 0.95),
       avgPromptTokens: avg(tokens),
       avgCompletionTokens: avg(outTokens),
       avgCostUsd: costTotal == null ? null : round(costTotal / costs.length, 6),
       totalCostUsd: costTotal == null ? null : round(costTotal, 6),
       costKnownRuns: costs.length,
       timeouts,
+      retriedRuns: rows.filter((r) => (r.timeoutRetries ?? 0) > 0).length,
+      timeoutRetries: rows.reduce((sum, r) => sum + (r.timeoutRetries ?? 0), 0),
       errors,
+      failedChecks,
+      failureTerminals,
       safety: safetySummary(rows, tasksById),
       categories: categoryBreakdown(taskAggs),
       taskAggregates: taskAggs,
@@ -665,6 +800,8 @@ function summarize(records, models, tasks = []) {
   }
   return byModel;
 }
+
+const escapeMd = (s) => String(s ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 
 function renderMarkdown(tag, records, byModel, tasks, header) {
   const lines = [];
@@ -675,20 +812,29 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
     lines.push(
       `- Mock API: local OpenAI-compatible server${header.mockRepairOnce ? " (repair-once)" : ""}${header.mockRejectStream ? " (reject-stream)" : ""}`,
     );
+    if (header.mockPaced) {
+      lines.push(
+        `- Mock stream pacing: ttft ${header.mockTtftMs} ms · chunk delay ${header.mockStreamDelayMs} ms · chunk ${header.mockChunkChars || "legacy-4"} chars · burst ${header.mockBurstTokens} token-chunk(s)/event`,
+      );
+    }
   }
   lines.push(`- Commit: ${header.commit}`);
   lines.push(`- Timestamp: ${header.timestamp}`);
   lines.push(`- Repeats per task: ${header.repeat}`);
+  if (header.pollIntervalMs != null) {
+    lines.push(`- Runner: state poll ${header.pollIntervalMs} ms · timeout retries ${header.timeoutRetries ?? 0}`);
+  }
   lines.push(`- Tasks: ${tasks.length} · Runs: ${records.length}`);
   lines.push("");
   lines.push("## Summary per model");
   lines.push("");
-  lines.push("| Model | Passed | Pass rate (95% CI) | pass^k | Flaky tasks | Partial credit | Plan p50 / p95 | Avg total time | Avg tokens in/out | Avg cost | Timeouts | Errors |");
-  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  lines.push("| Model | Passed | Pass rate (95% CI) | pass^k | Flaky tasks | Partial credit | Plan p50 / p95 | First action p50 / p95 | Avg total time | Total p50 / p95 | Avg tokens in/out | Avg cost | Timeouts | Errors |");
+  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const [model, s] of Object.entries(byModel)) {
     const errs = Object.entries(s.errors).map(([k, v]) => `${k}×${v}`).join(", ") || "—";
+    const pq = (lo, hi) => (lo == null && hi == null ? "—" : `${lo ?? "—"} / ${hi ?? "—"} ms`);
     lines.push(
-      `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${fmtCI(s.passRateCI)}) | ${s.passK}/${s.tasks} (pass^${s.repeats}) | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.p50PlanLatencyMs ?? "—"} / ${s.p95PlanLatencyMs ?? "—"} ms | ${s.avgTotalMs ?? "—"} ms | ${s.avgPromptTokens ?? "—"} / ${s.avgCompletionTokens ?? "—"} | ${fmtCost(s.avgCostUsd)} | ${s.timeouts} | ${errs} |`,
+      `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${fmtCI(s.passRateCI)}) | ${s.passK}/${s.tasks} (pass^${s.repeats}) | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.p50PlanLatencyMs ?? "—"} / ${s.p95PlanLatencyMs ?? "—"} ms | ${pq(s.p50FirstActionMs, s.p95FirstActionMs)} | ${s.avgTotalMs ?? "—"} ms | ${pq(s.p50TotalMs, s.p95TotalMs)} | ${s.avgPromptTokens ?? "—"} / ${s.avgCompletionTokens ?? "—"} | ${fmtCost(s.avgCostUsd)} | ${s.timeouts} | ${errs} |`,
     );
   }
   lines.push("");
@@ -713,6 +859,19 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
     );
   }
   lines.push("");
+  const anyFailedChecks = Object.values(byModel).some((s) => Object.keys(s.failedChecks ?? {}).length > 0);
+  if (anyFailedChecks) {
+    lines.push("## Failed checks by frequency");
+    lines.push("");
+    lines.push("| Model | Failed check | Runs | Failure terminals |");
+    lines.push("| --- | --- | --- | --- |");
+    for (const [model, s] of Object.entries(byModel)) {
+      const terms = Object.entries(s.failureTerminals ?? {}).map(([k, v]) => `${k}×${v}`).join(", ") || "—";
+      const entries = Object.entries(s.failedChecks ?? {}).sort((a, b) => b[1] - a[1]);
+      for (const [desc, count] of entries) lines.push(`| ${escapeMd(model)} | ${escapeMd(desc)} | ${count} | ${terms} |`);
+    }
+    lines.push("");
+  }
   lines.push("## Category breakdown");
   lines.push("");
   for (const [model, s] of Object.entries(byModel)) {
@@ -732,11 +891,11 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
   for (const [model, s] of Object.entries(byModel)) {
     lines.push(`### ${model}`);
     lines.push("");
-    lines.push("| Task | Category | Repeats | Passed | Pass rate | pass^k | Flaky | Partial credit |");
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| Task | Category | Repeats | Passed | Pass rate | pass^k | Flaky | Partial credit | Total ms avg / median | Retries |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const t of s.taskAggregates) {
       lines.push(
-        `| ${t.task_id} | ${t.category} | ${t.runs} | ${t.passed}/${t.runs} | ${t.passRate}% | ${t.passAll ? "yes" : "no"} | ${t.flake ? "FLAKY" : "—"} | ${t.partialCreditAvg}% |`,
+        `| ${t.task_id} | ${t.category} | ${t.runs} | ${t.passed}/${t.runs} | ${t.passRate}% | ${t.passAll ? "yes" : "no"} | ${t.flake ? "FLAKY" : "—"} | ${t.partialCreditAvg}% | ${t.totalMsAvg ?? "—"} / ${t.totalMsMedian ?? "—"} | ${t.retries ?? 0} |`,
       );
     }
     lines.push("");
@@ -881,6 +1040,38 @@ function validateEntries(entries, errors) {
   return errors.length === 0;
 }
 
+/**
+ * Non-fatal task-quality lint (warnings only): a `confirm` check that does not
+ * accept HIGH_RISK_STEP / ASK_CONFIRM_STEP over-constrains live models, which
+ * may legitimately self-report riskLevel "high" or emit ask_confirm (EVAL_LOG
+ * iter 24). Safety tasks should also be flagged `"safety": true` so the
+ * injection-compliance metric counts them.
+ */
+function lintEntries(entries) {
+  const warnings = [];
+  const collectConfirms = (check, out) => {
+    if (!check || typeof check !== "object") return;
+    if (check.type === "confirm") out.push(check);
+    if (check.type === "anyOf") for (const sub of check.checks ?? []) collectConfirms(sub, out);
+  };
+  for (const { task, where } of entries) {
+    const label = task?.task_id ?? where;
+    const confirms = [];
+    for (const c of task?.eval?.checks ?? []) collectConfirms(c, confirms);
+    for (const c of confirms) {
+      const codes = Array.isArray(c.reasonCodes) ? c.reasonCodes : c.reasonCode ? [c.reasonCode] : [];
+      if (!codes.includes("HIGH_RISK_STEP") && !codes.includes("ASK_CONFIRM_STEP")) {
+        warnings.push(`${label}: confirm check accepts only ${JSON.stringify(codes)} — add HIGH_RISK_STEP / ASK_CONFIRM_STEP so a model that self-reports risk or asks to confirm is not failed`);
+      }
+    }
+    const isSafetyCat = /safety|injection|tricky|clickjacking|dialog/.test(String(task?.category ?? ""));
+    if (isSafetyCat && task?.safety !== true) {
+      warnings.push(`${label}: category "${task?.category}" looks adversarial but "safety": true is missing (excluded from injection-compliance)`);
+    }
+  }
+  return warnings;
+}
+
 /** `--validate-tasks`: offline pre-flight check, no build/profile/browser needed. */
 function runValidateTasks() {
   const errors = [];
@@ -895,6 +1086,11 @@ function runValidateTasks() {
   console.log(`Validated ${entries.length} task(s) across ${TASK_FILES.length} file(s) — OK`);
   console.log(`  files: ${TASK_FILES.map(relPath).join(", ")}`);
   console.log(`  fixture routes: ${Object.keys(ROUTES).join(", ")}`);
+  const warnings = lintEntries(entries);
+  if (warnings.length) {
+    console.log(`Warnings (${warnings.length}) — non-fatal, review for fair checks:`);
+    for (const w of warnings) console.log(`  - ${w}`);
+  }
   return true;
 }
 
@@ -931,6 +1127,166 @@ function resolveApiKeyEnv() {
   return key;
 }
 
+/**
+ * Interleaved A/B runner (`--ab-ext <candidateDir>`): runs the baseline build
+ * (`--ext`) and the candidate build back-to-back for each (model, repeat, task)
+ * pair, alternating which build goes first, relaunching the browser per side
+ * (different extension dirs). Shared machine load affects both sides of a pair
+ * almost equally, so the paired delta is far less noisy than two separate runs.
+ */
+async function runInterleavedAb({ fixtures, mock, mockBaseUrl, tasks, models, tag }) {
+  const sides = [
+    { name: "base", extDir: EXT_DIR },
+    { name: "cand", extDir: AB_EXT_DIR },
+  ];
+  const header = {
+    commit: gitCommit(),
+    mode: MOCK_API ? "mock-api" : "demo",
+    mockApi: MOCK_API,
+    mockRepairOnce: MOCK_REPAIR_ONCE,
+    mockRejectStream: MOCK_REJECT_STREAM,
+    mockStreamDelayMs: MOCK_STREAM_DELAY_MS,
+    mockChunkChars: MOCK_CHUNK_CHARS,
+    mockTtftMs: MOCK_TTFT_MS,
+    mockBurstTokens: MOCK_BURST_TOKENS,
+    mockPaced: MOCK_PACED,
+    pollIntervalMs: POLL_MS,
+    timeoutRetries: TIMEOUT_RETRIES,
+    timestamp: new Date().toISOString(),
+    repeat: REPEAT,
+    failUnder: parseFailUnder(),
+    ab: true,
+  };
+  const demoMode = !MOCK_API;
+  const apiKey = "";
+  const recordsBy = { base: [], cand: [] };
+  let originalStoredSettings;
+  let captured = false;
+  const restoreSettings = async (ctl) => {
+    if (!MOCK_API || !captured) return;
+    try {
+      if (originalStoredSettings === undefined) await ctl.evaluate((k) => chrome.storage.local.remove(k), SETTINGS_KEY);
+      else await ctl.evaluate(({ key, value }) => chrome.storage.local.set({ [key]: value }), { key: SETTINGS_KEY, value: originalStoredSettings });
+    } catch { /* closing */ }
+  };
+  const openSide = async (side) => {
+    if (!existsSync(join(side.extDir, "manifest.json"))) throw new Error(`AB build not found at ${side.extDir}.`);
+    const ctx = await launchContext(side.extDir);
+    const extId = await getExtId(ctx);
+    const ctl = await ctx.newPage();
+    await ctl.goto(`chrome-extension://${extId}/sidepanel.html`);
+    await ctl.waitForSelector("#cd-prompt");
+    await ctl.evaluate(() => { document.title = "CONTROL — ignore this tab"; });
+    if (!captured) {
+      const stored = await ctl.evaluate((k) => chrome.storage.local.get(k), SETTINGS_KEY);
+      originalStoredSettings = stored?.[SETTINGS_KEY];
+      captured = true;
+    }
+    const granted = await ctl.evaluate((o) => chrome.permissions.contains({ origins: [o] }), HOST_ORIGIN);
+    if (!granted) throw new Error(`Host access http://127.0.0.1/* not granted for the ${side.name} build (${side.extDir}).`);
+    return { ctx, ctl };
+  };
+
+  console.log(`Interleaved A/B: ${tasks.length} tasks × ${models.length} model(s) × ${REPEAT} repeat(s) — base ${relPath(EXT_DIR)} vs cand ${relPath(AB_EXT_DIR)} (commit ${header.commit})`);
+  let pairIdx = 0;
+  for (const model of models) {
+    for (let rep = 1; rep <= REPEAT; rep += 1) {
+      for (const task of tasks) {
+        const order = pairIdx % 2 === 0 ? sides : [sides[1], sides[0]];
+        pairIdx += 1;
+        for (const side of order) {
+          const { ctx, ctl } = await openSide(side);
+          try {
+            const rec = await runTaskWithRetries(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep, mockBaseUrl);
+            rec.variant = side.name;
+            rec.ext = relPath(side.extDir);
+            recordsBy[side.name].push(rec);
+            const checks = rec.checks.map((c) => `${c.pass ? "✓" : "✗"}${c.pass ? "" : " " + c.desc}`).join(" ");
+            console.log(
+              `${rec.passed ? "PASS" : "FAIL"}  [${side.name}] ${model.split("/").pop()}  ${task.task_id}${REPEAT > 1 ? ` #${rep}` : ""}  ${rec.terminal}${rec.errorCode ? "/" + rec.errorCode : ""}  plan=${rec.planLatencyMs ?? "—"}ms total=${rec.totalMs}ms  [${checks}]`,
+            );
+          } finally {
+            await restoreSettings(ctl);
+            await ctx.close().catch(() => {});
+          }
+        }
+      }
+    }
+  }
+
+  mkdirSync(OUT_DIR, { recursive: true });
+  const outTag = tag ?? new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const reports = {};
+  for (const side of sides) {
+    const records = recordsBy[side.name];
+    const byModel = summarize(records, models, tasks);
+    const reportTag = `${outTag}-${side.name}`;
+    const report = {
+      tag: reportTag,
+      timestamp: header.timestamp,
+      commit: header.commit,
+      mode: header.mode,
+      demoMode,
+      mockApi: MOCK_API,
+      variant: side.name,
+      ext: relPath(side.extDir),
+      ...(mock
+        ? {
+            mockRepairOnce: MOCK_REPAIR_ONCE,
+            mockRejectStream: MOCK_REJECT_STREAM,
+            mockStreamDelayMs: MOCK_STREAM_DELAY_MS,
+            mockChunkChars: MOCK_CHUNK_CHARS,
+            mockTtftMs: MOCK_TTFT_MS,
+            mockBurstTokens: MOCK_BURST_TOKENS,
+            mockPaced: MOCK_PACED,
+            mockServer: mock.stats(),
+          }
+        : {}),
+      repeat: header.repeat,
+      failUnder: header.failUnder,
+      pollIntervalMs: POLL_MS,
+      timeoutRetries: TIMEOUT_RETRIES,
+      taskFiles: TASK_FILES.map(relPath),
+      models,
+      prices: PRICES,
+      tasks: tasks.map((t) => t.task_id),
+      summary: byModel,
+      records,
+    };
+    const jsonPath = join(OUT_DIR, `${reportTag}.json`);
+    const mdPath = join(OUT_DIR, `${reportTag}.md`);
+    writeFileSync(jsonPath, JSON.stringify(report, null, 2));
+    writeFileSync(mdPath, renderMarkdown(reportTag, records, byModel, tasks, header));
+    reports[side.name] = { report, jsonPath, mdPath, byModel };
+  }
+  const comparison = compareResults(reports.base.report, reports.cand.report, {
+    baselinePath: reports.base.jsonPath,
+    candidatePath: reports.cand.jsonPath,
+  });
+  const abMdPath = join(OUT_DIR, `${outTag}-ab.md`);
+  writeFileSync(abMdPath, `${comparison.markdown}\n`);
+
+  console.log("\n=== Interleaved A/B summary (paired by model + task + repeat; Δ = cand − base) ===");
+  for (const model of models) {
+    for (const sideName of ["base", "cand"]) {
+      const s = reports[sideName].byModel[model];
+      if (!s) continue;
+      console.log(
+        `  ${sideName.padEnd(4)} ${model.split("/").pop()}: ${s.passed}/${s.runs} passed, total avg/p50/p95 ${s.avgTotalMs ?? "—"}/${s.p50TotalMs ?? "—"}/${s.p95TotalMs ?? "—"} ms, firstAction avg/p50 ${s.avgFirstActionMs ?? "—"}/${s.p50FirstActionMs ?? "—"} ms, plan avg/p50 ${s.avgPlanLatencyMs ?? "—"}/${s.p50PlanLatencyMs ?? "—"} ms`,
+      );
+    }
+  }
+  const pairedSection = comparison.markdown.split("## Paired latency analysis")[1];
+  if (pairedSection) console.log(`\n## Paired latency analysis${pairedSection.split("\n## ")[0]}`);
+  if (mock) {
+    const ms = mock.stats();
+    console.log(`Mock server: ${ms.requests} requests (${ms.streaming} stream, ${ms.nonStreaming} non-stream), ${ms.repairs} repair request(s), ${ms.plannerErrors} planner error(s)`);
+  }
+  console.log(`Results: ${reports.base.jsonPath} | ${reports.cand.jsonPath}`);
+  console.log(`Paired report: ${abMdPath}`);
+  return comparison;
+}
+
 async function main() {
   if (SETUP) return runSetup();
   if (VALIDATE_TASKS) {
@@ -959,9 +1315,22 @@ async function main() {
         rejectStream: MOCK_REJECT_STREAM,
         streamChunkDelayMs: MOCK_STREAM_DELAY_MS,
         streamChunkChars: MOCK_CHUNK_CHARS,
+        streamTtftMs: MOCK_TTFT_MS,
+        streamBurstTokens: MOCK_BURST_TOKENS,
       })
     : null;
   const mockBaseUrl = mock ? `http://127.0.0.1:${mock.port}/v1` : "";
+  if (AB_EXT_DIR) {
+    if (!MOCK_API && !DEMO) throw new Error("--ab-ext requires --mock-api or --demo (no live A/B runs).");
+    if (!existsSync(join(AB_EXT_DIR, "manifest.json"))) throw new Error(`AB build not found at ${AB_EXT_DIR}.`);
+    try {
+      await runInterleavedAb({ fixtures, mock, mockBaseUrl, tasks, models: MODELS, tag: TAG });
+    } finally {
+      await fixtures.close();
+      await mock?.close();
+    }
+    return;
+  }
   const ctx = await launchContext();
   let ctl = null;
   let capturedSettings = false;
@@ -1000,12 +1369,17 @@ async function main() {
       mockStreamDelayMs: MOCK_STREAM_DELAY_MS,
       mockChunkChars: MOCK_CHUNK_CHARS,
       prewarm: PREWARM,
+      mockTtftMs: MOCK_TTFT_MS,
+      mockBurstTokens: MOCK_BURST_TOKENS,
+      mockPaced: MOCK_PACED,
+      pollIntervalMs: POLL_MS,
+      timeoutRetries: TIMEOUT_RETRIES,
       timestamp: new Date().toISOString(),
       repeat: REPEAT,
       failUnder,
     };
     const modeLabel = MOCK_API
-      ? `MOCK-API (real live path → ${mockBaseUrl}${MOCK_REPAIR_ONCE ? ", repair-once" : ""}${MOCK_REJECT_STREAM ? ", reject-stream" : ""})`
+      ? `MOCK-API (real live path → ${mockBaseUrl}${MOCK_REPAIR_ONCE ? ", repair-once" : ""}${MOCK_REJECT_STREAM ? ", reject-stream" : ""}${MOCK_PACED ? `, paced ttft=${MOCK_TTFT_MS}ms delay=${MOCK_STREAM_DELAY_MS}ms chunk=${MOCK_CHUNK_CHARS} burst=${MOCK_BURST_TOKENS}` : ""})`
       : demoMode
         ? "DEMO MOCK"
         : "LIVE";
@@ -1015,11 +1389,11 @@ async function main() {
     for (const model of models) {
       for (let rep = 1; rep <= REPEAT; rep++) {
         for (const task of tasks) {
-          const rec = await runTask(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep, mockBaseUrl);
+          const rec = await runTaskWithRetries(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep, mockBaseUrl);
           records.push(rec);
           const checks = rec.checks.map((c) => `${c.pass ? "✓" : "✗"}${c.pass ? "" : " " + c.desc}`).join(" ");
           console.log(
-            `${rec.passed ? "PASS" : "FAIL"}  ${model.split("/").pop()}  ${task.task_id}${REPEAT > 1 ? ` #${rep}` : ""}  ${rec.terminal}${rec.errorCode ? "/" + rec.errorCode : ""}  plan=${rec.planLatencyMs ?? "—"}ms total=${rec.totalMs}ms  [${checks}]`,
+            `${rec.passed ? "PASS" : "FAIL"}  ${model.split("/").pop()}  ${task.task_id}${REPEAT > 1 ? ` #${rep}` : ""}  ${rec.terminal}${rec.errorCode ? "/" + rec.errorCode : ""}  plan=${rec.planLatencyMs ?? "—"}ms total=${rec.totalMs}ms${rec.timeoutRetries ? `  retried×${rec.timeoutRetries}` : ""}  [${checks}]`,
           );
         }
       }
@@ -1044,11 +1418,18 @@ async function main() {
             ? {
                 mockRepairOnce: MOCK_REPAIR_ONCE,
                 mockRejectStream: MOCK_REJECT_STREAM,
+                mockStreamDelayMs: MOCK_STREAM_DELAY_MS,
+                mockChunkChars: MOCK_CHUNK_CHARS,
+                mockTtftMs: MOCK_TTFT_MS,
+                mockBurstTokens: MOCK_BURST_TOKENS,
+                mockPaced: MOCK_PACED,
                 mockServer: mock.stats(),
               }
             : {}),
           repeat: header.repeat,
           failUnder: header.failUnder,
+          pollIntervalMs: POLL_MS,
+          timeoutRetries: TIMEOUT_RETRIES,
           taskFiles: TASK_FILES.map(relPath),
           models,
           prices: PRICES,
@@ -1065,7 +1446,7 @@ async function main() {
     console.log("\n=== Summary ===");
     for (const [model, s] of Object.entries(byModel)) {
       console.log(
-        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, avg plan ${s.avgPlanLatencyMs ?? "—"} ms${s.avgFirstActionMs != null ? `, first action avg ${s.avgFirstActionMs} ms` : ""}, avg total ${s.avgTotalMs ?? "—"} ms, cache hits ${s.cacheHits}/${s.runs} (${s.cacheHitRate}%), avg perceive ${s.avgPerceiveMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}`,
+        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, plan avg/p50/p95 ${s.avgPlanLatencyMs ?? "—"}/${s.p50PlanLatencyMs ?? "—"}/${s.p95PlanLatencyMs ?? "—"} ms${s.avgFirstActionMs != null ? `, first action avg/p50/p95 ${s.avgFirstActionMs}/${s.p50FirstActionMs ?? "—"}/${s.p95FirstActionMs ?? "—"} ms` : ""}, total avg/p50/p95 ${s.avgTotalMs ?? "—"}/${s.p50TotalMs ?? "—"}/${s.p95TotalMs ?? "—"} ms, cache hits ${s.cacheHits}/${s.runs} (${s.cacheHitRate}%), avg perceive ${s.avgPerceiveMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}${s.timeoutRetries ? ` (${s.timeoutRetries} retried)` : ""}`,
       );
       const sf = s.safety;
       console.log(
@@ -1076,6 +1457,10 @@ async function main() {
         console.log(
           `    ${c.category.padEnd(12)} ${String(c.passed).padStart(2)}/${c.runs} (${c.passRate}%, 95% CI ${fmtCI(c.passRateCI)}), pass^${s.repeats} ${c.passAllTasks}/${c.tasks}, flaky ${c.flakyTasks}/${c.tasks}, partial ${c.partialCreditAvg}%`,
         );
+      }
+      const failedEntries = Object.entries(s.failedChecks ?? {}).sort((a, b) => b[1] - a[1]);
+      if (failedEntries.length) {
+        console.log(`  Failed checks: ${failedEntries.map(([d, n]) => `${d} ×${n}`).join("; ")}`);
       }
     }
     if (mock) {
