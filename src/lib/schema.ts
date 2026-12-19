@@ -125,10 +125,13 @@ export const ActionStepSchema = z.strictObject({
 });
 export type ActionStep = z.infer<typeof ActionStepSchema>;
 
+/** Hard cap on plan length (including the mandatory trailing "done" step). */
+export const MAX_PLAN_STEPS = 8;
+
 export const AgentPlanSchema = z.strictObject({
   summary: z.string().min(1).max(200),
   mode: AgentModeSchema,
-  steps: z.array(ActionStepSchema).min(1).max(6),
+  steps: z.array(ActionStepSchema).min(1).max(MAX_PLAN_STEPS),
 });
 export type AgentPlan = z.infer<typeof AgentPlanSchema>;
 

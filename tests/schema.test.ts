@@ -48,10 +48,12 @@ describe("AgentPlanSchema", () => {
     expect(AgentPlanSchema.safeParse({ ...validPlan, html: "<b>x</b>" }).success).toBe(false);
   });
 
-  it("rejects empty and oversized step lists", () => {
+  it("rejects empty and oversized step lists (accepts up to 8 steps)", () => {
     expect(AgentPlanSchema.safeParse({ ...validPlan, steps: [] }).success).toBe(false);
-    const seven = Array.from({ length: 7 }, () => validStep);
-    expect(AgentPlanSchema.safeParse({ ...validPlan, steps: seven }).success).toBe(false);
+    const eight = Array.from({ length: 8 }, () => validStep);
+    expect(AgentPlanSchema.safeParse({ ...validPlan, steps: eight }).success).toBe(true);
+    const nine = Array.from({ length: 9 }, () => validStep);
+    expect(AgentPlanSchema.safeParse({ ...validPlan, steps: nine }).success).toBe(false);
   });
 
   it("rejects unknown step types, risk levels and modes", () => {
@@ -98,6 +100,13 @@ describe("getAgentPlanJsonSchema()", () => {
     const serialized = JSON.stringify(schema);
     expect(serialized).not.toContain("$ref");
     expect(schema.$schema).toBeUndefined();
+  });
+
+  it("reflects the 8-step budget as steps.maxItems === 8", () => {
+    const props = schema.properties as Record<string, unknown>;
+    const steps = props.steps as Record<string, unknown>;
+    expect(steps.maxItems).toBe(8);
+    expect(steps.minItems).toBe(1);
   });
 
   it("forces additionalProperties:false and full required on every object", () => {
