@@ -76,11 +76,753 @@ export function stripWakeWord(text: string): string {
 }
 
 /**
+ * Converts Arabic-Indic digits (٠١٢٣٤٥٦٧٨٩, U+0660–U+0669) and Extended
+ * Arabic-Indic / Persian digits (۰۱۲۳۴۵۶۷۸۹, U+06F0–U+06F9) to ASCII 0–9.
+ * ASCII digits and all other characters are left untouched. Idempotent.
+ */
+export function normalizeVoiceDigits(text: string): string {
+  return text.replace(/[٠-٩۰-۹]/g, (char) => {
+    const code = char.charCodeAt(0);
+    const zero = code >= 0x06f0 ? 0x06f0 : 0x0660;
+    return String.fromCharCode(0x30 + (code - zero));
+  });
+}
+
+/* ------------------------------------------------------------------------- *
+ * Spoken-number normalization (EN + AR, 0–999, conservative)
+ * ------------------------------------------------------------------------- */
+
+interface VoiceToken {
+  text: string;
+  start: number;
+  end: number;
+  /** Lowercased Latin form for English lookups. */
+  en: string;
+  /** Diacritic-free, letter-normalized Arabic form for Arabic lookups. */
+  ar: string;
+}
+
+interface ParsedNumber {
+  value: number;
+  /** Exclusive index of the last consumed token. */
+  end: number;
+}
+
+/** Indexed access for bounds-checked token lookups (strict indexed access). */
+function tokenAt(tokens: VoiceToken[], index: number): VoiceToken {
+  const token = tokens[index];
+  if (!token) throw new RangeError(`token index out of range: ${index}`);
+  return token;
+}
+
+const TOKEN_RE = /[\p{L}\p{M}\p{N}]+/gu;
+// Diacritics (harakat), superscript alef and tatweel are ignored when matching.
+const ARABIC_MARKS_RE = /[ـً-ٰٟ]/g;
+
+/**
+ * Normalizes an Arabic token for dictionary matching only (the original text
+ * is never rewritten): drops diacritics/tatweel, unifies alef forms, ى→ي,
+ * ة→ه and folds the مائة spelling into مئة.
+ */
+function normalizeArabicToken(token: string): string {
+  return token
+    .toLowerCase()
+    .replace(ARABIC_MARKS_RE, "")
+    .replace(/[أإآٱ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/مائه/g, "مئه");
+}
+
+function tokenizeVoiceText(text: string): VoiceToken[] {
+  const tokens: VoiceToken[] = [];
+  const re = new RegExp(TOKEN_RE.source, TOKEN_RE.flags);
+  let match: RegExpExecArray | null = re.exec(text);
+  while (match !== null) {
+    const raw = match[0];
+    tokens.push({
+      text: raw,
+      start: match.index,
+      end: match.index + raw.length,
+      en: raw.toLowerCase(),
+      ar: normalizeArabicToken(raw),
+    });
+    match = re.exec(text);
+  }
+  return tokens;
+}
+
+/** True when two adjacent tokens are separated only by whitespace. */
+function gapIsSpace(text: string, prev: VoiceToken, next: VoiceToken): boolean {
+  return /^\s+$/.test(text.slice(prev.end, next.start));
+}
+
+/** True when two adjacent tokens are separated by whitespace or a hyphen. */
+function gapIsSpaceOrHyphen(
+  text: string,
+  prev: VoiceToken,
+  next: VoiceToken,
+): boolean {
+  const gap = text.slice(prev.end, next.start);
+  return /^\s+$/.test(gap) || /^\s*[-‐-―]\s*$/.test(gap);
+}
+
+const EN_UNITS: Record<string, number> = {
+  zero: 0,
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+};
+const EN_TEENS: Record<string, number> = {
+  ten: 10,
+  eleven: 11,
+  twelve: 12,
+  thirteen: 13,
+  fourteen: 14,
+  fifteen: 15,
+  sixteen: 16,
+  seventeen: 17,
+  eighteen: 18,
+  nineteen: 19,
+};
+const EN_TENS: Record<string, number> = {
+  twenty: 20,
+  thirty: 30,
+  forty: 40,
+  fifty: 50,
+  sixty: 60,
+  seventy: 70,
+  eighty: 80,
+  ninety: 90,
+};
+
+function parseEnglishUnder100(
+  tokens: VoiceToken[],
+  text: string,
+  start: number,
+): ParsedNumber | null {
+  if (start >= tokens.length) return null;
+  const word = tokenAt(tokens, start).en;
+  const tens = EN_TENS[word];
+  if (tens !== undefined) {
+    let value = tens;
+    let end = start + 1;
+    if (
+      end < tokens.length &&
+      gapIsSpaceOrHyphen(text, tokenAt(tokens, end - 1), tokenAt(tokens, end))
+    ) {
+      const unit = EN_UNITS[tokenAt(tokens, end).en];
+      if (unit !== undefined && unit >= 1 && unit <= 9) {
+        value += unit;
+        end += 1;
+      }
+    }
+    return { value, end };
+  }
+  const teen = EN_TEENS[word];
+  if (teen !== undefined) return { value: teen, end: start + 1 };
+  const unit = EN_UNITS[word];
+  if (unit !== undefined) return { value: unit, end: start + 1 };
+  return null;
+}
+
+/** Parses "zero".."nine hundred ninety nine" (0–999) starting at `start`. */
+function parseEnglishNumber(
+  tokens: VoiceToken[],
+  text: string,
+  start: number,
+): ParsedNumber | null {
+  if (start >= tokens.length) return null;
+  const word = tokenAt(tokens, start).en;
+  let hundreds = -1;
+  let afterHundred = start;
+  if (word === "hundred") {
+    hundreds = 100;
+    afterHundred = start + 1;
+  } else {
+    const unit = EN_UNITS[word];
+    if (
+      unit !== undefined &&
+      unit >= 1 &&
+      unit <= 9 &&
+      start + 1 < tokens.length &&
+      tokenAt(tokens, start + 1).en === "hundred" &&
+      gapIsSpaceOrHyphen(text, tokenAt(tokens, start), tokenAt(tokens, start + 1))
+    ) {
+      hundreds = unit * 100;
+      afterHundred = start + 2;
+    }
+  }
+  if (hundreds < 0) return parseEnglishUnder100(tokens, text, start);
+
+  let value = hundreds;
+  let end = afterHundred;
+  let consumedAnd = false;
+  if (
+    end < tokens.length &&
+    tokenAt(tokens, end).en === "and" &&
+    gapIsSpaceOrHyphen(text, tokenAt(tokens, end - 1), tokenAt(tokens, end))
+  ) {
+    consumedAnd = true;
+    end += 1;
+  }
+  let remainder: ParsedNumber | null = null;
+  if (
+    end < tokens.length &&
+    gapIsSpaceOrHyphen(text, tokenAt(tokens, end - 1), tokenAt(tokens, end))
+  ) {
+    const parsed = parseEnglishUnder100(tokens, text, end);
+    if (parsed && parsed.value > 0) remainder = parsed;
+  }
+  if (remainder) {
+    value += remainder.value;
+    end = remainder.end;
+  } else if (consumedAnd) {
+    end = afterHundred;
+  }
+  return { value, end };
+}
+
+const AR_UNITS: Record<string, number> = {
+  صفر: 0,
+  واحد: 1,
+  واحده: 1,
+  اثنان: 2,
+  اثنين: 2,
+  اثنتان: 2,
+  اثنتين: 2,
+  ثلاثه: 3,
+  ثلاث: 3,
+  اربعه: 4,
+  اربع: 4,
+  خمسه: 5,
+  خمس: 5,
+  سته: 6,
+  ست: 6,
+  سبعه: 7,
+  سبع: 7,
+  ثمانيه: 8,
+  ثمان: 8,
+  تسعه: 9,
+  تسع: 9,
+};
+// Prefixes of 11–19 ("أحد عشر" … "تسعة عشر").
+const AR_TEEN_PREFIX: Record<string, number> = {
+  احد: 1,
+  اثنا: 2,
+  اثني: 2,
+  اثنتا: 2,
+  اثنتي: 2,
+  ثلاثه: 3,
+  ثلاث: 3,
+  اربعه: 4,
+  اربع: 4,
+  خمسه: 5,
+  خمس: 5,
+  سته: 6,
+  ست: 6,
+  سبعه: 7,
+  سبع: 7,
+  ثمانيه: 8,
+  ثمان: 8,
+  تسعه: 9,
+  تسع: 9,
+};
+const AR_TENS: Record<string, number> = {
+  عشرون: 20,
+  عشرين: 20,
+  ثلاثون: 30,
+  ثلاثين: 30,
+  اربعون: 40,
+  اربعين: 40,
+  خمسون: 50,
+  خمسين: 50,
+  ستون: 60,
+  ستين: 60,
+  سبعون: 70,
+  سبعين: 70,
+  ثمانون: 80,
+  ثمانين: 80,
+  تسعون: 90,
+  تسعين: 90,
+};
+const AR_HUNDREDS: Record<string, number> = {
+  مئه: 100,
+  مئتان: 200,
+  مائتان: 200,
+  مئتين: 200,
+  مائتين: 200,
+  ثلاثمئه: 300,
+  اربعمئه: 400,
+  خمسمئه: 500,
+  ستمئه: 600,
+  سبعمئه: 700,
+  ثمانمئه: 800,
+  تسعمئه: 900,
+};
+
+const AR_KNOWN_WORDS = new Set<string>([
+  ...Object.keys(AR_UNITS),
+  ...Object.keys(AR_TEEN_PREFIX),
+  ...Object.keys(AR_TENS),
+  ...Object.keys(AR_HUNDREDS),
+  "عشر",
+  "عشره",
+]);
+
+interface ArabicConnector {
+  /** Normalized word following the "و" conjunction. */
+  word: string;
+  /** Token index of that word. */
+  nextIndex: number;
+}
+
+/**
+ * Reads an Arabic "و" conjunction at token `index`: either a standalone "و"
+ * token or the "و" prefix attached to the following number word
+ * ("وعشرون"). Returns the normalized word without the conjunction.
+ */
+function readArabicConnector(
+  tokens: VoiceToken[],
+  text: string,
+  index: number,
+): ArabicConnector | null {
+  if (index <= 0 || index >= tokens.length) return null;
+  if (!gapIsSpace(text, tokenAt(tokens, index - 1), tokenAt(tokens, index))) return null;
+  const word = tokenAt(tokens, index).ar;
+  if (word === "و") {
+    if (
+      index + 1 < tokens.length &&
+      gapIsSpace(text, tokenAt(tokens, index), tokenAt(tokens, index + 1))
+    ) {
+      return { word: tokenAt(tokens, index + 1).ar, nextIndex: index + 1 };
+    }
+    return null;
+  }
+  if (word.length > 1 && word.startsWith("و") && !AR_KNOWN_WORDS.has(word)) {
+    const stripped = word.slice(1);
+    if (AR_KNOWN_WORDS.has(stripped)) {
+      return { word: stripped, nextIndex: index };
+    }
+  }
+  return null;
+}
+
+function parseArabicUnder100(
+  tokens: VoiceToken[],
+  text: string,
+  start: number,
+  firstWord?: string,
+): ParsedNumber | null {
+  if (start >= tokens.length) return null;
+  const word = firstWord ?? tokenAt(tokens, start).ar;
+  const tens = AR_TENS[word];
+  if (tens !== undefined) {
+    let value = tens;
+    let end = start + 1;
+    const connector = readArabicConnector(tokens, text, end);
+    if (connector) {
+      const unit = AR_UNITS[connector.word];
+      if (unit !== undefined && unit >= 1 && unit <= 9) {
+        value += unit;
+        end = connector.nextIndex + 1;
+      }
+    }
+    return { value, end };
+  }
+  const teenPrefix = AR_TEEN_PREFIX[word];
+  if (
+    teenPrefix !== undefined &&
+    start + 1 < tokens.length &&
+    gapIsSpace(text, tokenAt(tokens, start), tokenAt(tokens, start + 1))
+  ) {
+    const next = tokenAt(tokens, start + 1).ar;
+    if (next === "عشر" || next === "عشره") {
+      return { value: 10 + teenPrefix, end: start + 2 };
+    }
+  }
+  if (word === "عشر" || word === "عشره") return { value: 10, end: start + 1 };
+  const unit = AR_UNITS[word];
+  if (unit !== undefined) {
+    // "خمسة وعشرون" = unit + و + tens (21–99).
+    if (unit >= 1 && unit <= 9) {
+      const connector = readArabicConnector(tokens, text, start + 1);
+      if (connector) {
+        const followingTens = AR_TENS[connector.word];
+        if (followingTens !== undefined) {
+          return { value: unit + followingTens, end: connector.nextIndex + 1 };
+        }
+      }
+    }
+    return { value: unit, end: start + 1 };
+  }
+  return null;
+}
+
+/** Parses Arabic number words for 0–999 starting at `start`. */
+function parseArabicNumber(
+  tokens: VoiceToken[],
+  text: string,
+  start: number,
+): ParsedNumber | null {
+  if (start >= tokens.length) return null;
+  const word = tokenAt(tokens, start).ar;
+  let hundreds = -1;
+  let afterHundred = start;
+  const direct = AR_HUNDREDS[word];
+  if (direct !== undefined) {
+    hundreds = direct;
+    afterHundred = start + 1;
+  } else {
+    const unit = AR_UNITS[word];
+    if (
+      unit !== undefined &&
+      unit >= 3 &&
+      unit <= 9 &&
+      start + 1 < tokens.length &&
+      tokenAt(tokens, start + 1).ar === "مئه" &&
+      gapIsSpace(text, tokenAt(tokens, start), tokenAt(tokens, start + 1))
+    ) {
+      hundreds = unit * 100;
+      afterHundred = start + 2;
+    }
+  }
+  if (hundreds < 0) return parseArabicUnder100(tokens, text, start);
+
+  let value = hundreds;
+  let end = afterHundred;
+  const connector = readArabicConnector(tokens, text, end);
+  if (connector) {
+    const remainder = parseArabicUnder100(
+      tokens,
+      text,
+      connector.nextIndex,
+      connector.word,
+    );
+    if (remainder && remainder.value > 0 && remainder.value < 100) {
+      value += remainder.value;
+      end = remainder.end;
+    }
+  }
+  return { value, end };
+}
+
+const EN_BEFORE_CONTEXT = new Set<string>([
+  "to",
+  "equals",
+  "equal",
+  "cell",
+  "cells",
+  "row",
+  "rows",
+  "amount",
+  "value",
+  "values",
+  "total",
+  "price",
+  "quantity",
+  "qty",
+  "number",
+  "no",
+  "column",
+  "col",
+  "into",
+]);
+const AR_BEFORE_CONTEXT = new Set<string>([
+  "الي", // إلى
+  "خليه", // خلية
+  "الخليه",
+  "مبلغ",
+  "المبلغ",
+  "يساوي",
+  "صف",
+  "الصف",
+  "رقم",
+  "عمود",
+  "قيمه", // قيمة
+  "القيمه",
+  "سعر",
+  "السعر",
+  "كميه", // كمية
+  "الكميه",
+]);
+const EN_AFTER_CONTEXT = new Set<string>([
+  "percent",
+  "dollar",
+  "dollars",
+  "usd",
+  "sar",
+  "egp",
+  "aed",
+  "eur",
+  "euro",
+  "euros",
+  "riyal",
+  "riyals",
+  "kg",
+  "km",
+  "cm",
+  "mm",
+  "mg",
+  "ml",
+  "gb",
+  "mb",
+  "ms",
+  "second",
+  "seconds",
+  "sec",
+  "minute",
+  "minutes",
+  "min",
+  "hour",
+  "hours",
+  "day",
+  "days",
+  "week",
+  "weeks",
+  "month",
+  "months",
+  "year",
+  "years",
+]);
+const AR_AFTER_CONTEXT = new Set<string>([
+  "ريال",
+  "ريالات",
+  "دولار",
+  "دولارات",
+  "جنيه",
+  "درهم",
+  "بالمئه", // بالمئة
+  "كيلو",
+  "كجم",
+  "كم",
+  "سم",
+  "متر",
+  "امتار",
+  "جرام",
+  "لتر",
+  "ساعه", // ساعة
+  "ساعات",
+  "دقيقه", // دقيقة
+  "دقائق",
+  "ثانيه", // ثانية
+  "ثواني",
+  "يوم",
+  "ايام",
+  "شهر",
+  "اشهر",
+  "سنه", // سنة
+  "سنوات",
+]);
+// Prose words that turn a single number word into a non-numeric usage
+// ("one of the buttons", "خمسة من الأزرار"); blocks conversion even when a
+// preceding context keyword is present.
+const EN_PROSE_NEXT = new Set<string>([
+  "of",
+  "the",
+  "a",
+  "an",
+  "or",
+  "and",
+  "in",
+  "on",
+  "for",
+  "with",
+  "from",
+  "by",
+  "that",
+  "which",
+  "who",
+  "whom",
+  "whose",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "been",
+  "being",
+  "has",
+  "have",
+  "had",
+  "do",
+  "does",
+  "did",
+  "will",
+  "would",
+  "can",
+  "could",
+  "should",
+  "may",
+  "might",
+  "must",
+  "not",
+  "as",
+  "if",
+  "than",
+  "then",
+  "so",
+  "but",
+  "more",
+  "most",
+  "very",
+  "too",
+  "also",
+  "just",
+  "only",
+  "like",
+  "such",
+  "per",
+]);
+const AR_PROSE_NEXT = new Set<string>([
+  "من",
+  "في",
+  "علي", // على
+  "عن",
+  "هو",
+  "هي",
+  "هم",
+  "التي",
+  "الذي",
+  "الذين",
+  "ما",
+  "لا",
+  "لم",
+  "لن",
+  "قد",
+  "كان",
+  "كانت",
+  "يكون",
+  "او", // أو
+  "ثم",
+  "بل",
+  "لكن",
+  "حتي", // حتى
+  "اذا", // إذا
+  "مع",
+  "بين",
+  "عند",
+  "كل",
+  "بعض",
+  "هذا",
+  "هذه",
+  "ذلك",
+  "تلك",
+  "منذ",
+  "خلال",
+  "ضد",
+  "نحو",
+  "لدي", // لدى
+]);
+
+function hasNumericContext(
+  tokens: VoiceToken[],
+  text: string,
+  start: number,
+  end: number,
+  prevConverted: boolean,
+): boolean {
+  if (prevConverted) return true;
+  const phraseStart = tokenAt(tokens, start).start;
+  const phraseEnd = tokenAt(tokens, end - 1).end;
+  const beforeChar = text.slice(0, phraseStart).trimEnd().slice(-1);
+  const afterChar = text.slice(phraseEnd).trimStart().slice(0, 1);
+  if (beforeChar && "=#$€£".includes(beforeChar)) return true;
+  if (afterChar && "%٪$€£°".includes(afterChar)) return true;
+  if (start > 0) {
+    const prev = tokenAt(tokens, start - 1);
+    if (EN_BEFORE_CONTEXT.has(prev.en) || AR_BEFORE_CONTEXT.has(prev.ar)) {
+      return true;
+    }
+    if (/\d/.test(prev.text)) return true;
+  }
+  if (end < tokens.length) {
+    const next = tokenAt(tokens, end);
+    if (EN_AFTER_CONTEXT.has(next.en) || AR_AFTER_CONTEXT.has(next.ar)) {
+      return true;
+    }
+    if (/\d/.test(next.text)) return true;
+  }
+  return false;
+}
+
+/**
+ * Converts conservative spoken number phrases (0–999, English + Arabic) to
+ * ASCII digits. Supports units, teens, tens, hundreds and compounds joined by
+ * "and"/hyphens or the Arabic "و" ("one hundred twenty" → "120",
+ * "forty-five" → "45", "مئة وعشرون" → "120", "خمسين" → "50").
+ *
+ * A phrase is converted only when it is:
+ * - the whole text (a pure number phrase: "two hundred" → "200", "zero" → "0"), or
+ * - in an obvious value context: preceded by a keyword such as "to", "=",
+ *   "cell", "row", "amount", Arabic "إلى"/"خلية"/"مبلغ", adjacent to a digit
+ *   or unit ("percent", "$", "ريال", …), or following a just-converted phrase.
+ *
+ * Ordinary prose is left untouched: "one of the buttons", "there are two
+ * hundred people" and "خمسة من الأزرار" are unchanged. Deterministic and
+ * idempotent (digits produced never match a number word again).
+ */
+export function normalizeSpokenNumbers(text: string): string {
+  const tokens = tokenizeVoiceText(text);
+  if (tokens.length === 0) return text;
+
+  let result = "";
+  let cursor = 0;
+  let convertedThrough = 0;
+  let i = 0;
+  while (i < tokens.length) {
+    const english = parseEnglishNumber(tokens, text, i);
+    const arabic = parseArabicNumber(tokens, text, i);
+    let parsed: ParsedNumber | null = null;
+    if (english && arabic) {
+      parsed = english.end >= arabic.end ? english : arabic;
+    } else {
+      parsed = english ?? arabic;
+    }
+    if (parsed && parsed.end > i) {
+      const start = i;
+      const end = parsed.end;
+      const pure = start === 0 && end === tokens.length;
+      const singleWord = end - start === 1;
+      const next = end < tokens.length ? tokenAt(tokens, end) : null;
+      const proseUsage =
+        singleWord &&
+        next !== null &&
+        (EN_PROSE_NEXT.has(next.en) || AR_PROSE_NEXT.has(next.ar));
+      const prevConverted = convertedThrough > 0 && start === convertedThrough;
+      if (
+        !proseUsage &&
+        (pure || hasNumericContext(tokens, text, start, end, prevConverted))
+      ) {
+        const phraseStart = tokenAt(tokens, start).start;
+        const phraseEnd = tokenAt(tokens, end - 1).end;
+        result += text.slice(cursor, phraseStart) + String(parsed.value);
+        cursor = phraseEnd;
+        convertedThrough = end;
+        i = end;
+        continue;
+      }
+    }
+    i += 1;
+  }
+  result += text.slice(cursor);
+  return result;
+}
+
+/**
  * Normalizes a raw speech-recognition transcript:
  * - removes zero-width characters and collapses all whitespace to single spaces;
  * - strips repeated leading wake phrases ("hey chromedive, …", "يا كروم دايف …");
  * - strips repeated leading/trailing fillers ("um, uh, open…", "…يعني");
  * - fixes common punctuation spacing while keeping Arabic punctuation (، ؛ ؟);
+ * - converts Arabic-Indic / Persian digits to ASCII and spoken number phrases
+ *   in value contexts to digits ("set cell B2 to one hundred twenty" → "… to 120");
  * - trims to `maxLength` (default 1000) without leaving a trailing space.
  *
  * Idempotent: normalizing an already-normalized string is a no-op.
@@ -111,6 +853,11 @@ export function normalizeVoiceTranscript(
   result = result
     .replace(PUNCTUATION_BEFORE_SPACE_RE, "$1")
     .replace(PUNCTUATION_AFTER_SPACE_RE, "$1 ")
+    .replace(WHITESPACE_RE, " ")
+    .trim();
+
+  result = normalizeVoiceDigits(result);
+  result = normalizeSpokenNumbers(result)
     .replace(WHITESPACE_RE, " ")
     .trim();
 

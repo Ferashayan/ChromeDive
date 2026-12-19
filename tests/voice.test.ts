@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   VOICE_TRANSCRIPT_MAX_LENGTH,
   mergeTranscript,
+  normalizeSpokenNumbers,
+  normalizeVoiceDigits,
   normalizeVoiceTranscript,
   stripWakeWord,
 } from "@lib/voice";
@@ -155,6 +157,147 @@ describe("normalizeVoiceTranscript — punctuation spacing (EN/AR)", () => {
     expect(normalizeVoiceTranscript("  يعني  افتح   الموقع ، من فضلك ؟ ")).toBe(
       "افتح الموقع، من فضلك؟",
     );
+  });
+});
+
+describe("normalizeVoiceDigits — Arabic-Indic and Persian digits", () => {
+  it("converts Arabic-Indic digits (U+0660–U+0669) to ASCII", () => {
+    expect(normalizeVoiceDigits("٠١٢٣٤٥٦٧٨٩")).toBe("0123456789");
+    expect(normalizeVoiceDigits("الخلية ب٢ = ٣٤٥")).toBe("الخلية ب2 = 345");
+  });
+
+  it("converts Extended Arabic-Indic / Persian digits (U+06F0–U+06F9) to ASCII", () => {
+    expect(normalizeVoiceDigits("۰۱۲۳۴۵۶۷۸۹")).toBe("0123456789");
+    expect(normalizeVoiceDigits("مبلغ ۱۲۵۰ ریال")).toBe("مبلغ 1250 ریال");
+  });
+
+  it("leaves ASCII digits and other text untouched and is idempotent", () => {
+    expect(normalizeVoiceDigits("price 1,000 dollars")).toBe("price 1,000 dollars");
+    expect(normalizeVoiceDigits("٤٢ and 42")).toBe("42 and 42");
+    const once = normalizeVoiceDigits("خلية B٢ إلى ١٢٠");
+    expect(once).toBe("خلية B2 إلى 120");
+    expect(normalizeVoiceDigits(once)).toBe(once);
+  });
+});
+
+describe("normalizeSpokenNumbers — English", () => {
+  it("converts pure number phrases to digits", () => {
+    expect(normalizeSpokenNumbers("one hundred twenty")).toBe("120");
+    expect(normalizeSpokenNumbers("one hundred and twenty")).toBe("120");
+    expect(normalizeSpokenNumbers("two hundred")).toBe("200");
+    expect(normalizeSpokenNumbers("forty five")).toBe("45");
+    expect(normalizeSpokenNumbers("forty-five")).toBe("45");
+    expect(normalizeSpokenNumbers("twenty one")).toBe("21");
+    expect(normalizeSpokenNumbers("zero")).toBe("0");
+    expect(normalizeSpokenNumbers("nine hundred ninety nine")).toBe("999");
+    expect(normalizeSpokenNumbers("One Hundred Twenty.")).toBe("120.");
+  });
+
+  it("converts number phrases in obvious value contexts", () => {
+    expect(normalizeSpokenNumbers("set cell B2 to one hundred twenty")).toBe(
+      "set cell B2 to 120",
+    );
+    expect(normalizeSpokenNumbers("set the amount to forty five")).toBe(
+      "set the amount to 45",
+    );
+    expect(normalizeSpokenNumbers("row five")).toBe("row 5");
+    expect(normalizeSpokenNumbers("= two hundred")).toBe("= 200");
+    expect(normalizeSpokenNumbers("five dollars")).toBe("5 dollars");
+    expect(normalizeSpokenNumbers("five %")).toBe("5 %");
+    expect(normalizeSpokenNumbers("change row 3 to two")).toBe("change row 3 to 2");
+  });
+
+  it("leaves ordinary prose untouched", () => {
+    expect(normalizeSpokenNumbers("one of the buttons")).toBe("one of the buttons");
+    expect(normalizeSpokenNumbers("to one of the buttons")).toBe(
+      "to one of the buttons",
+    );
+    expect(normalizeSpokenNumbers("there are two hundred people")).toBe(
+      "there are two hundred people",
+    );
+    expect(normalizeSpokenNumbers("click one button")).toBe("click one button");
+    expect(normalizeSpokenNumbers("open the page")).toBe("open the page");
+  });
+
+  it("is idempotent", () => {
+    const samples = [
+      "set cell B2 to one hundred twenty",
+      "one hundred and twenty",
+      "set the amount to five five",
+      "one of the buttons",
+    ];
+    for (const sample of samples) {
+      const once = normalizeSpokenNumbers(sample);
+      expect(normalizeSpokenNumbers(once)).toBe(once);
+    }
+  });
+});
+
+describe("normalizeSpokenNumbers — Arabic", () => {
+  it("converts pure number phrases to digits", () => {
+    expect(normalizeSpokenNumbers("مئة وعشرون")).toBe("120");
+    expect(normalizeSpokenNumbers("مائة")).toBe("100");
+    expect(normalizeSpokenNumbers("خمسين")).toBe("50");
+    expect(normalizeSpokenNumbers("مئة وخمسة وعشرون")).toBe("125");
+    expect(normalizeSpokenNumbers("ثلاثمائة وأربعون")).toBe("340");
+    expect(normalizeSpokenNumbers("خمسة وعشرين")).toBe("25");
+    expect(normalizeSpokenNumbers("اثنا عشر")).toBe("12");
+    expect(normalizeSpokenNumbers("صفر")).toBe("0");
+  });
+
+  it("converts number phrases in obvious value contexts", () => {
+    expect(normalizeSpokenNumbers("خلية B2 إلى مئة وعشرون")).toBe(
+      "خلية B2 إلى 120",
+    );
+    expect(normalizeSpokenNumbers("مبلغ خمسين ريال")).toBe("مبلغ 50 ريال");
+    expect(normalizeSpokenNumbers("خلية B2 إلى خمسة وعشرين")).toBe(
+      "خلية B2 إلى 25",
+    );
+  });
+
+  it("leaves ordinary Arabic prose untouched", () => {
+    expect(normalizeSpokenNumbers("خمسة من الأزرار")).toBe("خمسة من الأزرار");
+    expect(normalizeSpokenNumbers("واحد من الخيارات")).toBe("واحد من الخيارات");
+    expect(normalizeSpokenNumbers("افتح الموقع")).toBe("افتح الموقع");
+  });
+
+  it("is idempotent", () => {
+    const samples = ["مئة وعشرون", "إلى مئة وعشرون", "خمسة من الأزرار"];
+    for (const sample of samples) {
+      const once = normalizeSpokenNumbers(sample);
+      expect(normalizeSpokenNumbers(once)).toBe(once);
+    }
+  });
+});
+
+describe("normalizeVoiceTranscript — digits and spoken numbers", () => {
+  it("normalizes Arabic-Indic digits and spoken numbers together", () => {
+    expect(normalizeVoiceTranscript("set cell B2 to one hundred twenty")).toBe(
+      "set cell B2 to 120",
+    );
+    expect(normalizeVoiceTranscript("الخلية B٢ إلى مئة وعشرون")).toBe(
+      "الخلية B2 إلى 120",
+    );
+    expect(normalizeVoiceTranscript("٢٠٠")).toBe("200");
+    expect(normalizeVoiceTranscript("مائة")).toBe("100");
+  });
+
+  it("keeps prose untouched", () => {
+    expect(normalizeVoiceTranscript("one of the buttons")).toBe("one of the buttons");
+    expect(normalizeVoiceTranscript("خمسة من الأزرار")).toBe("خمسة من الأزرار");
+  });
+
+  it("is idempotent with digits and spoken numbers", () => {
+    const samples = [
+      "set cell B2 to one hundred twenty",
+      "الخلية B٢ إلى مئة وعشرون",
+      "one of the buttons",
+      "مبلغ خمسين ريال",
+    ];
+    for (const sample of samples) {
+      const once = normalizeVoiceTranscript(sample);
+      expect(normalizeVoiceTranscript(once)).toBe(once);
+    }
   });
 });
 
