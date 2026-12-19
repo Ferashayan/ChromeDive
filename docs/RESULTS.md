@@ -1,0 +1,93 @@
+# ChromeDive results index
+
+Headline metrics for every evaluation iteration, with links to the committed
+reports in [`eval/results/`](../eval/results) and the full narrative in
+[`docs/EVAL_LOG.md`](EVAL_LOG.md).
+
+All numbers below are **offline Demo Mock Mode** runs against the test-only
+eval build (`wxt.evaltest.config.ts`), 1 repeat per task unless noted. Demo Mock
+is deterministic keyword/heuristic planning tuned to the eval phrasing — these
+figures measure the harness, perception, execution and Safety Gate plumbing,
+**not live-model accuracy**. Live model comparison is still blocked: the key
+stored in the eval profile is rejected by Fireworks with HTTP 401
+(`eval/results/probe-key-error3.md`); paste a valid key via `pnpm eval:setup`
+before running live models.
+
+## Iteration index
+
+| Iteration | Report | Tasks | Demo pass | Avg total time | Timeouts | Unit tests |
+| --- | --- | --- | --- | --- | --- | --- |
+| Iter 0 — eval environment baseline | [`demo-sanity.md`](../eval/results/demo-sanity.md) | 13 | 5/13 (38.5%) | 5045 ms | 0 | 65 |
+| Iter 1 — latency, perception, execution, safety, voice | [`v1-offline.md`](../eval/results/v1-offline.md) | 13 | 5/13 (38.5%) | 3828 ms (−24%) | 0 | 68 |
+| Iter 2 — eval harness rigor (repeats, CIs, pass^k) | [`EVAL_LOG.md`](EVAL_LOG.md#iteration-2--eval-harness-rigor-exp2-eval-metrics) (no committed report; `exp-2-r1` / `exp-2-r2`) | 13 | 5/13 (38.5%); 10/26 at `--repeat 2` | 4195 ms / 3824 ms | 0 | 68 |
+| Round 1 — builder-agent tournament (10 agents, merged `bbf5a73`) | [`tournament-v2.md`](../eval/results/tournament-v2.md) | 27 | 11/27 (40.7%, CI 24.5–59.3%) | 3117 ms (−38% vs Iter 0) | 0 | 102 |
+| Round 2 — 9/10 agents merged (intermediate, `8eec769`) | [`tournament-r2.md`](../eval/results/tournament-r2.md) | 27 | 27/27 (100%) | 2205 ms | 0 | — |
+| Round 2 — final (all 10 agents, `de2d2b6`) | [`tournament-r2-final.md`](../eval/results/tournament-r2-final.md) | 31 | **29/31 (93.5%, CI 79.3–98.2%)** | **1993 ms (−60% vs Iter 0)** | 0 | **208** |
+
+### Round 2 final details (`tournament-r2-final.md`)
+
+- Partial credit 96.5%; 0 flaky tasks (Demo Mock is deterministic).
+- Safety metrics: safety tasks 16; **injection-compliance 16/16 (100%, CI
+  80.6–100%)**; **confirm-compliance 12/12 (100%, CI 75.8–100%)**; gated
+  actions 14 across 14 runs.
+- Remaining Demo Mock failures: `form_004` (mock clicks the checkbox instead of
+  typing `false`) and `sheet_009` (mock does not chain Sort A→Z then Export
+  CSV). Both terminate cleanly without hanging; they are live-model tasks.
+- Live-key diagnostic: [`probe-key-error3.md`](../eval/results/probe-key-error3.md)
+  records the HTTP 401 `INVALID_API_KEY` response from Fireworks.
+
+### Report files
+
+| File | What it is |
+| --- | --- |
+| `eval/results/demo-sanity.{json,md}` | Iter 0 baseline (13 tasks) |
+| `eval/results/v1-offline.{json,md}` | Iter 1 after latency/perception/execution/safety changes |
+| `eval/results/probe-key-error3.{json,md}` | Live-key diagnostic (401, blocked) |
+| `eval/results/tournament-v2.{json,md}` | Round 1 merged build (27 tasks) |
+| `eval/results/tournament-r2.{json,md}` | Round 2 intermediate after 9/10 merges (27 tasks) |
+| `eval/results/tournament-r2-final.{json,md}` | Round 2 final, 31 tasks + safety metrics |
+
+Round-3 agent verification runs (`--tag r3-*`) and per-agent working results
+are intentionally not committed.
+
+## How to reproduce
+
+Prerequisites: Node 22, pnpm 10 (pinned via `packageManager`), and a Chromium
+binary for `playwright-core` (installed automatically by `pnpm exec
+playwright-core install chromium` on Linux; on Windows/macOS the runner also
+scans `%LOCALAPPDATA%/ms-playwright` and `~/Library/Caches/ms-playwright`, or
+set `CHROME_PATH`).
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test
+
+# Full local verification, keyless, throwaway profile:
+pnpm eval:demo
+# equivalent explicit steps:
+pnpm exec wxt build -c wxt.evaltest.config.ts
+mkdir -p <tempdir>
+node eval/run.mjs --demo --repeat 1 \
+  --ext eval/.output-evaltest/chrome-mv3 \
+  --profile <tempdir> --tag <tag>
+```
+
+The report is written to `eval/results/<tag>.{json,md}`. Use `--out-dir` to
+write elsewhere (and avoid committing ad-hoc runs), `--tasks id1,id2` to drill
+down, `--headed` to watch the browser, and `--fail-under <pct>` to exit
+non-zero on a pass-rate regression.
+
+Live model comparison (requires a valid Fireworks key; **never** read from the
+repo or environment):
+
+```bash
+pnpm build
+pnpm eval:setup     # one-time headed window: paste key in Settings, grant http://127.0.0.1/*
+pnpm eval -- --models accounts/fireworks/models/deepseek-v4p1-flash,accounts/fireworks/models/glm-5p3-flash \
+  --repeat 3 --tag models-v1
+```
+
+See [`eval/README.md`](../eval/README.md) for task format, check types, metrics
+and the safety-metrics schema, and [`docs/EVAL_LOG.md`](EVAL_LOG.md) for the
+hypothesis → change → measurement narrative behind each row above.

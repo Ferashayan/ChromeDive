@@ -394,3 +394,29 @@ so "Inspect JSON trace" opens synchronously with its `<pre>` content).
 (`form_004`, `sheet_009`). A Chromium smoke test confirmed the lazy chunks load
 from `chunks/` with no console/page errors, the history panel opens, and the
 settings drawer mounts on click and closes with Escape.
+
+---
+
+## Round 3 — documentation index (`r3/10-docs-index`)
+
+Docs-only pass on top of `e7c7f46`; no extension or eval code changed, so the
+Round 2 final baseline stands (31 tasks, 29/31 Demo Mock, avg 1993 ms, 208
+unit tests, 0 timeouts).
+
+- `README.md` — refreshed architecture diagram, message flow, security model,
+  Fireworks integration, project structure, scripts and manual testing
+  checklist to cover what landed in rounds 1–2 (open shadow DOM perception,
+  injection scanner, plan cache + SSE streaming, prompt v2, confirm
+  origin/value, push-to-talk + on-device voice, run history, zip artifact and
+  `eval:demo`).
+- `docs/RESULTS.md` (new) — iteration index Iter 0 → Round 2 linking every
+  committed report in `eval/results/` with headline metrics (tasks, pass, avg
+  total, timeouts, unit tests, safety metrics) plus a reproduce section.
+- `docs/CONTRIBUTING.md` (new) — dev setup, scripts, test/eval workflow, hard
+  coding constraints (strict TS, zero dynamic code, permissions policy,
+  manifest guards) and commit/PR conventions.
+- `eval/README.md` — unchanged (already current for 31 tasks, `anyOf`, safety
+  metrics and `pnpm eval:demo`).
+
+Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
+401); all figures in the docs are offline Demo Mock results.
