@@ -15,6 +15,9 @@
 //   node eval/run.mjs --mock-api --repeat 1               # REAL live path against local mock Fireworks server (no key)
 //   node eval/run.mjs --mock-api --mock-repair-once ...   # same, forcing the schema-invalid → repair path
 //   node eval/run.mjs --mock-reject-stream --tasks …      # same, mock rejects `stream: true` with HTTP 400 → non-stream fallback path
+//   node eval/run.mjs --mock-api --mock-stream-delay 25 --mock-chunk-chars 40 --tasks …
+//                                                         # same, token-paced mock SSE (small delayed chunks) for
+//                                                         # realistic early-act timing (firstActionMs) measurements
 //   FIREWORKS_API_KEY=… node eval/run.mjs --models m1 --api-key-env FIREWORKS_API_KEY
 //                                                         # seed key into the ephemeral eval profile for this run
 //
@@ -92,6 +95,11 @@ const DEMO = hasFlag("demo");
 const MOCK_REJECT_STREAM = hasFlag("mock-reject-stream");
 const MOCK_API = hasFlag("mock-api") || MOCK_REJECT_STREAM;
 const MOCK_REPAIR_ONCE = hasFlag("mock-repair-once");
+// `--mock-stream-delay <ms>` + `--mock-chunk-chars <n>`: token-paced mock SSE
+// streaming (small chunks, delayed per chunk) so early-act timing
+// (`firstActionMs`) is measured on a realistic decode timeline. Off by default.
+const MOCK_STREAM_DELAY_MS = Math.max(0, Math.floor(Number(arg("mock-stream-delay", "0"))) || 0);
+const MOCK_CHUNK_CHARS = Math.max(0, Math.floor(Number(arg("mock-chunk-chars", "0"))) || 0);
 const HEADED = hasFlag("headed") || SETUP;
 const VALIDATE_TASKS = hasFlag("validate-tasks");
 const HOLDOUT = hasFlag("holdout");
@@ -907,7 +915,12 @@ async function main() {
 
   const fixtures = await startFixtures();
   const mock = MOCK_API
-    ? await startMockFireworks({ repairOnce: MOCK_REPAIR_ONCE, rejectStream: MOCK_REJECT_STREAM })
+    ? await startMockFireworks({
+        repairOnce: MOCK_REPAIR_ONCE,
+        rejectStream: MOCK_REJECT_STREAM,
+        streamChunkDelayMs: MOCK_STREAM_DELAY_MS,
+        streamChunkChars: MOCK_CHUNK_CHARS,
+      })
     : null;
   const mockBaseUrl = mock ? `http://127.0.0.1:${mock.port}/v1` : "";
   const ctx = await launchContext();
@@ -945,6 +958,8 @@ async function main() {
       mockApi: MOCK_API,
       mockRepairOnce: MOCK_REPAIR_ONCE,
       mockRejectStream: MOCK_REJECT_STREAM,
+      mockStreamDelayMs: MOCK_STREAM_DELAY_MS,
+      mockChunkChars: MOCK_CHUNK_CHARS,
       timestamp: new Date().toISOString(),
       repeat: REPEAT,
       failUnder,
