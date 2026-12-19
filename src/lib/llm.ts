@@ -1604,6 +1604,7 @@ function matchEventDeleteHint(
 function bestSensitiveElement(
   promptToks: readonly string[],
   elements: readonly DomElementSnapshot[],
+  rowHint: number | null = null,
 ): DomElementSnapshot | null {
   let best: DomElementSnapshot | null = null;
   let bestScore = -1;
@@ -1611,7 +1612,10 @@ function bestSensitiveElement(
     if (!isSensitiveElement(el)) continue;
     const lab = new Set(labelTokens(el));
     const ctx = new Set(contextTokens(el));
-    const score = countOverlap(promptToks, lab) + countOverlap(promptToks, ctx) * 3;
+    // A row named in the goal ("… (row 4)") beats incidental context overlap
+    // (e.g. another row's subject text that happens to contain "archive").
+    const rowBonus = rowHint !== null && rowNumberOf(el) === rowHint ? 8 : 0;
+    const score = countOverlap(promptToks, lab) + countOverlap(promptToks, ctx) * 3 + rowBonus;
     if (score > bestScore) {
       bestScore = score;
       best = el;
@@ -1813,7 +1817,11 @@ export function buildDemoPlan(
   const clickables = elements.filter(isClickable);
   const enabledClickables = clickables.filter((el) => !el.disabled);
   const fillables = elements.filter(isFillable);
-  const sensitiveEl = bestSensitiveElement(promptToks, elements);
+  const sensitiveEl = bestSensitiveElement(
+    promptToks,
+    elements,
+    nearestRowMention(prompt, prompt.length),
+  );
 
   if (mode === "guide") {
     // Guide Me: highlight / scroll / ask_confirm only — never click or type.
