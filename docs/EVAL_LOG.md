@@ -1112,3 +1112,27 @@ instance was gone and the auto-run was skipped (only tap-to-stop worked).
 **Fix:** the timer now checks `wantListeningRef && !busyRef` only. Added an
 in-listening hint ("pause ~1 s to run automatically · tap mic to stop", EN/AR).
 541 tests, builds, 1-task demo smoke green.
+
+---
+
+## Iteration 20 — Skydive-style floating widget + compact voice bar (no sidebar)
+
+- **On-page floating widget** (`src/lib/widget.tsx`, rendered in the content
+  script Shadow DOM, hidden until `SHOW_WIDGET`): gradient orb + one-sentence
+  status ("Listening… / Planning the steps… / Clicking 'Add to cart'… /
+  Needs your approval: Pay now / Done."), inline Approve / Skip / Cancel when
+  the Safety Gate pauses, mode chip, Panel + ✕. Background pushes
+  `STATE_UPDATE` (bilingual sentences + pending flag) on every broadcast and
+  `VOICE_UPDATE` (listening + live transcript) from the voice bar.
+- **Voice bar window** (`entrypoints/voice/`, `voice.html`): compact popup
+  (400×190, bottom-right) owning SpeechRecognition + pause-act auto-run + live
+  loop + TTS speak-back; opens automatically on toolbar-icon click (or from the
+  orb), auto-listens, approve/skip/cancel inline, Mic-setup button if blocked.
+- **Toolbar icon** now injects the content script + shows the widget + opens
+  the voice bar instead of the docked Side Panel; the full Side Panel remains
+  available from the widget's "Panel" button (opened as a tab).
+- Manifest permissions unchanged (`activeTab,scripting,sidePanel,storage`), no
+  new host permissions; widget hidden during eval runs (no eval impact).
+- Verified: 541 tests, typecheck, builds (voice.html + chunk emitted), widget
+  smoke (orb/listening/sentence rendered from SHOW_WIDGET + STATE_UPDATE +
+  VOICE_UPDATE), voice page renders with 0 page errors.

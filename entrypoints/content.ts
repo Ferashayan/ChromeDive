@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { Fragment, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { browser } from "wxt/browser";
 import { createShadowRootUi } from "wxt/utils/content-script-ui/shadow-root";
@@ -12,6 +12,7 @@ import {
 } from "@lib/domExtractor";
 import { executeStep } from "@lib/executor";
 import { OverlayRoot, overlayController } from "@lib/overlay";
+import { WidgetRoot, widgetController } from "@lib/widget";
 import "@lib/overlay.css";
 import { parseBgToContent, type BgToContentMessage } from "@lib/contentMessages";
 import type { ContentToBgMessage } from "@lib/schema";
@@ -90,6 +91,33 @@ async function handleMessage(raw: unknown): Promise<unknown> {
       return { ok: true };
     }
 
+    case "SHOW_WIDGET": {
+      widgetController.show();
+      return { ok: true };
+    }
+
+    case "HIDE_WIDGET": {
+      widgetController.hide();
+      return { ok: true };
+    }
+
+    case "STATE_UPDATE": {
+      widgetController.setStateUpdate({
+        state: msg.state,
+        mode: msg.mode,
+        language: msg.language,
+        sentenceEn: msg.sentenceEn,
+        sentenceAr: msg.sentenceAr,
+        pending: msg.pending,
+      });
+      return { ok: true };
+    }
+
+    case "VOICE_UPDATE": {
+      widgetController.setVoice({ listening: msg.listening, transcript: msg.transcript });
+      return { ok: true };
+    }
+
     case "SET_DELTA_TRACKING": {
       setDeltaTracking(msg.enabled, (payload) => {
         const delta: ContentToBgMessage = { type: "DOM_DELTA", payload };
@@ -128,7 +156,9 @@ export default defineContentScript({
       append: "last",
       onMount(container) {
         const root = createRoot(container);
-        root.render(createElement(OverlayRoot));
+        root.render(
+          createElement(Fragment, null, createElement(OverlayRoot), createElement(WidgetRoot)),
+        );
         return root;
       },
       onRemove(root) {

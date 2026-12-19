@@ -39,6 +39,7 @@ import {
   type DomSnapshotPayload,
   type ElementMeta,
   type ErrorInfo,
+  type Language,
   type Notice,
   type OverlayTone,
   type PendingConfirm,
@@ -218,12 +219,64 @@ function snapshot(): BgStateSnapshot {
   });
 }
 
+/** Last known UI language (from settings) — used for on-page widget copy. */
+let cachedLanguage: Language = "en";
+/** Window id of the compact floating voice bar (if open). */
+let voiceWindowId: number | null = null;
+
+/** One-sentence "what is happening now" copy for the floating on-page widget. */
+function stateSentences(): { en: string; ar: string } {
+  const index = session.currentStepIndex;
+  const step = session.plan && index !== null ? session.plan.steps[index] : undefined;
+  switch (session.state) {
+    case "PERCEIVING":
+      return { en: "Reading the page…", ar: "جارٍ قراءة الصفحة…" };
+    case "PLANNING":
+      return { en: "Planning the steps…", ar: "جارٍ تخطيط الخطوات…" };
+    case "AWAITING_CONFIRM": {
+      const label = session.pendingConfirm?.targetLabel ?? "";
+      return {
+        en: label ? `Needs your approval: ${label}` : "Needs your approval.",
+        ar: label ? `يتطلب تأكيدك: ${label}` : "يتطلب تأكيدك.",
+      };
+    }
+    case "EXECUTING":
+      return step
+        ? { en: step.instructionEn, ar: step.instructionAr }
+        : { en: "Working…", ar: "جارٍ التنفيذ…" };
+    case "VERIFYING":
+      return { en: "Checking the result…", ar: "جارٍ التحقق من النتيجة…" };
+    case "DONE":
+      return { en: "Done.", ar: "تم." };
+    case "ERROR":
+      return {
+        en: session.error?.messageEn ?? "Something went wrong.",
+        ar: session.error?.messageAr ?? "حدث خطأ ما.",
+      };
+    default:
+      return { en: "Ready — say or type a goal.", ar: "جاهز — قل هدفك أو اكتبه." };
+  }
+}
+
 function broadcast(): void {
+  const snap = snapshot();
   void browser.runtime
-    .sendMessage({ type: "STATE_SNAPSHOT", state: snapshot() })
+    .sendMessage({ type: "STATE_SNAPSHOT", state: snap })
     .catch(() => {
       /* side panel closed — nothing listening */
     });
+  if (session.tabId !== null) {
+    const { en, ar } = stateSentences();
+    void sendToContent(session.tabId, {
+      type: "STATE_UPDATE",
+      state: session.state,
+      mode: session.mode,
+      language: cachedLanguage,
+      sentenceEn: en.slice(0, 240),
+      sentenceAr: ar.slice(0, 240),
+      pending: session.state === "AWAITING_CONFIRM",
+    });
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -337,7 +390,9 @@ function errorInfo(code: string, detail?: string): ErrorInfo {
 async function loadSettings(): Promise<Settings> {
   try {
     const stored = await browser.storage.local.get(SETTINGS_STORAGE_KEY);
-    return parseSettings(stored[SETTINGS_STORAGE_KEY]);
+    const parsed = parseSettings(stored[SETTINGS_STORAGE_KEY]);
+    cachedLanguage = parsed.language;
+    return parsed;
   } catch {
     return parseSettings(undefined);
   }
@@ -1072,6 +1127,29 @@ async function highlightStep(index: number): Promise<{ ok: boolean; error?: stri
 }
 
 async function handleContentMessage(message: ContentToBgMessage): Promise<void> {
+  if (message.type === "WIDGET_ACTION") {
+    switch (message.action) {
+      case "toggle_voice":
+        await openOrFocusVoiceWindow();
+        break;
+      case "approve":
+        await approveStep();
+        break;
+      case "skip":
+        await skipStep();
+        break;
+      case "cancel":
+        await cancelPlan();
+        break;
+      case "open_panel":
+        void browser.tabs.create({ url: browser.runtime.getURL("/sidepanel.html") });
+        break;
+      case "hide":
+        if (session.tabId !== null) await sendToContent(session.tabId, { type: "HIDE_WIDGET" });
+        break;
+    }
+    return;
+  }
   if (message.type === "DOM_DELTA") {
     // If the page changed under a pending confirmation, re-validate the target.
     const pending = session.pendingConfirm;
@@ -1100,6 +1178,7 @@ async function handleSidepanelMessage(
 ): Promise<Record<string, unknown>> {
   switch (message.type) {
     case "GET_STATE": {
+      void loadSettings(); // refresh cachedLanguage for widget copy
       const tab = await getActiveTab();
       if (tab) {
         // URL is visible only while activeTab / host access is live; clear it otherwise.
@@ -1187,6 +1266,48 @@ const BUSY_STATES: ReadonlySet<AgentState> = new Set([
  * toolbar-icon click). The tab URL is only visible while activeTab or a host
  * permission is live, so targetOrigin is cleared when it is not.
  */
+/** Open (or focus) the compact floating voice bar window near the bottom-right. */
+async function openOrFocusVoiceWindow(): Promise<void> {
+  if (voiceWindowId !== null) {
+    try {
+      await browser.windows.get(voiceWindowId);
+      void browser.runtime.sendMessage({ type: "CD_VOICE_TOGGLE" }).catch(() => {});
+      return;
+    } catch {
+      voiceWindowId = null;
+    }
+  }
+  try {
+    let left: number | undefined;
+    let top: number | undefined;
+    try {
+      const win = await browser.windows.getLastFocused();
+      if (
+        typeof win.left === "number" &&
+        typeof win.top === "number" &&
+        typeof win.width === "number" &&
+        typeof win.height === "number"
+      ) {
+        left = Math.max(0, win.left + win.width - 430);
+        top = Math.max(0, win.top + win.height - 230);
+      }
+    } catch {
+      /* window bounds unavailable */
+    }
+    const created = await browser.windows.create({
+      url: browser.runtime.getURL("/voice.html"),
+      type: "popup",
+      width: 400,
+      height: 190,
+      ...(left !== undefined ? { left } : {}),
+      ...(top !== undefined ? { top } : {}),
+    });
+    voiceWindowId = created?.id ?? null;
+  } catch {
+    /* windows API unavailable */
+  }
+}
+
 async function refreshActiveTabState(): Promise<void> {
   if (BUSY_STATES.has(session.state)) return;
   const tab = await getActiveTab();
@@ -1214,13 +1335,25 @@ export default defineBackground(() => {
     void persistPlanCacheNow();
   });
 
+  browser.windows.onRemoved.addListener((windowId) => {
+    if (windowId === voiceWindowId) voiceWindowId = null;
+  });
+
   browser.action.onClicked.addListener((tab) => {
-    if (tab.id !== undefined) {
-      void browser.sidePanel.open({ tabId: tab.id }).catch(() => {
-        /* older Chromium without sidePanel.open */
-      });
-    }
-    void refreshActiveTabState();
+    // Skydive-style: show the floating orb + status on the page and open the
+    // compact voice bar (listening). The full Side Panel stays available from
+    // the widget's "Panel" button.
+    void (async () => {
+      if (tab.id !== undefined) {
+        const injection = await ensureContentScript(tab.id);
+        if (injection.ok) {
+          if (session.tabId === null) session.tabId = tab.id;
+          await sendToContent(tab.id, { type: "SHOW_WIDGET" });
+        }
+      }
+      await openOrFocusVoiceWindow();
+      await refreshActiveTabState();
+    })();
   });
 
   browser.tabs.onActivated.addListener(() => {
@@ -1234,6 +1367,20 @@ export default defineBackground(() => {
   });
 
   browser.runtime.onMessage.addListener((rawMessage, _sender, sendResponse) => {
+    // Voice-bar page → background: forward listening state to the on-page widget.
+    if (
+      rawMessage !== null &&
+      typeof rawMessage === "object" &&
+      (rawMessage as { type?: unknown }).type === "CD_VOICE_STATE"
+    ) {
+      const voice = rawMessage as { listening?: unknown; transcript?: unknown };
+      const listening = Boolean(voice.listening);
+      const transcript = typeof voice.transcript === "string" ? voice.transcript.slice(0, 400) : "";
+      if (session.tabId !== null) {
+        void sendToContent(session.tabId, { type: "VOICE_UPDATE", listening, transcript });
+      }
+      return false;
+    }
     const sideMsg = parseSidepanelToBg(rawMessage);
     if (sideMsg) {
       void handleSidepanelMessage(sideMsg)

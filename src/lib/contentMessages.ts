@@ -79,6 +79,23 @@ export const BgToContentMessageSchema = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("CLEAR_OVERLAY") }),
   z.strictObject({ type: z.literal("SET_DELTA_TRACKING"), enabled: z.boolean() }),
+  /** Floating on-page widget (Skydive-style orb + status sentence). */
+  z.strictObject({ type: z.literal("SHOW_WIDGET") }),
+  z.strictObject({ type: z.literal("HIDE_WIDGET") }),
+  z.strictObject({
+    type: z.literal("STATE_UPDATE"),
+    state: z.string().max(32),
+    mode: AgentModeSchema,
+    language: z.enum(["ar", "en"]),
+    sentenceEn: z.string().max(240),
+    sentenceAr: z.string().max(240),
+    pending: z.boolean(),
+  }),
+  z.strictObject({
+    type: z.literal("VOICE_UPDATE"),
+    listening: z.boolean(),
+    transcript: z.string().max(400),
+  }),
 ]);
 export type BgToContentMessage = z.infer<typeof BgToContentMessageSchema>;
 

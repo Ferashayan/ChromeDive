@@ -421,6 +421,10 @@ export const ContentToBgMessageSchema = z.discriminatedUnion("type", [
     ok: z.boolean(),
     error: z.string().max(200).nullable(),
   }),
+  z.strictObject({
+    type: z.literal("WIDGET_ACTION"),
+    action: z.enum(["toggle_voice", "approve", "skip", "cancel", "open_panel", "hide"]),
+  }),
 ]);
 export type ContentToBgMessage = z.infer<typeof ContentToBgMessageSchema>;
 
