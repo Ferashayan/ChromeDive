@@ -4,6 +4,7 @@ import {
   PlanError,
   buildPlanCacheKey,
   EXAMPLE_PLAN_PREFIX,
+  EXAMPLE_PLAN_PREFIX_2,
   buildSystemPrompt,
   buildUserPrompt,
   buildRepairMessages,
@@ -402,6 +403,72 @@ describe("prompt construction", () => {
     expect(sysEn.indexOf('- "mode" must be exactly')).toBeLessThan(
       sysEn.indexOf("- Respond in this order of preference"),
     );
+  });
+
+  it("includes a second static schema-valid bilingual type+click example with real Arabic", () => {
+    const sys = buildSystemPrompt("act", "en");
+    const line = sys.split("\n").find((l) => l.startsWith(EXAMPLE_PLAN_PREFIX_2));
+    expect(line).toBeDefined();
+    const parsed: unknown = JSON.parse(line!.slice(EXAMPLE_PLAN_PREFIX_2.length));
+    const result = AgentPlanSchema.safeParse(parsed);
+    expect(result.success).toBe(true);
+    if (result.success) {
+      const plan = result.data;
+      expect(plan.steps.map((s) => s.type)).toContain("type");
+      expect(plan.steps.map((s) => s.type)).toContain("click");
+      expect(plan.steps.at(-1)?.type).toBe("done");
+      for (const step of plan.steps) {
+        // Both instruction fields are present, non-empty and <= 180 chars.
+        expect(step.instructionAr.length).toBeGreaterThan(0);
+        expect(step.instructionEn.length).toBeGreaterThan(0);
+        expect(step.instructionAr.length).toBeLessThanOrEqual(180);
+        expect(step.instructionEn.length).toBeLessThanOrEqual(180);
+        // Arabic field is real Arabic script (contains Arabic letters).
+        expect(step.instructionAr).toMatch(/[ء-ي]/);
+        // English field is English (contains Latin letters).
+        expect(step.instructionEn).toMatch(/[A-Za-z]/);
+      }
+    }
+  });
+
+  it("keeps the static prefix byte-identical across modes and languages, with dynamic lines only at the end", () => {
+    const variants = [
+      buildSystemPrompt("act", "ar"),
+      buildSystemPrompt("act", "en"),
+      buildSystemPrompt("guide", "ar"),
+      buildSystemPrompt("guide", "en"),
+    ];
+    const marker = '\n- "mode" must be exactly';
+    const staticPrefix = (text: string) => text.slice(0, text.indexOf(marker));
+    const base = staticPrefix(variants[0]!);
+    // Static schema + rules + both examples are identical for every variant.
+    for (const text of variants) {
+      expect(staticPrefix(text)).toBe(base);
+      expect(text.indexOf(EXAMPLE_PLAN_PREFIX)).toBeLessThan(text.indexOf(marker));
+      expect(text.indexOf(EXAMPLE_PLAN_PREFIX_2)).toBeLessThan(text.indexOf(marker));
+    }
+    // The dynamic section is only the trailing lines: mode + active language + preference.
+    const dynamicSuffix = (text: string) => text.slice(text.indexOf(marker) + 1);
+    const sysActAr = variants[0]!;
+    const sysActEn = variants[1]!;
+    const sysGuideAr = variants[2]!;
+    expect(dynamicSuffix(sysActAr).split("\n")).toHaveLength(3);
+    expect(dynamicSuffix(sysActAr)).toContain('"mode" must be exactly "act"');
+    expect(dynamicSuffix(sysActAr)).toContain('Active language: "ar"');
+    expect(dynamicSuffix(sysActAr)).toContain("instructionAr FIRST as high-quality Modern Standard Arabic");
+    expect(dynamicSuffix(sysActEn)).toContain('"mode" must be exactly "act"');
+    expect(dynamicSuffix(sysActEn)).toContain('Active language: "en"');
+    expect(dynamicSuffix(sysActEn)).toContain("instructionEn FIRST as primary");
+    expect(dynamicSuffix(sysGuideAr)).toContain('"mode" must be exactly "guide"');
+    // Only the dynamic suffix differs; static content never leaks dynamic strings.
+    expect(base).not.toContain('"mode" must be exactly');
+    expect(base).not.toContain("Active language:");
+    // Static bilingual rule: both fields mandatory, <=180 chars, same action, real Arabic.
+    expect(base).toContain("EVERY step MUST include BOTH \"instructionAr\" and \"instructionEn\"");
+    expect(base).toContain("each at most 180 characters");
+    expect(base).toContain("both MUST describe the same action");
+    expect(base).toContain("never transliterated Arabic or Latin-script Arabic");
+    expect(base).toContain("must not mix in English words unless they are exact element labels");
   });
 });
 
