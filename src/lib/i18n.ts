@@ -16,6 +16,11 @@ export const EN = {
   stateDone: "DONE",
   stateError: "ERROR",
 
+  announcePlanning: "Planning steps…",
+  announceAwaitingConfirm: "Approval required to continue.",
+  announceDone: "Task completed.",
+  announceError: "Task stopped because of an error.",
+
   modeGuide: "Guide Me",
   modeGuideSub: "Highlight & explain only — never clicks or types.",
   modeAct: "Act for Me",
@@ -89,6 +94,7 @@ export const EN = {
 
   traceTitle: "Inspect JSON trace",
   traceElements: "DOM elements sent",
+  traceElementsShort: "elements",
   traceLatency: "Latency",
   traceModel: "Model",
   traceVision: "Vision fallback",
@@ -116,6 +122,11 @@ export const AR: Record<UiKey, string> = {
   stateVerifying: "VERIFYING",
   stateDone: "DONE",
   stateError: "ERROR",
+
+  announcePlanning: "جارٍ تخطيط الخطوات…",
+  announceAwaitingConfirm: "الموافقة مطلوبة للمتابعة.",
+  announceDone: "اكتملت المهمة.",
+  announceError: "توقفت المهمة بسبب خطأ.",
 
   modeGuide: "أرشدني",
   modeGuideSub: "إبراز وشرح فقط — لا ينقر ولا يكتب أبداً.",
@@ -190,6 +201,7 @@ export const AR: Record<UiKey, string> = {
 
   traceTitle: "عرض سجل JSON",
   traceElements: "عناصر DOM المرسلة",
+  traceElementsShort: "عناصر",
   traceLatency: "زمن الاستجابة",
   traceModel: "النموذج",
   traceVision: "الاحتياط البصري",

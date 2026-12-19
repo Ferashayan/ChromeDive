@@ -9,7 +9,7 @@ import { ModeSwitcher } from "@components/ModeSwitcher";
 import { PromptComposer, type VoiceState } from "@components/PromptComposer";
 import { SettingsDrawer } from "@components/SettingsDrawer";
 import { StepsTimeline } from "@components/StepsTimeline";
-import { getStrings } from "@lib/i18n";
+import { getStrings, type UiKey } from "@lib/i18n";
 import {
   BgStateSnapshotSchema,
   DEFAULT_SETTINGS,
@@ -31,6 +31,14 @@ const BUSY_STATES: ReadonlySet<AgentState> = new Set([
   "VERIFYING",
 ]);
 
+/** States that get a polite screen-reader announcement on transition. */
+const ANNOUNCE_KEY: Partial<Record<AgentState, UiKey>> = {
+  PLANNING: "announcePlanning",
+  AWAITING_CONFIRM: "announceAwaitingConfirm",
+  DONE: "announceDone",
+  ERROR: "announceError",
+};
+
 async function sendToBg(message: SidepanelToBgMessage): Promise<Record<string, unknown> | null> {
   try {
     const response = (await browser.runtime.sendMessage(message)) as Record<string, unknown> | undefined;
@@ -49,8 +57,11 @@ export default function App() {
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
+  const [announcement, setAnnouncement] = useState("");
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const basePromptRef = useRef("");
+  const prevStateRef = useRef<AgentState | null>(null);
+  const settingsTriggerRef = useRef<HTMLElement | null>(null);
 
   const language = settings.language;
   const t = useMemo(() => getStrings(language), [language]);
@@ -178,6 +189,43 @@ export default function App() {
     void sendToBg({ type: "CANCEL_PLAN" });
   }, []);
 
+  const openSettings = useCallback(() => {
+    settingsTriggerRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSettingsOpen(true);
+  }, []);
+
+  const closeSettings = useCallback(() => {
+    setSettingsOpen(false);
+    settingsTriggerRef.current?.focus();
+  }, []);
+
+  /* ---------------------- screen-reader announcements -------------------- */
+  useEffect(() => {
+    if (prevStateRef.current === agentState) return;
+    prevStateRef.current = agentState;
+    const key = ANNOUNCE_KEY[agentState];
+    if (key) setAnnouncement(t[key]);
+  }, [agentState, t]);
+
+  /* ------------------------------- keyboard ------------------------------ */
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      if (settingsOpen) {
+        event.preventDefault();
+        closeSettings();
+        return;
+      }
+      if (busy || agentState === "AWAITING_CONFIRM") {
+        event.preventDefault();
+        cancelPlan();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [agentState, busy, cancelPlan, closeSettings, settingsOpen]);
+
   const approveStep = useCallback(() => {
     void sendToBg({ type: "APPROVE_STEP" });
   }, []);
@@ -228,12 +276,15 @@ export default function App() {
 
   return (
     <div dir={dir} className="min-h-screen bg-[#070b14] text-slate-100 selection:bg-cyan-400/30">
+      <div role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {announcement}
+      </div>
       <div className="mx-auto flex min-h-screen w-full max-w-[420px] flex-col gap-3 px-3.5 pb-5 pt-3.5">
         <Header
           state={agentState}
           t={t}
           demoMode={settings.demoMode}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={openSettings}
         />
 
         {settings.demoMode ? (
@@ -333,7 +384,7 @@ export default function App() {
         settings={settings}
         siteAccess={siteAccess}
         t={t}
-        onClose={() => setSettingsOpen(false)}
+        onClose={closeSettings}
         onChange={updateSettings}
         canGrant={canGrant}
         onGrant={() => void grantAccess()}

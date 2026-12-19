@@ -1,5 +1,5 @@
 import { Eye, EyeOff, Globe, KeyRound, Lock, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Strings } from "@lib/i18n";
 import {
   DEFAULT_MODEL,
@@ -37,12 +37,18 @@ export function SettingsDrawer({
   const [modelChoice, setModelChoice] = useState<string>(() =>
     MODEL_OPTIONS.some((option) => option.id === settings.model) ? settings.model : CUSTOM_VALUE,
   );
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     setModelChoice(
       MODEL_OPTIONS.some((option) => option.id === settings.model) ? settings.model : CUSTOM_VALUE,
     );
   }, [settings.model]);
+
+  // Move focus into the dialog when it opens so keyboard users land inside it.
+  useEffect(() => {
+    if (open) closeButtonRef.current?.focus();
+  }, [open]);
 
   if (!open) return null;
 
@@ -67,7 +73,7 @@ export function SettingsDrawer({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-label={t.settings}>
+    <div className="fixed inset-0 z-50 flex" role="dialog" aria-modal="true" aria-labelledby="cd-settings-title">
       <button
         type="button"
         aria-label={t.close}
@@ -77,9 +83,12 @@ export function SettingsDrawer({
       <aside className="cd-fade-up relative ms-auto flex h-full w-[330px] max-w-[92%] flex-col border-s border-white/10 bg-[#0b1220] shadow-2xl">
         <div className="flex items-center gap-2 border-b border-white/10 px-4 py-3">
           <KeyRound size={15} className="text-cyan-300" />
-          <h2 className="flex-1 text-[13px] font-bold text-slate-100">{t.settings}</h2>
+          <h2 id="cd-settings-title" className="flex-1 text-[13px] font-bold text-slate-100">
+            {t.settings}
+          </h2>
           <button
             type="button"
+            ref={closeButtonRef}
             onClick={onClose}
             aria-label={t.close}
             className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-300 transition hover:bg-white/10"
@@ -94,7 +103,7 @@ export function SettingsDrawer({
             <label htmlFor="cd-apikey" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               {t.apiKey}
             </label>
-            <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-slate-950/70 px-2 focus-within:border-cyan-400/50">
+            <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-slate-950/70 px-2 focus-within:border-cyan-400/50 focus-within:ring-1 focus-within:ring-cyan-400/25">
               <input
                 id="cd-apikey"
                 type={showKey ? "text" : "password"}
@@ -131,7 +140,7 @@ export function SettingsDrawer({
               id="cd-model"
               value={modelChoice}
               onChange={(event) => onModelSelect(event.target.value)}
-              className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-2.5 py-2 text-[12px] text-slate-100 focus:border-cyan-400/50 focus:outline-none"
+              className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-2.5 py-2 text-[12px] text-slate-100 focus:border-cyan-400/50 focus:outline-none focus:ring-1 focus:ring-cyan-400/25"
             >
               {MODEL_OPTIONS.map((option) => (
                 <option key={option.id} value={option.id}>
@@ -148,7 +157,7 @@ export function SettingsDrawer({
                 placeholder={t.customModel}
                 spellCheck={false}
                 dir="ltr"
-                className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-2.5 py-2 font-mono text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/50 focus:outline-none"
+                className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-2.5 py-2 font-mono text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/50 focus:outline-none focus:ring-1 focus:ring-cyan-400/25"
               />
             ) : null}
           </div>
@@ -237,7 +246,9 @@ function ToggleRow({ label, note, checked, onChange, accent }: ToggleRowProps) {
           className="peer sr-only"
         />
         <span
-          className={`block h-5 w-9 rounded-full transition ${checked ? onColor : "bg-slate-700"}`}
+          className={`block h-5 w-9 rounded-full transition peer-focus-visible:ring-2 peer-focus-visible:ring-cyan-400/70 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-[#0b1220] ${
+            checked ? onColor : "bg-slate-700"
+          }`}
         />
         <span
           className={`pointer-events-none absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${

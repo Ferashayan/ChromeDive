@@ -33,7 +33,7 @@ export function PromptComposer({
 }: PromptComposerProps) {
   const listening = voiceState === "listening";
   return (
-    <section className="space-y-2">
+    <section className="space-y-2" aria-busy={busy}>
       <label htmlFor="cd-prompt" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
         {t.promptLabel}
       </label>
@@ -60,6 +60,7 @@ export function PromptComposer({
             type="button"
             onClick={onToggleVoice}
             disabled={busy || voiceState === "unsupported"}
+            aria-pressed={listening}
             title={listening ? t.listening : t.voice}
             className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50 ${
               listening
@@ -70,7 +71,9 @@ export function PromptComposer({
             {listening ? <MicOff size={14} /> : <Mic size={14} />}
             {listening ? t.listening : t.voice}
           </button>
-          <span className="ms-auto text-[10px] text-slate-500">Ctrl/⌘ + Enter</span>
+          <span className="ms-auto text-[10px] text-slate-500" dir="ltr" aria-hidden="true">
+            Ctrl/⌘ + Enter
+          </span>
           {canCancel ? (
             <button
               type="button"

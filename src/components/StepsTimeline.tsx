@@ -118,7 +118,7 @@ export function StepsTimeline({
   const canHighlight = !BUSY_STATES.has(state) && state !== "AWAITING_CONFIRM";
 
   return (
-    <section className="space-y-2">
+    <section className="space-y-2" aria-busy={BUSY_STATES.has(state)}>
       <div className="flex items-center justify-between">
         <h2 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
           {t.stepsTitle}
@@ -152,6 +152,7 @@ export function StepsTimeline({
                 type="button"
                 onClick={() => onHighlight(index)}
                 disabled={!canHighlight}
+                aria-current={active ? "step" : undefined}
                 title={t.typeHighlight}
                 className={`cd-fade-up group flex w-full items-start gap-2.5 rounded-xl border px-2.5 py-2 text-start transition disabled:cursor-default ${
                   active

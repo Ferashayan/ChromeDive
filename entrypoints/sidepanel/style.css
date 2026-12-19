@@ -75,3 +75,19 @@ body {
 .cd-confirm-glow {
   animation: cd-glow 1.6s ease-in-out infinite;
 }
+
+/* Clear keyboard focus indicator on interactive controls. Inputs/textarea
+   suppress the native outline and rely on their wrapper's focus ring instead. */
+:where(button, a[href], select, summary, [tabindex]):focus-visible {
+  outline: 2px solid rgba(34, 211, 238, 0.85);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cd-spin,
+  .cd-fade-up,
+  .cd-confirm-glow,
+  .animate-pulse {
+    animation: none !important;
+  }
+}
