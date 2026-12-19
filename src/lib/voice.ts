@@ -40,8 +40,45 @@ function collapseWhitespace(text: string): string {
 }
 
 /**
+ * Leading wake phrase, matched only at the very start of the transcript:
+ * - EN: "hey/hi/ok/okay/hello chromedive" (repeated vocatives allowed), or a
+ *   bare "chromedive" / "chrome dive" / "chrome-dive" with optional punctuation;
+ * - AR: "يا كروم دايف", "يا كروم ديف", "كروم دايف" (optional "يا" and punctuation).
+ * The lookahead requires a separator or end-of-string after the phrase so
+ * "chromediver" or "chrome divemaster" are left alone.
+ */
+const WAKE_WORD_RE = new RegExp(
+  "^(?:" +
+    "(?:(?:hey|hi|ok|okay|hello)[\\s,،.;:!?؟-]*)*chrome[\\s-]*dive" +
+    "|" +
+    "(?:يا[\\s،,.;:!?؟-]*)*كروم[\\s]+(?:دايف|ديف)" +
+    ")(?=$|[\\s,،.;:!?؟-])[\\s,،.;:!?؟-]*",
+  "iu",
+);
+
+/**
+ * Strips one or more leading wake phrases from a transcript, e.g.
+ * "Hey ChromeDive, open the page" → "open the page" and
+ * "يا كروم دايف افتح الموقع" → "افتح الموقع".
+ *
+ * Only a leading wake phrase is removed; "chromedive" mid-sentence is
+ * untouched. Zero-width characters and whitespace are normalized the same way
+ * as `normalizeVoiceTranscript`, so the function is idempotent.
+ */
+export function stripWakeWord(text: string): string {
+  let result = collapseWhitespace(text);
+  while (result) {
+    const next = result.replace(WAKE_WORD_RE, "");
+    if (next === result) break;
+    result = next.trimStart();
+  }
+  return result;
+}
+
+/**
  * Normalizes a raw speech-recognition transcript:
  * - removes zero-width characters and collapses all whitespace to single spaces;
+ * - strips repeated leading wake phrases ("hey chromedive, …", "يا كروم دايف …");
  * - strips repeated leading/trailing fillers ("um, uh, open…", "…يعني");
  * - fixes common punctuation spacing while keeping Arabic punctuation (، ؛ ؟);
  * - trims to `maxLength` (default 1000) without leaving a trailing space.
@@ -55,10 +92,14 @@ export function normalizeVoiceTranscript(
   let result = collapseWhitespace(text);
   if (!result) return "";
 
+  // Strip wake phrases and leading fillers together until stable so that
+  // "um, hey chromedive …" is fully cleaned in a single pass (idempotency).
   while (result) {
-    const next = result.replace(LEADING_FILLER_RE, "");
+    const next = stripWakeWord(result)
+      .replace(LEADING_FILLER_RE, "")
+      .trimStart();
     if (next === result) break;
-    result = next.trimStart();
+    result = next;
   }
   while (result) {
     const next = result.replace(TRAILING_FILLER_RE, "");

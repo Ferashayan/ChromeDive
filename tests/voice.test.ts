@@ -3,6 +3,7 @@ import {
   VOICE_TRANSCRIPT_MAX_LENGTH,
   mergeTranscript,
   normalizeVoiceTranscript,
+  stripWakeWord,
 } from "@lib/voice";
 
 describe("normalizeVoiceTranscript — whitespace and length", () => {
@@ -24,6 +25,82 @@ describe("normalizeVoiceTranscript — whitespace and length", () => {
   it("is idempotent", () => {
     const once = normalizeVoiceTranscript(" um, يعني  افتح   الموقع ، من فضلك ؟ ");
     expect(normalizeVoiceTranscript(once)).toBe(once);
+  });
+});
+
+describe("stripWakeWord / normalizeVoiceTranscript — wake phrases (EN/AR)", () => {
+  it("strips leading English wake phrases case-insensitively", () => {
+    expect(stripWakeWord("hey chromedive open the page")).toBe("open the page");
+    expect(stripWakeWord("Hey ChromeDive, open the page")).toBe("open the page");
+    expect(stripWakeWord("hi chromedive open the page")).toBe("open the page");
+    expect(stripWakeWord("ok chromedive open the page")).toBe("open the page");
+    expect(stripWakeWord("OK, Chrome Dive! open the page")).toBe("open the page");
+    expect(stripWakeWord("hello chromedive: open the page")).toBe("open the page");
+    expect(stripWakeWord("HEY CHROMEDIVE OPEN THE PAGE")).toBe("OPEN THE PAGE");
+    expect(stripWakeWord("chromedive, open the page")).toBe("open the page");
+    expect(stripWakeWord("chrome dive open the page")).toBe("open the page");
+    expect(stripWakeWord("chrome-dive, open the page")).toBe("open the page");
+  });
+
+  it("strips leading Arabic wake phrases", () => {
+    expect(stripWakeWord("يا كروم دايف افتح الموقع")).toBe("افتح الموقع");
+    expect(stripWakeWord("يا كروم ديف افتح الموقع")).toBe("افتح الموقع");
+    expect(stripWakeWord("كروم دايف افتح الموقع")).toBe("افتح الموقع");
+    expect(stripWakeWord("يا كروم دايف، افتح الموقع")).toBe("افتح الموقع");
+    expect(stripWakeWord("يا كروم ديف؟ افتح الموقع")).toBe("افتح الموقع");
+  });
+
+  it("strips repeated and mixed wake phrases", () => {
+    expect(stripWakeWord("hey chromedive, hey chromedive open the page")).toBe(
+      "open the page",
+    );
+    expect(stripWakeWord("يا كروم دايف يا كروم دايف افتح الموقع")).toBe("افتح الموقع");
+    expect(stripWakeWord("hey chromedive يا كروم دايف افتح الموقع")).toBe("افتح الموقع");
+    expect(stripWakeWord("hey hey chromedive open the page")).toBe("open the page");
+  });
+
+  it("returns empty for wake-only input", () => {
+    expect(stripWakeWord("hey chromedive")).toBe("");
+    expect(stripWakeWord("chromedive,")).toBe("");
+    expect(stripWakeWord("يا كروم دايف")).toBe("");
+    expect(normalizeVoiceTranscript("Hey ChromeDive!")).toBe("");
+  });
+
+  it("leaves mid-sentence mentions and partial words untouched", () => {
+    expect(stripWakeWord("open chromedive docs")).toBe("open chromedive docs");
+    expect(stripWakeWord("search for chrome dive")).toBe("search for chrome dive");
+    expect(stripWakeWord("the chromedive extension")).toBe("the chromedive extension");
+    expect(stripWakeWord("افتح موقع كروم دايف")).toBe("افتح موقع كروم دايف");
+    expect(stripWakeWord("chromediver tools")).toBe("chromediver tools");
+    expect(stripWakeWord("chrome divemaster")).toBe("chrome divemaster");
+    expect(normalizeVoiceTranscript("open chromedive docs")).toBe("open chromedive docs");
+    expect(normalizeVoiceTranscript("افتح كروم دايف")).toBe("افتح كروم دايف");
+  });
+
+  it("composes with filler stripping and punctuation cleanup", () => {
+    expect(normalizeVoiceTranscript("um, hey chromedive open the page")).toBe(
+      "open the page",
+    );
+    expect(normalizeVoiceTranscript("hey chromedive, um, open the page !")).toBe(
+      "open the page!",
+    );
+    expect(normalizeVoiceTranscript("  hey​ chromedive   open  the page ")).toBe(
+      "open the page",
+    );
+    expect(normalizeVoiceTranscript("يا كروم دايف، افتح الموقع ، من فضلك ؟")).toBe(
+      "افتح الموقع، من فضلك؟",
+    );
+  });
+
+  it("is idempotent for stripWakeWord and normalizeVoiceTranscript", () => {
+    const wakeOnce = stripWakeWord("  Hey ChromeDive,  open   the page  ");
+    expect(wakeOnce).toBe("open the page");
+    expect(stripWakeWord(wakeOnce)).toBe(wakeOnce);
+
+    const once = normalizeVoiceTranscript(" um, hey chromedive, open the page ! ");
+    expect(once).toBe("open the page!");
+    expect(normalizeVoiceTranscript(once)).toBe(once);
+    expect(stripWakeWord(once)).toBe(once);
   });
 });
 
@@ -120,6 +197,18 @@ describe("mergeTranscript — live onresult merge", () => {
     const merged = mergeTranscript("My  note: ", "", "", "  um, open   the page ! ");
     expect(merged.prompt).toBe("My  note: open the page!");
     expect(merged.speech).toBe("open the page!");
+  });
+
+  it("strips wake phrases from dictated speech but leaves the typed base alone", () => {
+    const merged = mergeTranscript("Note: ", "", "", "hey chromedive open the page");
+    expect(merged.prompt).toBe("Note: open the page");
+    expect(merged.speech).toBe("open the page");
+    expect(mergeTranscript("hey chromedive", "", "", "open the page").prompt).toBe(
+      "hey chromedive open the page",
+    );
+    expect(
+      mergeTranscript("", "", "", "يا كروم دايف افتح الموقع", { finalize: true }).speech,
+    ).toBe("افتح الموقع");
   });
 });
 
