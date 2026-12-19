@@ -14,6 +14,7 @@
 //   node eval/run.mjs --demo --holdout                    # holdout suite (eval/tasks/holdout.json)
 //   node eval/run.mjs --mock-api --repeat 1               # REAL live path against local mock Fireworks server (no key)
 //   node eval/run.mjs --mock-api --mock-repair-once ...   # same, forcing the schema-invalid → repair path
+//   node eval/run.mjs --mock-reject-stream --tasks …      # same, mock rejects `stream: true` with HTTP 400 → non-stream fallback path
 //   FIREWORKS_API_KEY=… node eval/run.mjs --models m1 --api-key-env FIREWORKS_API_KEY
 //                                                         # seed key into the ephemeral eval profile for this run
 //
@@ -86,7 +87,10 @@ const SETUP = hasFlag("setup");
 const DEMO = hasFlag("demo");
 // `--mock-api`: run the REAL live path (fetch → stream/JSON → Zod → repair)
 // against a local OpenAI-compatible mock Fireworks server (no API key needed).
-const MOCK_API = hasFlag("mock-api");
+// `--mock-reject-stream`: implies `--mock-api`; the mock answers any
+// `stream: true` request with HTTP 400, forcing llm.ts's non-stream fallback.
+const MOCK_REJECT_STREAM = hasFlag("mock-reject-stream");
+const MOCK_API = hasFlag("mock-api") || MOCK_REJECT_STREAM;
 const MOCK_REPAIR_ONCE = hasFlag("mock-repair-once");
 const HEADED = hasFlag("headed") || SETUP;
 const VALIDATE_TASKS = hasFlag("validate-tasks");
@@ -620,7 +624,9 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
   lines.push("");
   lines.push(`- Mode: ${header.mode}`);
   if (header.mockApi) {
-    lines.push(`- Mock API: local OpenAI-compatible server${header.mockRepairOnce ? " (repair-once)" : ""}`);
+    lines.push(
+      `- Mock API: local OpenAI-compatible server${header.mockRepairOnce ? " (repair-once)" : ""}${header.mockRejectStream ? " (reject-stream)" : ""}`,
+    );
   }
   lines.push(`- Commit: ${header.commit}`);
   lines.push(`- Timestamp: ${header.timestamp}`);
@@ -885,7 +891,9 @@ async function main() {
   if (tasks.length === 0) throw new Error("No tasks matched.");
 
   const fixtures = await startFixtures();
-  const mock = MOCK_API ? await startMockFireworks({ repairOnce: MOCK_REPAIR_ONCE }) : null;
+  const mock = MOCK_API
+    ? await startMockFireworks({ repairOnce: MOCK_REPAIR_ONCE, rejectStream: MOCK_REJECT_STREAM })
+    : null;
   const mockBaseUrl = mock ? `http://127.0.0.1:${mock.port}/v1` : "";
   const ctx = await launchContext();
   let ctl = null;
@@ -921,12 +929,13 @@ async function main() {
       mode: MOCK_API ? "mock-api" : demoMode ? "demo" : "live",
       mockApi: MOCK_API,
       mockRepairOnce: MOCK_REPAIR_ONCE,
+      mockRejectStream: MOCK_REJECT_STREAM,
       timestamp: new Date().toISOString(),
       repeat: REPEAT,
       failUnder,
     };
     const modeLabel = MOCK_API
-      ? `MOCK-API (real live path → ${mockBaseUrl}${MOCK_REPAIR_ONCE ? ", repair-once" : ""})`
+      ? `MOCK-API (real live path → ${mockBaseUrl}${MOCK_REPAIR_ONCE ? ", repair-once" : ""}${MOCK_REJECT_STREAM ? ", reject-stream" : ""})`
       : demoMode
         ? "DEMO MOCK"
         : "LIVE";
@@ -961,7 +970,13 @@ async function main() {
           mode: header.mode,
           demoMode,
           mockApi: MOCK_API,
-          ...(mock ? { mockRepairOnce: MOCK_REPAIR_ONCE, mockServer: mock.stats() } : {}),
+          ...(mock
+            ? {
+                mockRepairOnce: MOCK_REPAIR_ONCE,
+                mockRejectStream: MOCK_REJECT_STREAM,
+                mockServer: mock.stats(),
+              }
+            : {}),
           repeat: header.repeat,
           failUnder: header.failUnder,
           taskFiles: TASK_FILES.map(relPath),
@@ -996,7 +1011,7 @@ async function main() {
     if (mock) {
       const ms = mock.stats();
       console.log(
-        `Mock server: ${ms.requests} requests (${ms.streaming} stream, ${ms.nonStreaming} non-stream), ${ms.repairs} repair request(s), ${ms.invalidServed} invalid-first, ${ms.authFailures} 401, ${ms.invalidRequests} 400, ${ms.plannerErrors} planner error(s)`,
+        `Mock server: ${ms.requests} requests (${ms.streaming} stream, ${ms.nonStreaming} non-stream, ${ms.streamRejected} stream rejected, ${ms.nonStreamServed} non-stream served), ${ms.repairs} repair request(s), ${ms.invalidServed} invalid-first, ${ms.authFailures} 401, ${ms.invalidRequests} 400, ${ms.plannerErrors} planner error(s)`,
       );
     }
     console.log(`Results: ${jsonPath}`);

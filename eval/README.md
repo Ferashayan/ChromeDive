@@ -260,8 +260,8 @@ Useful flags: `--tasks id1,id2`, `--repeat N` (default 3), `--fail-under <pct>`
 `--out-dir <dir>`, `--tasks-file <path[,path...]>`, `--holdout`,
 `--validate-tasks`, `--api-key-env <VAR>` (seed the API key for one run from an
 environment variable — see "Live model runs in CI"), `--mock-api` /
-`--mock-repair-once` (real live path against a local mock Fireworks server —
-see below).
+`--mock-repair-once` / `--mock-reject-stream` (real live path against a local
+mock Fireworks server — see below).
 
 ### Live-path mock server (`--mock-api`)
 
@@ -287,15 +287,22 @@ against Fireworks. `eval/mock-fireworks.mjs` closes that gap with a small
   non-repair requests for a prompt return a schema-invalid plan (`steps: []`),
   so the extension falls back from streaming to non-stream and then makes the
   4-message repair request, which receives the valid plan.
+- **`--reject-stream`** (`--mock-reject-stream` in the runner): any request with
+  `stream: true` is answered with HTTP 400 `{"error":{"message":"stream not
+  supported"}}`, while non-stream requests return the normal JSON plan. This
+  forces `llm.ts`'s streaming → non-stream fallback end-to-end through the real
+  live path; the stats block counts `streamRejected` and `nonStreamServed`.
 
 `node eval/run.mjs --mock-api …` starts the mock, sets each task's extension
 settings to `apiBaseUrl: "http://127.0.0.1:<port>/v1"`, `apiKey: ""`,
 `demoMode: false` (the real live code path runs; a local mock may leave the key
 empty — `llm.ts` then sends the dummy `Bearer local-mock` token instead of
 failing `MISSING_API_KEY`; the real Fireworks endpoint still requires a real
-key), and restores the profile's previous settings afterwards. The result JSON
-carries `mockApi: true`, `mockRepairOnce` and a `mockServer` stats block
-(requests, streaming/non-stream counts, repair requests, 401/400 counts).
+key), and restores the profile's previous settings afterwards. `--mock-reject-stream`
+implies `--mock-api`. The result JSON carries `mockApi: true`,
+`mockRepairOnce`, `mockRejectStream` and a `mockServer` stats block (requests,
+streaming/non-stream counts, `streamRejected` / `nonStreamServed`, repair
+requests, 401/400 counts).
 Because the evaltest build has `host_permissions: ["http://127.0.0.1/*"]`, the
 Service Worker can fetch the mock directly (no CORS issue); a production build
 would need the optional host permission granted for `http://127.0.0.1/*`.
@@ -305,8 +312,9 @@ pnpm exec wxt build -c wxt.evaltest.config.ts
 mkdir -p <temp-dir>
 node eval/run.mjs --mock-api --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile <temp-dir> --tag r6-1-mock
 node eval/run.mjs --mock-api --mock-repair-once --tasks shop_001 --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile <temp-dir> --tag r6-1-repair
+node eval/run.mjs --mock-reject-stream --tasks sheet_001,shop_002,form_002,exp_001,inb_001 --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile <temp-dir> --tag r7-8-fallback
 # standalone server (e.g. to point a dev build at it via Settings → API base URL):
-node eval/mock-fireworks.mjs --port 8787 [--repair-once]
+node eval/mock-fireworks.mjs --port 8787 [--repair-once] [--reject-stream]
 ```
 
 The mock planner is a heuristic JS port of Demo Mock, not a live model: its

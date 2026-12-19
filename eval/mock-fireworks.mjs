@@ -20,7 +20,13 @@
 // instruction) returns the valid plan — exercising llm.ts's streaming →
 // non-stream → one-shot repair path.
 //
-// CLI:  node eval/mock-fireworks.mjs [--port 8787] [--repair-once]
+// `--reject-stream` (or `{ rejectStream: true }`): any request with
+// `stream: true` is rejected with HTTP 400 `{"error":{"message":"stream not
+// supported"}}`, while non-stream requests return the normal JSON plan —
+// exercising llm.ts's streaming → non-stream fallback end-to-end. Stats track
+// `streamRejected` and `nonStreamServed`.
+//
+// CLI:  node eval/mock-fireworks.mjs [--port 8787] [--repair-once] [--reject-stream]
 
 import http from "node:http";
 import { createHash } from "node:crypto";
@@ -1364,6 +1370,12 @@ async function handleRequest(req, res, state) {
     return;
   }
 
+  if (state.rejectStream && body.stream === true) {
+    state.stats.streamRejected += 1;
+    sendJson(res, 400, { error: { message: "stream not supported", type: "invalid_request_error" } });
+    return;
+  }
+
   const messages = body.messages;
   const domUserMessage =
     messages.find((m) => m.role === "user" && extractUserText(m.content).includes("<untrusted_page_dom>")) ??
@@ -1419,6 +1431,7 @@ async function handleRequest(req, res, state) {
     sendStreaming(res, content, body.model, raw.length);
   } else {
     state.stats.nonStreaming += 1;
+    state.stats.nonStreamServed += 1;
     sendNonStreaming(res, content, body.model, raw.length);
   }
 }
@@ -1430,10 +1443,13 @@ async function handleRequest(req, res, state) {
 export async function startMockFireworks(options = {}) {
   const state = {
     repairOnce: options.repairOnce === true,
+    rejectStream: options.rejectStream === true,
     stats: {
       requests: 0,
       streaming: 0,
       nonStreaming: 0,
+      streamRejected: 0,
+      nonStreamServed: 0,
       plans: 0,
       repairs: 0,
       invalidServed: 0,
@@ -1473,8 +1489,9 @@ export async function startMockFireworks(options = {}) {
     baseUrl: `http://127.0.0.1:${port}/v1`,
     endpoint: `http://127.0.0.1:${port}/v1/chat/completions`,
     repairOnce: state.repairOnce,
+    rejectStream: state.rejectStream,
     stats() {
-      return { ...state.stats, repairOnce: state.repairOnce };
+      return { ...state.stats, repairOnce: state.repairOnce, rejectStream: state.rejectStream };
     },
     reset() {
       state.promptStates.clear();
@@ -1500,9 +1517,14 @@ if (isMainModule) {
   const portIdx = argv.indexOf("--port");
   const port = portIdx !== -1 ? Number(argv[portIdx + 1]) : 0;
   const repairOnce = argv.includes("--repair-once");
-  const mock = await startMockFireworks({ port: Number.isFinite(port) ? port : 0, repairOnce });
+  const rejectStream = argv.includes("--reject-stream");
+  const mock = await startMockFireworks({
+    port: Number.isFinite(port) ? port : 0,
+    repairOnce,
+    rejectStream,
+  });
   console.log(
-    `Mock Fireworks server listening on http://127.0.0.1:${mock.port}/v1 (POST …/chat/completions${repairOnce ? ", repair-once" : ""})`,
+    `Mock Fireworks server listening on http://127.0.0.1:${mock.port}/v1 (POST …/chat/completions${repairOnce ? ", repair-once" : ""}${rejectStream ? ", reject-stream" : ""})`,
   );
   const shutdown = () => {
     void mock.close().then(() => process.exit(0));
