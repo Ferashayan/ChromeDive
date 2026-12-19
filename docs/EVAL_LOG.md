@@ -1151,3 +1151,15 @@ in-listening hint ("pause ~1 s to run automatically · tap mic to stop", EN/AR).
   fell back to the system default voice — Chinese on this machine). Speak-back
   text language now follows the voice language (Arabic instructions for an
   Arabic voice) instead of the UI language. +3 tests (544 total).
+
+---
+
+## Iteration 22 — no visible voice window (pinned background voice tab)
+
+The compact popup window was visible as a second small window on the page.
+Chrome rejects off-screen / minimized popup bounds (tested), so the voice
+engine (SpeechRecognition + TTS) now lives in a **pinned, inactive background
+tab** (`voice.html`) in the current window, created only when the user clicks
+the orb and closed again when voice is stopped. The only visible UI is the
+on-page orb + status pill; the toolbar icon just shows the widget (no extra
+tab/window until voice is used).

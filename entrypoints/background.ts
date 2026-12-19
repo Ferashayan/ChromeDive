@@ -221,8 +221,6 @@ function snapshot(): BgStateSnapshot {
 
 /** Last known UI language (from settings) — used for on-page widget copy. */
 let cachedLanguage: Language = "en";
-/** Window id of the compact floating voice bar (if open). */
-let voiceWindowId: number | null = null;
 
 /** One-sentence "what is happening now" copy for the floating on-page widget. */
 function stateSentences(): { en: string; ar: string } {
@@ -1130,7 +1128,7 @@ async function handleContentMessage(message: ContentToBgMessage): Promise<void> 
   if (message.type === "WIDGET_ACTION") {
     switch (message.action) {
       case "toggle_voice":
-        await openOrFocusVoiceWindow();
+        await toggleVoice();
         break;
       case "approve":
         await approveStep();
@@ -1266,47 +1264,46 @@ const BUSY_STATES: ReadonlySet<AgentState> = new Set([
  * toolbar-icon click). The tab URL is only visible while activeTab or a host
  * permission is live, so targetOrigin is cleared when it is not.
  */
-/** Open (or focus) the compact floating voice bar window near the bottom-right. */
-async function openOrFocusVoiceWindow(): Promise<void> {
-  if (voiceWindowId !== null) {
-    try {
-      await browser.windows.get(voiceWindowId);
-      void browser.runtime.sendMessage({ type: "CD_VOICE_TOGGLE" }).catch(() => {});
-      return;
-    } catch {
-      voiceWindowId = null;
-    }
-  }
+/** Pinned background tab that hosts the mic/TTS voice engine (no visible window). */
+let voiceTabId: number | null = null;
+
+async function voiceTabAlive(): Promise<boolean> {
+  if (voiceTabId === null) return false;
   try {
-    let left: number | undefined;
-    let top: number | undefined;
-    try {
-      const win = await browser.windows.getLastFocused();
-      if (
-        typeof win.left === "number" &&
-        typeof win.top === "number" &&
-        typeof win.width === "number" &&
-        typeof win.height === "number"
-      ) {
-        // Top-center, just under the browser toolbar.
-        left = Math.max(0, win.left + Math.round((win.width - 400) / 2));
-        top = Math.max(0, win.top + 90);
-      }
-    } catch {
-      /* window bounds unavailable */
-    }
-    const created = await browser.windows.create({
-      url: browser.runtime.getURL("/voice.html"),
-      type: "popup",
-      width: 400,
-      height: 190,
-      ...(left !== undefined ? { left } : {}),
-      ...(top !== undefined ? { top } : {}),
-    });
-    voiceWindowId = created?.id ?? null;
+    await browser.tabs.get(voiceTabId);
+    return true;
   } catch {
-    /* windows API unavailable */
+    voiceTabId = null;
+    return false;
   }
+}
+
+/** Create the pinned, inactive voice-engine tab in the current window if needed. */
+async function ensureVoiceTab(): Promise<boolean> {
+  if (await voiceTabAlive()) return true;
+  try {
+    const win = await browser.windows.getLastFocused();
+    const created = await browser.tabs.create({
+      url: browser.runtime.getURL("/voice.html"),
+      active: false,
+      pinned: true,
+      ...(typeof win.id === "number" ? { windowId: win.id } : {}),
+    });
+    voiceTabId = created.id ?? null;
+    return voiceTabId !== null;
+  } catch {
+    return false;
+  }
+}
+
+/** Orb click: toggle listening in the voice-engine tab, creating it on first use. */
+async function toggleVoice(): Promise<void> {
+  if (await voiceTabAlive()) {
+    void browser.runtime.sendMessage({ type: "CD_VOICE_TOGGLE" }).catch(() => {});
+    return;
+  }
+  // The voice page auto-starts listening on load.
+  await ensureVoiceTab();
 }
 
 async function refreshActiveTabState(): Promise<void> {
@@ -1336,14 +1333,14 @@ export default defineBackground(() => {
     void persistPlanCacheNow();
   });
 
-  browser.windows.onRemoved.addListener((windowId) => {
-    if (windowId === voiceWindowId) voiceWindowId = null;
+  browser.tabs.onRemoved.addListener((tabId) => {
+    if (tabId === voiceTabId) voiceTabId = null;
   });
 
   browser.action.onClicked.addListener((tab) => {
-    // Skydive-style: show the floating orb + status on the page and open the
-    // compact voice bar (listening). The full Side Panel stays available from
-    // the widget's "Panel" button.
+    // Skydive-style: show the floating orb + status on the page. Clicking the
+    // orb starts the voice engine (pinned background tab, no visible window).
+    // The full Side Panel stays available from the widget's "Panel" button.
     void (async () => {
       if (tab.id !== undefined) {
         const injection = await ensureContentScript(tab.id);
@@ -1352,7 +1349,6 @@ export default defineBackground(() => {
           await sendToContent(tab.id, { type: "SHOW_WIDGET" });
         }
       }
-      await openOrFocusVoiceWindow();
       await refreshActiveTabState();
     })();
   });

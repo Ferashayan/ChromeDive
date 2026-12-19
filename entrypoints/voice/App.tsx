@@ -341,22 +341,28 @@ export default function VoiceApp() {
     startRecognition();
   }, [reportVoice, startRecognition]);
 
-  const stopListening = useCallback(() => {
-    wantListeningRef.current = false;
-    clearPause();
-    clearRestart();
-    const rec = recognitionRef.current;
-    if (rec) {
-      try {
-        rec.stop();
-      } catch {
-        if (recognitionRef.current === rec) recognitionRef.current = null;
-        setInterim("");
+  const stopListening = useCallback(
+    (closeEngine = false) => {
+      wantListeningRef.current = false;
+      clearPause();
+      clearRestart();
+      const rec = recognitionRef.current;
+      if (rec) {
+        try {
+          rec.stop();
+        } catch {
+          if (recognitionRef.current === rec) recognitionRef.current = null;
+          setInterim("");
+        }
       }
-    }
-    setVoiceState((prev) => (prev === "listening" ? "idle" : prev));
-    reportVoice(false, "");
-  }, [clearPause, clearRestart, reportVoice]);
+      setVoiceState((prev) => (prev === "listening" ? "idle" : prev));
+      reportVoice(false, "");
+      // The voice engine lives in a pinned background tab; close it when the
+      // user ends voice so no stray tab stays around (the orb recreates it).
+      if (closeEngine) window.setTimeout(() => window.close(), 250);
+    },
+    [clearPause, clearRestart, reportVoice],
+  );
 
   /* ------------------------------ lifecycle ------------------------------ */
 
@@ -395,7 +401,7 @@ export default function VoiceApp() {
         return;
       }
       if (raw && typeof raw === "object" && (raw as { type?: unknown }).type === "CD_VOICE_TOGGLE") {
-        if (wantListeningRef.current) stopListening();
+        if (wantListeningRef.current) stopListening(true);
         else startListening();
       }
     };
@@ -478,7 +484,7 @@ export default function VoiceApp() {
       <div className="flex items-center gap-2">
         <button
           type="button"
-          onClick={() => (listening ? stopListening() : startListening())}
+          onClick={() => (listening ? stopListening(true) : startListening())}
           aria-pressed={listening}
           aria-label={listening ? (arabic ? "إيقاف الاستماع" : "Stop listening") : arabic ? "ابدأ التحدث" : "Start talking"}
           className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-950 transition ${
