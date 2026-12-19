@@ -11,6 +11,7 @@ import {
   type DomElementSnapshot,
   type DomSnapshotPayload,
   type Language,
+  type StepRuntime,
 } from "./schema";
 import { isSensitiveField, matchesSensitiveKeyword } from "./safetyGate";
 
@@ -2530,6 +2531,48 @@ export function extractEarlyStepCandidates(rawText: string): EarlyStepCandidates
     }
   }
   return { steps, tail };
+}
+
+/**
+ * Merge a newly emitted partial-step list into the current plan steps: append
+ * steps beyond the current length and refresh existing steps whose JSON
+ * changed in place (e.g. a placeholder-instruction step replaced by its
+ * complete object). Step statuses live separately (keyed by index) and are
+ * never touched here; the gate-relevant fields of a replaced step are
+ * identical by construction because the stream is append-only.
+ */
+export function mergePartialStepList(
+  existing: ActionStep[],
+  incoming: ActionStep[],
+): ActionStep[] {
+  if (incoming.length === 0) return existing;
+  let merged = existing;
+  if (incoming.length > existing.length) {
+    merged = [...existing, ...incoming.slice(existing.length)];
+  }
+  const shared = Math.min(incoming.length, existing.length);
+  for (let i = 0; i < shared; i++) {
+    const next = incoming[i] as ActionStep;
+    const current = existing[i] as ActionStep;
+    if (JSON.stringify(next) !== JSON.stringify(current)) {
+      if (merged === existing) merged = [...existing];
+      merged[i] = next;
+    }
+  }
+  return merged;
+}
+
+/**
+ * Runtime step statuses to carry over when the final validated plan replaces
+ * the streamed partial plan: statuses already recorded for steps that ran
+ * early are preserved by index; steps beyond the early list start pending.
+ * If the final plan is SHORTER than the early list, the extra statuses are
+ * dropped — the final validated plan is authoritative for which steps exist.
+ */
+export function carryStepStatuses(stepCount: number, previous: StepRuntime[]): StepRuntime[] {
+  return Array.from({ length: stepCount }, (_, index) =>
+    previous[index] ?? { index, status: "pending" as const, reasonCode: null },
+  );
 }
 
 const TIMEOUT_MESSAGE = `Fireworks did not respond within ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s.`;

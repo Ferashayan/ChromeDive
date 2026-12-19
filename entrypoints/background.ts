@@ -7,10 +7,12 @@ import {
   PlanCache,
   PlanError,
   buildPlanCacheKey,
+  carryStepStatuses,
   deserializePlanCache,
   generatePlan,
   hashDomSnapshot,
   isLocalMockBaseUrl,
+  mergePartialStepList,
   serializePlanCache,
   type PlanResult,
 } from "@lib/llm";
@@ -787,10 +789,12 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       const plan = session.plan;
       if (!plan) return;
       const previousLength = plan.steps.length;
-      let steps = plan.steps;
-      let changed = false;
+      // Append newly streamed steps and refresh steps whose JSON changed in
+      // place (e.g. placeholder instructions replaced by the complete object).
+      // Statuses live in `session.steps` (keyed by index) and are preserved.
+      const steps = mergePartialStepList(plan.steps, partialSteps);
+      if (steps === plan.steps) return;
       if (partialSteps.length > previousLength) {
-        steps = [...steps, ...partialSteps.slice(previousLength)];
         session.steps = [
           ...session.steps,
           ...partialSteps.slice(previousLength).map((_, offset) => ({
@@ -799,37 +803,24 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
             reasonCode: null,
           })),
         ];
-        changed = true;
       }
-      // A step may have been started early from its gate-relevant fields while
-      // the display-only instructions were still streaming. When the complete
-      // step object arrives, refresh the step in place. Statuses live in
-      // `session.steps` (keyed by index) and are preserved; the gate-relevant
-      // fields are identical by construction (the stream is append-only), so
-      // nothing the Safety Gate already evaluated can change here.
+      // A pending confirmation may hold the placeholder version of a step that
+      // has since completed — refresh it so the card shows the real instructions.
       const shared = Math.min(partialSteps.length, steps.length);
       for (let i = 0; i < shared; i++) {
         const next = partialSteps[i] as ActionStep;
-        const current = steps[i] as ActionStep;
-        if (JSON.stringify(next) !== JSON.stringify(current)) {
-          if (!changed) steps = [...steps];
-          steps[i] = next;
-          changed = true;
-          if (session.pendingConfirm?.stepIndex === i) {
-            const pending = session.pendingConfirm;
-            const wasPlaceholder = pending.targetLabel === PARTIAL_STEP_INSTRUCTION.instructionEn;
-            session.pendingConfirm = {
-              ...pending,
-              step: next,
-              targetLabel: wasPlaceholder ? next.instructionEn.slice(0, 90) : pending.targetLabel,
-            };
-          }
+        if (session.pendingConfirm?.stepIndex === i && next !== steps[i]) {
+          const pending = session.pendingConfirm;
+          const wasPlaceholder = pending.targetLabel === PARTIAL_STEP_INSTRUCTION.instructionEn;
+          session.pendingConfirm = {
+            ...pending,
+            step: next,
+            targetLabel: wasPlaceholder ? next.instructionEn.slice(0, 90) : pending.targetLabel,
+          };
         }
       }
-      if (changed) {
-        session.plan = { ...plan, steps };
-        broadcast();
-      }
+      session.plan = { ...plan, steps };
+      broadcast();
     };
 
     const planRequestStartedAt = Date.now();
@@ -895,9 +886,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       // that already executed from the streamed partial plan.
       const previousSteps = session.steps;
       session.plan = planResult.plan;
-      session.steps = planResult.plan.steps.map(
-        (_, index) => previousSteps[index] ?? { index, status: "pending" as const, reasonCode: null },
-      );
+      session.steps = carryStepStatuses(planResult.plan.steps.length, previousSteps);
       session.trace = {
         rawPlanJson: planResult.rawJson,
         elementCount: domSnapshot.elements.length,

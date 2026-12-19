@@ -33,6 +33,8 @@ import {
   extractPartialPlanSteps,
   extractEarlyStepCandidates,
   parseCompleteJsonFields,
+  mergePartialStepList,
+  carryStepStatuses,
   PARTIAL_STEP_INSTRUCTION,
   extractRowSelectionIntents,
   extractRowValueAssignments,
@@ -50,7 +52,7 @@ import {
   type CachedPlan,
 } from "@lib/llm";
 import { evaluateSafetyGate } from "@lib/safetyGate";
-import { ActionStepSchema, AgentPlanSchema, type ActionStep, type DomSnapshotPayload } from "@lib/schema";
+import { ActionStepSchema, AgentPlanSchema, type ActionStep, type DomSnapshotPayload, type StepRuntime } from "@lib/schema";
 
 /** Pre-v2 key=value serializer, kept here only to measure the positional cut. */
 function legacySerializeDomForPrompt(snap: DomSnapshotPayload): string {
@@ -3440,5 +3442,94 @@ describe("generatePlan streaming early-act: tail synthesis + replacement", () =>
     expect(firstPartialAt).toBeGreaterThan(0);
     // The partial step fired at least one chunk (~30 ms) before the plan resolved.
     expect(doneAt - firstPartialAt).toBeGreaterThanOrEqual(20);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Streaming early-act: pure merge helpers + edge-case semantics             */
+/* -------------------------------------------------------------------------- */
+
+describe("early-act merge helpers", () => {
+  const step = (type: ActionStep["type"], targetId: number | null, en: string): ActionStep => ({
+    type,
+    targetId,
+    text: null,
+    riskLevel: "low",
+    instructionAr: "تعليمة",
+    instructionEn: en,
+  });
+
+  it("mergePartialStepList replaces a placeholder step in place and appends new steps", () => {
+    const placeholder = step("click", 1, PARTIAL_STEP_INSTRUCTION.instructionEn);
+    const complete = step("click", 1, "Click A");
+    const existing = [placeholder];
+    const merged = mergePartialStepList(existing, [complete, step("done", null, "Done")]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toEqual(complete);
+    expect(merged[0]).not.toBe(placeholder);
+    expect(merged[1]?.type).toBe("done");
+    // The original array is never mutated.
+    expect(existing).toEqual([placeholder]);
+  });
+
+  it("returns the same array reference when nothing changed (or incoming is empty)", () => {
+    const a = step("click", 1, "Click A");
+    const existing = [a];
+    expect(mergePartialStepList(existing, [a])).toBe(existing);
+    expect(mergePartialStepList(existing, [])).toBe(existing);
+  });
+
+  it("only refreshes shared indices when incoming is shorter than existing", () => {
+    const a = step("click", 1, "Click A");
+    const b = step("type", 2, "Type B");
+    const bNew = step("type", 2, "Type B (complete)");
+    const merged = mergePartialStepList([a, b], [step("click", 1, "Click A (complete)")]);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]?.instructionEn).toBe("Click A (complete)");
+    expect(merged[1]).toBe(b);
+    // Refreshing a non-first shared index also works.
+    expect(mergePartialStepList([a, b], [a, bNew])[1]).toEqual(bNew);
+  });
+
+  it("carryStepStatuses preserves executed statuses, fills pending, and drops extras for a shorter final plan", () => {
+    const previous: StepRuntime[] = [
+      { index: 0, status: "done", reasonCode: "OK" },
+      { index: 1, status: "running", reasonCode: null },
+      { index: 2, status: "pending", reasonCode: null },
+    ];
+    expect(carryStepStatuses(5, previous)).toEqual([
+      { index: 0, status: "done", reasonCode: "OK" },
+      { index: 1, status: "running", reasonCode: null },
+      { index: 2, status: "pending", reasonCode: null },
+      { index: 3, status: "pending", reasonCode: null },
+      { index: 4, status: "pending", reasonCode: null },
+    ]);
+    // Final plan SHORTER than the early list: extra statuses are dropped.
+    expect(carryStepStatuses(1, previous)).toEqual([
+      { index: 0, status: "done", reasonCode: "OK" },
+    ]);
+  });
+
+  it("simulates the early-act sequence end to end (done-first skipped, placeholder replaced, shorter final plan)", () => {
+    // A done-first plan must never start early (background rule).
+    const doneFirst = extractEarlyStepCandidates(
+      `{"steps":[{"type":"done","targetId":null,"text":null,"riskLevel":"low","instructionAr":"x","instructionEn":"y"}],"mode":"act","summary":"s"}`,
+    );
+    expect(doneFirst.steps[0]?.type).toBe("done");
+
+    // placeholder -> complete -> next step appended
+    let steps = mergePartialStepList([], [step("click", 1, PARTIAL_STEP_INSTRUCTION.instructionEn)]);
+    steps = mergePartialStepList(steps, [step("click", 1, "Click A")]);
+    steps = mergePartialStepList(steps, [step("click", 1, "Click A"), step("type", 2, "Type B")]);
+    expect(steps.map((s) => s.instructionEn)).toEqual(["Click A", "Type B"]);
+
+    // Step 0 ran early; the final validated plan has only 1 step (e.g. after
+    // a repair) -> its status is preserved, the extra early status is dropped.
+    const earlyStatuses: StepRuntime[] = [
+      { index: 0, status: "done", reasonCode: "OK" },
+      { index: 1, status: "running", reasonCode: null },
+    ];
+    const finalStatuses = carryStepStatuses(1, earlyStatuses);
+    expect(finalStatuses).toEqual([{ index: 0, status: "done", reasonCode: "OK" }]);
   });
 });
