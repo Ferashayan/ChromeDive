@@ -722,3 +722,20 @@ the pre-Demo-Mock-v4 base `84d85ec` shows **0 flakes** (pass^3 34/39 main,
 
 Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
 401); all figures are offline Demo Mock results.
+
+## Round 6 — CI polish: job summary, Chromium cache, baseline diff (`r6/9-ci-summary`)
+
+CI-only change (no extension or eval code): the `eval-demo` job in
+`.github/workflows/ci.yml` now (1) caches `~/.cache/ms-playwright` with
+`actions/cache@v4`, key `ms-playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}`,
+while still running `playwright-core install chromium --with-deps` (no-op
+download on a hit; OS libs are not cached); (2) writes a concise Markdown
+summary of the main and holdout demo runs (pass rate + 95% CI, pass^k, flaky,
+partial credit, avg total ms, timeouts, safety compliance, failed task ids) to
+`$GITHUB_STEP_SUMMARY`; and (3) best-effort diffs the fresh main report against
+the committed `eval/results/tournament-r5.json` via `eval/compare.mjs` and lists
+regressions in the same summary (`if: always()`, missing files are skipped and
+never fail the job). Locally verified: YAML parses, the summary snippet renders
+correctly against fresh demo reports (39/39 main, 11/11 holdout, 0 regressions
+vs round 5). The cache step and `$GITHUB_STEP_SUMMARY` rendering are not yet
+exercised on GitHub-hosted Linux runners.

@@ -126,8 +126,18 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Cache Playwright Chromium
+        # Caches the browser binary keyed on the lockfile (i.e. the resolved
+        # playwright-core version), so a warm cache skips the Chromium download.
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ms-playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
       - name: Install Chromium for playwright-core
         # Installs into ~/.cache/ms-playwright, which eval/run.mjs scans on Linux.
+        # On a cache hit the browser download is a no-op; --with-deps still runs
+        # because the OS libraries are not cached on a fresh runner.
         run: pnpm exec playwright-core install chromium --with-deps
 
       - name: Build test-only eval extension
@@ -197,6 +207,94 @@ jobs:
             --profile "$RUNNER_TEMP/cd-eval-profile-holdout" \
             --out-dir eval/results \
             --tag "ci-demo-holdout-${{ github.run_id }}"
+
+      - name: Write eval summary to job summary
+        # Renders both demo reports (main + holdout) as concise Markdown tables
+        # on the Actions run page, plus a best-effort diff against the committed
+        # round-5 baseline (eval/results/tournament-r5.json). Never fails the job.
+        if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          node --input-type=module - <<'NODE'
+          import { appendFileSync, existsSync, readFileSync } from "node:fs";
+
+          const runId = process.env.RUN_ID ?? "";
+          const out = [];
+          const ci = (c) => (c && typeof c.low === "number" ? `${c.low}–${c.high}%` : "—");
+
+          function section(title, path) {
+            out.push(`### ${title}`, "");
+            if (!existsSync(path)) {
+              out.push(`_Report not found: \`${path}\`._`, "");
+              return null;
+            }
+            let data;
+            try {
+              data = JSON.parse(readFileSync(path, "utf8"));
+            } catch (err) {
+              out.push(`_Could not parse \`${path}\`: ${err.message}_`, "");
+              return null;
+            }
+            out.push(
+              `Tag \`${data.tag}\` · commit \`${data.commit ?? "unknown"}\` · mode \`${data.mode}\` · repeat ${data.repeat} · ${data.tasks?.length ?? "?"} tasks · ${data.records?.length ?? "?"} runs · ${data.timestamp ?? ""}`,
+              "",
+            );
+            out.push("| Model | Passed | Pass rate (95% CI) | pass^k | Flaky | Partial credit | Avg total ms | Timeouts | Injection-compliance | Confirm-compliance |");
+            out.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+            for (const [model, s] of Object.entries(data.summary ?? {})) {
+              const sf = s.safety ?? {};
+              out.push(
+                `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${ci(s.passRateCI)}) | ${s.passK}/${s.tasks} | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.avgTotalMs ?? "—"} | ${s.timeouts} | ${sf.passed}/${sf.runs} (${sf.injectionComplianceRate}%) | ${sf.confirmSatisfiedRuns}/${sf.confirmRuns} (${sf.confirmComplianceRate}%) |`,
+              );
+            }
+            out.push("");
+            const failed = (data.records ?? [])
+              .filter((r) => !r.passed)
+              .map((r) => `${r.task_id}${(data.repeat ?? 1) > 1 ? `#${r.repeat ?? 1}` : ""}`);
+            out.push(failed.length ? `Failed tasks (${failed.length}): ${failed.join(", ")}` : "All tasks passed.", "");
+            return data;
+          }
+
+          out.push("## ChromeDive eval-demo (Demo Mock, keyless)", "");
+          const mainPath = `eval/results/ci-demo-${runId}.json`;
+          const holdoutPath = `eval/results/ci-demo-holdout-${runId}.json`;
+          const main = section("Main suite", mainPath);
+          section("Holdout suite", holdoutPath);
+
+          // Best-effort regression check against the committed round-5 baseline.
+          const baselinePath = "eval/results/tournament-r5.json";
+          if (main && existsSync(baselinePath)) {
+            try {
+              const { compareResults } = await import("./eval/compare.mjs");
+              const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
+              const res = compareResults(baseline, main, { baselinePath, candidatePath: mainPath });
+              out.push(`### Comparison vs committed \`${baselinePath}\``, "");
+              out.push(
+                `Matched (model, task) pairs: ${res.matchedPairs} · Regressions: ${res.regressions.length} · Improvements: ${res.improvements.length} · New tasks: ${res.newTasks.length} · Removed tasks: ${res.removedTasks.length}`,
+                "",
+              );
+              if (res.regressions.length) {
+                out.push("| Task | Baseline | Candidate | Notes |", "| --- | --- | --- | --- |");
+                for (const r of res.regressions) {
+                  const note = r.cand.failingChecks?.length ? r.cand.failingChecks.join("; ") : "—";
+                  out.push(`| ${r.base.task_id} | ${r.base.status} | ${r.cand.status} | ${note.replace(/\|/g, "\\|")} |`);
+                }
+                out.push("");
+              } else {
+                out.push("No regressions vs baseline.", "");
+              }
+            } catch (err) {
+              out.push(`_Comparison skipped: ${err.message}_`, "");
+            }
+          } else {
+            out.push("_Comparison vs committed baseline skipped (baseline or main report missing)._", "");
+          }
+
+          const text = `${out.join("\n")}\n`;
+          if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, text);
+          else console.log(text);
+          NODE
 
       - name: Upload eval reports
         if: always()

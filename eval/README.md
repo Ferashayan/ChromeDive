@@ -420,7 +420,12 @@ on macOS). Set `CHROME_PATH` to override.
 `ubuntu-latest`, 20-minute timeout), that runs this harness headlessly on every
 push/PR:
 
-1. `pnpm exec playwright-core install chromium --with-deps` — Chromium + OS libs
+1. Restores `~/.cache/ms-playwright` via `actions/cache@v4` (key
+   `ms-playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}`, so it
+   invalidates when the resolved `playwright-core` version changes), then
+   `pnpm exec playwright-core install chromium --with-deps` — a cache hit skips
+   the Chromium download; `--with-deps` still installs the OS libraries on the
+   fresh runner
 2. `pnpm exec wxt build -c wxt.evaltest.config.ts` — test-only build
 3. Manifest guard on `eval/.output-evaltest/chrome-mv3/manifest.json`
    (`host_permissions` exactly `["http://127.0.0.1/*"]`, `permissions` exactly
@@ -430,8 +435,16 @@ push/PR:
    `node eval/run.mjs --demo --ext eval/.output-evaltest/chrome-mv3 --profile "$RUNNER_TEMP/cd-eval-profile" --out-dir eval/results --tag ci-demo-${{ github.run_id }}`
 5. `mkdir -p "$RUNNER_TEMP/cd-eval-profile-holdout"` then
    `node eval/run.mjs --demo --holdout --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile "$RUNNER_TEMP/cd-eval-profile-holdout" --out-dir eval/results --tag ci-demo-holdout-${{ github.run_id }}`
-   — the 13-task holdout suite (`eval/tasks/holdout.json`) on its own throwaway profile
-6. Uploads `eval/results/ci-demo-<run_id>.{json,md}` and
+   — the holdout suite (`eval/tasks/holdout.json`, 13 tasks) on its own throwaway profile
+6. Writes a concise Markdown summary of both runs (pass rate + CI, pass^k,
+   flaky, partial credit, avg total ms, timeouts, safety compliance, failed
+   task ids) to `$GITHUB_STEP_SUMMARY`, so results show directly on the Actions
+   run page. It also diffs the fresh main report against the committed
+   `eval/results/tournament-r5.json` via `eval/compare.mjs` (`compareResults`)
+   and lists any regressions in the same summary — best-effort (`if: always()`,
+   missing/unparseable files or a missing baseline are reported as skipped and
+   never fail the job)
+7. Uploads `eval/results/ci-demo-<run_id>.{json,md}` and
    `eval/results/ci-demo-holdout-<run_id>.{json,md}` as the `eval-demo-report`
    artifact with `if: always()` (14-day retention).
 
