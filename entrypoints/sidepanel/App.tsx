@@ -7,6 +7,15 @@ import { Header } from "@components/Header";
 import { JsonTrace } from "@components/JsonTrace";
 import { ModeSwitcher } from "@components/ModeSwitcher";
 import { PromptComposer, type VoiceState } from "@components/PromptComposer";
+import {
+  HISTORY_LIMIT,
+  HISTORY_PROMPT_MAX,
+  HISTORY_STORAGE_KEY,
+  RunHistory,
+  makeHistoryId,
+  parseHistory,
+  type RunHistoryEntry,
+} from "@components/RunHistory";
 import { SettingsDrawer } from "@components/SettingsDrawer";
 import { StepsTimeline } from "@components/StepsTimeline";
 import { getStrings, type UiKey } from "@lib/i18n";
@@ -30,6 +39,11 @@ const BUSY_STATES: ReadonlySet<AgentState> = new Set([
   "EXECUTING",
   "VERIFYING",
 ]);
+
+/** A run is in flight while the engine is busy or waiting for confirmation. */
+function isRunActive(state: AgentState): boolean {
+  return BUSY_STATES.has(state) || state === "AWAITING_CONFIRM";
+}
 
 /** States that get a polite screen-reader announcement on transition. */
 const ANNOUNCE_KEY: Partial<Record<AgentState, UiKey>> = {
@@ -64,6 +78,15 @@ export default function App() {
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [dismissedNotice, setDismissedNotice] = useState<string | null>(null);
   const [announcement, setAnnouncement] = useState("");
+  const [history, setHistory] = useState<RunHistoryEntry[]>([]);
+  /** Mirror of `history` so async transition handlers always append to the latest list. */
+  const historyRef = useRef<RunHistoryEntry[]>([]);
+  /** Last agent state observed from a snapshot (null before the first one). */
+  const historyPrevStateRef = useRef<AgentState | null>(null);
+  /** Prompt submitted from this panel for the run that is about to start. */
+  const pendingPromptRef = useRef("");
+  /** Prompt of the run currently in flight, captured when it starts. */
+  const activePromptRef = useRef("");
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
   const basePromptRef = useRef("");
   const prevStateRef = useRef<AgentState | null>(null);
@@ -108,6 +131,31 @@ export default function App() {
       return next;
     });
   }, []);
+
+  /* ------------------------------- history ------------------------------- */
+  useEffect(() => {
+    void (async () => {
+      try {
+        const stored = await browser.storage.local.get(HISTORY_STORAGE_KEY);
+        const loaded = parseHistory(stored[HISTORY_STORAGE_KEY]);
+        historyRef.current = loaded;
+        setHistory(loaded);
+      } catch {
+        /* keep empty history */
+      }
+    })();
+  }, []);
+
+  const persistHistory = useCallback((next: RunHistoryEntry[]) => {
+    const capped = next.slice(0, HISTORY_LIMIT);
+    historyRef.current = capped;
+    setHistory(capped);
+    void browser.storage.local.set({ [HISTORY_STORAGE_KEY]: capped }).catch(() => {});
+  }, []);
+
+  const clearHistory = useCallback(() => {
+    persistHistory([]);
+  }, [persistHistory]);
 
   /* --------------------------- background state -------------------------- */
   useEffect(() => {
@@ -388,6 +436,7 @@ export default function App() {
     stopVoice();
     setDismissedError(null);
     setDismissedNotice(null);
+    pendingPromptRef.current = trimmed;
     void sendToBg({ type: "RUN_PROMPT", prompt: trimmed, mode });
   }, [busy, mode, prompt, stopVoice]);
 
@@ -413,6 +462,74 @@ export default function App() {
     const key = ANNOUNCE_KEY[agentState];
     if (key) setAnnouncement(t[key]);
   }, [agentState, t]);
+
+  /* --------------------------- run history capture ----------------------- */
+  // Watches snapshot.state transitions: capture the prompt when a run starts,
+  // then append one history entry when it reaches DONE / ERROR / CANCELLED
+  // (CANCELLED = returning to IDLE from an active or awaiting state).
+  useEffect(() => {
+    if (!snapshot) return;
+    const state = snapshot.state;
+    const prev = historyPrevStateRef.current;
+    if (prev === state) return;
+    historyPrevStateRef.current = state;
+
+    if (prev === null) {
+      // First snapshot: the panel may have opened mid-run or on a finished
+      // run — never record that stale state as a new history entry.
+      if (isRunActive(state)) {
+        activePromptRef.current = pendingPromptRef.current;
+        pendingPromptRef.current = "";
+      }
+      return;
+    }
+
+    if (isRunActive(state)) {
+      if (!isRunActive(prev)) {
+        activePromptRef.current = pendingPromptRef.current;
+        pendingPromptRef.current = "";
+      }
+      return;
+    }
+
+    const outcome: RunHistoryEntry["state"] | null =
+      state === "DONE" || state === "ERROR"
+        ? state
+        : state === "IDLE" && isRunActive(prev)
+          ? "CANCELLED"
+          : null;
+    if (!outcome) return;
+
+    const entry: RunHistoryEntry = {
+      id: makeHistoryId(),
+      // Only the user's own prompt is persisted (capped), never page content.
+      prompt: activePromptRef.current.slice(0, HISTORY_PROMPT_MAX),
+      mode: snapshot.mode,
+      state: outcome,
+      model: snapshot.trace?.model ?? null,
+      latencyMs: snapshot.trace?.latencyMs ?? null,
+      elementCount: snapshot.trace?.elementCount ?? 0,
+      stepsDone: snapshot.steps.filter((step) => step.status === "done").length,
+      totalSteps: snapshot.plan?.steps.length ?? snapshot.steps.length,
+      timestamp: Date.now(),
+    };
+    activePromptRef.current = "";
+    pendingPromptRef.current = "";
+    persistHistory([entry, ...historyRef.current]);
+  }, [snapshot, persistHistory]);
+
+  const pickHistory = useCallback(
+    (entry: RunHistoryEntry) => {
+      if (busy || !entry.prompt) return;
+      stopVoice();
+      setDismissedError(null);
+      setDismissedNotice(null);
+      setPrompt(entry.prompt.slice(0, PROMPT_MAX_LENGTH));
+      const field = document.getElementById("cd-prompt");
+      if (field instanceof HTMLTextAreaElement) field.focus();
+    },
+    [busy, stopVoice],
+  );
 
   /* ------------------------------- keyboard ------------------------------ */
   useEffect(() => {
@@ -576,6 +693,15 @@ export default function App() {
           language={language}
           t={t}
           onHighlight={highlightStep}
+        />
+
+        <RunHistory
+          entries={history}
+          language={language}
+          t={t}
+          busy={busy}
+          onPick={pickHistory}
+          onClear={clearHistory}
         />
 
         <JsonTrace trace={snapshot?.trace ?? null} t={t} />

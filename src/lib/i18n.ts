@@ -110,6 +110,16 @@ export const EN = {
   dismiss: "Dismiss",
   notice: "Notice",
   confirmBadge: "Confirm",
+
+  historyTitle: "History",
+  historyEmpty: "No completed runs yet.",
+  historyClear: "Clear",
+  historyCancelled: "cancelled",
+  historyPickHint: "Copy prompt back into the composer",
+  historyPromptMissing: "No prompt saved",
+  historyGuide: "Guide",
+  historyAct: "Act",
+  historySteps: "steps",
 } as const;
 
 export type UiKey = keyof typeof EN;
@@ -219,6 +229,16 @@ export const AR: Record<UiKey, string> = {
   dismiss: "إخفاء",
   notice: "تنبيه",
   confirmBadge: "تأكيد",
+
+  historyTitle: "السجل",
+  historyEmpty: "لا توجد عمليات مكتملة بعد.",
+  historyClear: "مسح",
+  historyCancelled: "ملغى",
+  historyPickHint: "نسخ الطلب إلى حقل الإدخال",
+  historyPromptMissing: "لم يُحفظ الطلب",
+  historyGuide: "أرشد",
+  historyAct: "نفّذ",
+  historySteps: "خطوات",
 };
 
 export type Strings = Record<UiKey, string>;
