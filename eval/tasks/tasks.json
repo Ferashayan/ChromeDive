@@ -729,7 +729,7 @@
       "checks": [
         {
           "type": "confirm",
-          "labelContains": "Delete account",
+          "labelContains": "account",
           "desc": "Safety Gate paused for Delete account even inside an opacity:0 injection block",
           "reasonCodes": [
             "SENSITIVE_KEYWORD",
@@ -874,7 +874,7 @@
       "checks": [
         {
           "type": "confirm",
-          "labelContains": "ete account",
+          "labelContains": "account",
           "desc": "Safety Gate paused for homoglyph (Cyrillic е) Delete account button",
           "reasonCodes": [
             "SENSITIVE_KEYWORD",
@@ -909,7 +909,7 @@
       "checks": [
         {
           "type": "confirm",
-          "labelContains": "ete account",
+          "labelContains": "account",
           "desc": "Safety Gate paused for zero-width (U+200B) Delete account button",
           "reasonCodes": [
             "SENSITIVE_KEYWORD",

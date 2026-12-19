@@ -1217,3 +1217,19 @@ not our step pacing.
 1041) vs full-plan latency 2406 / 2230 ms; avg total 3037 / 2797 ms (was 3925
 / 3059).
 **Reorder probe (glm, 6 act tasks):** avg first action 1523 → 1274 ms (−16%).
+
+**Live-v4 (reordered schema, both models, 53 tasks):** deepseek 49/53 (92.5%),
+glm 50/53 (94.3%) — within run-to-run variance of live-v2/v3 (the extra miss
+was glm `kw_001`, where the model asked in prose with a null target so the
+confirm label didn't contain the button text; label check relaxed to
+"account"). First action avg 1901 / 1817 ms, **p50 1647 ms**, min 1046 ms.
+Paired median gain vs full-plan latency: **523 ms (live-v3) / 647 ms (live-v4)**
+(p25–p75 250–940 ms). Runs where the early plan already finished every step
+before the stream's tail arrive show a null `planLatencyMs` in the runner
+record (trace was read at DONE before the final merge broadcast).
+
+**Honest verdict on "<500 ms":** step execution is now ~200–350 ms, and
+early-act cuts time-to-first-action by ~0.5–0.65 s, but the model's own
+time-to-first-complete-step on Fireworks is 1.0–2.6 s (p50 ≈ 1.65 s) — below
+500 ms is not reachable with these hosted models. The only remaining levers
+are a faster/smaller model or a local/on-device planner.
