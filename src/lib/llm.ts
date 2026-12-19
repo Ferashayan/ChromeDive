@@ -2706,11 +2706,26 @@ async function assertOkResponse(response: Response): Promise<void> {
 }
 
 /**
+ * Outcome of the streaming attempt:
+ *  - `plan`: a complete, schema-valid plan was decoded.
+ *  - `schema_invalid`: the stream finished cleanly (`[DONE]` or
+ *    `finish_reason: "stop"`) and its content parsed as JSON but failed the
+ *    plan schema — a genuine model schema error worth repairing directly.
+ *  - `fallback`: anything else (non-SSE body, HTTP 400, transport failure,
+ *    unclean/malformed stream) → the caller should retry non-streaming.
+ */
+type StreamingPlanOutcome =
+  | { kind: "plan"; result: PlanResult }
+  | { kind: "schema_invalid"; content: string; error: PlanError }
+  | { kind: "fallback" };
+
+/**
  * Streaming attempt. Returns the validated plan as soon as a complete JSON
- * plan is decoded (often before `[DONE]`), or `null` when the caller should
- * fall back to the non-streaming request (non-SSE body, malformed stream,
- * schema-invalid final content). Provider-level failures (auth, rate limit,
- * timeout, truncation, other HTTP errors) throw PlanError directly.
+ * plan is decoded (often before `[DONE]`), a `schema_invalid` outcome when the
+ * stream finished cleanly with JSON that fails the plan schema, or `fallback`
+ * when the caller should fall back to the non-streaming request. Provider-level
+ * failures (auth, rate limit, timeout, truncation, other HTTP errors) throw
+ * PlanError directly.
  */
 async function requestStreamingPlan(
   req: PlanRequest,
@@ -2723,7 +2738,7 @@ async function requestStreamingPlan(
     signal: AbortSignal;
     onPartialSteps?: (steps: ActionStep[]) => void;
   },
-): Promise<PlanResult | null> {
+): Promise<StreamingPlanOutcome> {
   const body = buildRequestBody(req, ctx.model, ctx.useVision, true);
   const response = await postToFireworks(
     ctx.endpoint,
@@ -2734,11 +2749,11 @@ async function requestStreamingPlan(
   );
   // A 400 on the streaming variant (e.g. proxy/provider rejecting `stream`)
   // falls back to the plain non-stream request.
-  if (response.status === 400) return null;
+  if (response.status === 400) return { kind: "fallback" };
   await assertOkResponse(response);
 
   const reader = response.body?.getReader();
-  if (!reader) return null;
+  if (!reader) return { kind: "fallback" };
   const decoder = new TextDecoder();
   const chunks: string[] = [];
   let lastPartialKey = "";
@@ -2789,7 +2804,7 @@ async function requestStreamingPlan(
         if (plan) {
           // Complete valid plan received — stop decoding the rest of the stream.
           await reader.cancel().catch(() => undefined);
-          return toResult(plan, parsed.content, parsed);
+          return { kind: "plan", result: toResult(plan, parsed.content, parsed) };
         }
       }
       if (parsed.done) break;
@@ -2798,18 +2813,48 @@ async function requestStreamingPlan(
     if (err instanceof PlanError) throw err;
     if (ctx.signal.aborted) throw new PlanError("TIMEOUT", TIMEOUT_MESSAGE);
     // Mid-stream transport/decoding failure → fall back to non-streaming.
-    return null;
+    return { kind: "fallback" };
   }
 
   chunks.push(decoder.decode());
   const parsed = parseSsePlanText(chunks);
   if (parsed.finishReason === "length") throw new PlanError("TRUNCATED", TRUNCATED_MESSAGE);
   // Not SSE at all (e.g. a plain JSON body) or nothing usable decoded.
-  if (parsed.chunkCount === 0) return null;
-  if (parsed.content.trim().length === 0) return null;
+  if (parsed.chunkCount === 0) return { kind: "fallback" };
+  if (parsed.content.trim().length === 0) return { kind: "fallback" };
   const plan = tryValidatePlan(parsed.content, req.mode);
-  if (!plan) return null;
-  return toResult(plan, parsed.content, parsed);
+  if (plan) return { kind: "plan", result: toResult(plan, parsed.content, parsed) };
+  // The stream finished cleanly and its content is a complete JSON object that
+  // fails the plan schema: that is a genuine model schema error. A fresh
+  // non-stream request would almost certainly repeat it, so hand the streamed
+  // content straight to the one-shot repair instead of wasting a round trip.
+  // Unclean finishes (no [DONE]/stop) or unparseable/malformed JSON still fall
+  // back to the non-stream request as a stream-glitch safety net.
+  if (parsed.done || parsed.finishReason === "stop") {
+    let parsedJson: unknown;
+    let parses = true;
+    try {
+      parsedJson = JSON.parse(extractJsonObject(parsed.content));
+    } catch {
+      parses = false;
+    }
+    if (parses) {
+      const result = AgentPlanSchema.safeParse(parsedJson);
+      if (!result.success) {
+        const issue = result.error.issues[0];
+        const where = issue?.path?.join(".") ?? "plan";
+        return {
+          kind: "schema_invalid",
+          content: parsed.content,
+          error: new PlanError(
+            "SCHEMA_INVALID",
+            `The model plan failed schema validation at "${where}": ${issue?.message ?? "invalid"}`,
+          ),
+        };
+      }
+    }
+  }
+  return { kind: "fallback" };
 }
 
 async function requestJsonPlan(
@@ -2997,9 +3042,9 @@ export async function generatePlan(
 
   try {
     // Streaming is live-only (demo returns above); demoMode is false here.
+    let streamed: StreamingPlanOutcome = { kind: "fallback" };
     try {
-      const streamed = await requestStreamingPlan(req, ctx);
-      if (streamed) return streamed;
+      streamed = await requestStreamingPlan(req, ctx);
     } catch (err) {
       if (err instanceof PlanError) {
         const code = err.code;
@@ -3019,6 +3064,14 @@ export async function generatePlan(
         throw new PlanError("TIMEOUT", TIMEOUT_MESSAGE);
       }
       // Any other streaming/parse failure → fall back to non-streaming.
+    }
+    if (streamed.kind === "plan") return streamed.result;
+    if (streamed.kind === "schema_invalid") {
+      // The stream finished cleanly with JSON that fails the plan schema —
+      // repair directly from the streamed content (saves one model round trip).
+      // A failed repair rethrows its own SCHEMA_INVALID error here, outside the
+      // streaming-fallback catch above, so it is never retried non-streaming.
+      return await requestRepairPlan(req, ctx, streamed.content, streamed.error);
     }
     return await requestJsonPlan(req, ctx);
   } finally {

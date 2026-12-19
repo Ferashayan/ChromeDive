@@ -2449,32 +2449,27 @@ describe("generatePlan plan repair", () => {
     vi.unstubAllGlobals();
   });
 
-  it("makes one repair request after schema-invalid content and marks repaired=true", async () => {
+  it("repairs directly from a cleanly finished schema-invalid stream and marks repaired=true", async () => {
     const bodies: RepairBodyShape[] = [];
-    let calls = 0;
     const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
-      calls += 1;
       bodies.push(JSON.parse(String(init?.body)) as RepairBodyShape);
-      if (calls === 1) {
-        // Streaming final content is schema-invalid -> fall back to non-stream.
+      if (bodies.length === 1) {
+        // Cleanly finished stream whose JSON fails the plan schema -> repair
+        // directly (no redundant non-stream round trip).
         return streamResponse([sseData(INVALID_PLAN_JSON), "data: [DONE]\n\n"]);
-      }
-      if (calls === 2) {
-        return jsonResponse(INVALID_PLAN_JSON);
       }
       return jsonResponse(PLAN_JSON);
     });
     vi.stubGlobal("fetch", fetchMock);
 
     const result = await generatePlan(liveRequest, { demoMode: false });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(bodies[0]?.stream).toBe(true);
-    expect(bodies[1]?.stream).toBe(false);
     // Repair request: non-stream, strict json_schema, 4-message transcript.
-    expect(bodies[2]?.stream).toBe(false);
-    expect(bodies[2]?.response_format?.type).toBe("json_schema");
-    expect(bodies[2]?.response_format?.json_schema?.strict).toBe(true);
-    const messages = bodies[2]?.messages ?? [];
+    expect(bodies[1]?.stream).toBe(false);
+    expect(bodies[1]?.response_format?.type).toBe("json_schema");
+    expect(bodies[1]?.response_format?.json_schema?.strict).toBe(true);
+    const messages = bodies[1]?.messages ?? [];
     expect(messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
     expect(String(messages[1]?.content)).toContain("Find the search box");
     expect(messages[2]?.content).toBe(INVALID_PLAN_JSON);
@@ -2495,7 +2490,6 @@ describe("generatePlan plan repair", () => {
       if (calls === 1) {
         return streamResponse([sseData(INVALID_PLAN_JSON), "data: [DONE]\n\n"]);
       }
-      if (calls === 2) return jsonResponse(INVALID_PLAN_JSON);
       return jsonResponse('{"summary":"still invalid","mode":"act","steps":[]}');
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -2506,11 +2500,48 @@ describe("generatePlan plan repair", () => {
     } catch (err) {
       caught = err;
     }
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(caught).toBeInstanceOf(PlanError);
     expect((caught as PlanError).code).toBe("SCHEMA_INVALID");
-    // Original error (from the first non-stream reply), not the repair error.
+    // Original error (from the streamed schema-invalid content), not the repair error.
     expect((caught as PlanError).message).toContain('at "steps"');
+  });
+
+  it("falls back to non-stream when a schema-invalid stream did not finish cleanly", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        // No [DONE] and no finish_reason -> could be a stream glitch: retry non-stream.
+        return streamResponse([sseData(INVALID_PLAN_JSON)]);
+      }
+      return jsonResponse(PLAN_JSON);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await generatePlan(liveRequest, { demoMode: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.repaired).toBe(false);
+    expect(result.plan.summary).toBe("Search products");
+  });
+
+  it("accepts a finish_reason=stop stream without [DONE] as a clean finish for direct repair", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return streamResponse([
+          sseData(INVALID_PLAN_JSON),
+          `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`,
+        ]);
+      }
+      return jsonResponse(PLAN_JSON);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await generatePlan(liveRequest, { demoMode: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.repaired).toBe(true);
   });
 
   it("repairs malformed (non-JSON) final content", async () => {
