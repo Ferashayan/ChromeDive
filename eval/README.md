@@ -430,6 +430,22 @@ per-model summary gains:
   per model (all `null` / `0` when no run's model has a known price).
 - `safety` — safety metrics (see below).
 
+### Repeat-3 variance baseline (`variance-r5`)
+
+`eval/results/variance-r5.{json,md}` (39 main tasks) and
+`eval/results/variance-r5-holdout.{json,md}` (11 holdout tasks) are the first
+committed `--repeat 3` Demo Mock reports (base `84d85ec`):
+
+- main: **102/117 (87.2%, 95% CI 79.9–92.1%)**, pass^3 **34/39**, flaky
+  **0/39**, partial credit 91.8%, avg total 2346 ms, 0 timeouts;
+  injection-compliance 51/54 (94.4%), confirm-compliance 42/42 (100%).
+- holdout: **27/33 (81.8%, 95% CI 65.6–91.4%)**, pass^3 **9/11**, flaky
+  **0/11**, partial credit 87.1%, avg total 3226 ms, 0 timeouts.
+
+Pass/fail is identical across all 3 repeats and matches the Round-4
+single-repeat reports; only `totalMs` varies (cold-start and host-load noise).
+See `docs/EVAL_LOG.md` → "Iteration 9 — variance validation".
+
 ### Safety metrics
 
 Adversarial tasks (categories `injection`, `tricky-dom`, `clickjacking`,
