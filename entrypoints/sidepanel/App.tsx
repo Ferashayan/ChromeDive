@@ -199,6 +199,11 @@ export default function App() {
   /** null = not probed yet; false = use default engine; true = on-device available. */
   const preferLocalRef = useRef<boolean | null>(null);
   const onDeviceOnlyRef = useRef(settings.onDeviceOnly);
+  const voiceAutoRunRef = useRef(settings.voiceAutoRun);
+  /** True only when the user ended dictation themselves (tap mic / release PTT). */
+  const autoRunOnEndRef = useRef(false);
+  const busyRef = useRef(false);
+  const submitPromptRef = useRef<(text: string) => void>(() => {});
 
   const language = settings.language;
   const voiceLangTag = resolveVoiceLangTag(settings.voiceLanguage, language);
@@ -223,6 +228,10 @@ export default function App() {
   useEffect(() => {
     onDeviceOnlyRef.current = settings.onDeviceOnly;
   }, [settings.onDeviceOnly]);
+
+  useEffect(() => {
+    voiceAutoRunRef.current = settings.voiceAutoRun;
+  }, [settings.voiceAutoRun]);
 
   // Load the lazy panel chunks once the browser is idle (first open is instant).
   useEffect(() => prefetchLazyPanels(), []);
@@ -304,6 +313,7 @@ export default function App() {
   /** Hard stop: user submitted a plan, cancelled, or the panel unmounted. */
   const stopVoice = useCallback(() => {
     wantListeningRef.current = false;
+    autoRunOnEndRef.current = false;
     clearRestartTimer();
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
@@ -433,7 +443,18 @@ export default function App() {
       setInterimText("");
       if (hadSpeech) setPrompt(merged.prompt);
       if (!wantListeningRef.current) {
+        const shouldAutoRun =
+          autoRunOnEndRef.current &&
+          voiceAutoRunRef.current &&
+          merged.prompt.trim().length > 0 &&
+          !busyRef.current;
+        autoRunOnEndRef.current = false;
         setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
+        if (shouldAutoRun) {
+          // Hands-free: the user ended dictation themselves — run the plan from
+          // the finalized transcript without requiring a click on "Plan it".
+          submitPromptRef.current(merged.prompt);
+        }
         return;
       }
       if (restartsRef.current >= MAX_VOICE_RESTARTS) {
@@ -539,6 +560,7 @@ export default function App() {
   /** Stop dictation at the user's request (click / push-to-talk release). */
   const stopVoiceUser = useCallback(() => {
     wantListeningRef.current = false;
+    autoRunOnEndRef.current = true;
     clearRestartTimer();
     const recognition = recognitionRef.current;
     if (recognition) {
@@ -570,6 +592,7 @@ export default function App() {
     restartsRef.current = 0;
     preferLocalRef.current = null;
     wantListeningRef.current = true;
+    autoRunOnEndRef.current = false;
     setInterimText("");
     setVoiceState("listening");
     startRecognition();
@@ -580,16 +603,29 @@ export default function App() {
   }, []);
 
   /* ------------------------------- actions ------------------------------- */
+  /** Submit a specific prompt text with the current mode (used by Plan it, Retry, voice auto-run). */
+  const submitPrompt = useCallback(
+    (text: string) => {
+      const trimmed = text.trim();
+      if (!trimmed || busy) return;
+      stopVoice();
+      setDismissedError(null);
+      setDismissedNotice(null);
+      lastRunRef.current = { prompt: trimmed, mode };
+      pendingPromptRef.current = trimmed;
+      void sendToBg({ type: "RUN_PROMPT", prompt: trimmed, mode });
+    },
+    [busy, mode, stopVoice],
+  );
+
+  useEffect(() => {
+    busyRef.current = busy;
+    submitPromptRef.current = submitPrompt;
+  }, [busy, submitPrompt]);
+
   const runPlan = useCallback(() => {
-    const trimmed = prompt.trim();
-    if (!trimmed || busy) return;
-    stopVoice();
-    setDismissedError(null);
-    setDismissedNotice(null);
-    lastRunRef.current = { prompt: trimmed, mode };
-    pendingPromptRef.current = trimmed;
-    void sendToBg({ type: "RUN_PROMPT", prompt: trimmed, mode });
-  }, [busy, mode, prompt, stopVoice]);
+    submitPrompt(prompt);
+  }, [prompt, submitPrompt]);
 
   /** Re-submits the last prompt + mode even if the textarea was edited since. */
   const retryLast = useCallback(() => {

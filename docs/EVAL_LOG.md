@@ -1059,3 +1059,23 @@ model** (10 stream 400s → 10 non-stream), **521 unit tests**.
 
 Note: live-model accuracy remains unmeasured (stored key rejected with HTTP
 401); all figures are offline Demo Mock or local mock-API results.
+
+---
+
+## Iteration 17 — hands-free voice auto-run
+
+**Feedback:** voice input only dictated into the prompt textarea; the user still
+had to click "Plan it". Why: Web Speech API interim results are unstable
+(acting on them would plan from half a sentence), and `onend` only committed
+the transcript — nothing triggered a run.
+
+**Change:** new setting `voiceAutoRun` (default **true**) + Settings toggle
+"Hands-free voice (run when I stop speaking)" (EN/AR). When the user ends
+dictation themselves (tap the mic again, or release push-to-talk), `onend`
+auto-submits the finalized transcript with the current mode via a shared
+`submitPrompt(text)` helper (same path as "Plan it"/Retry). Hard stops
+(`stopVoice` from Run/Cancel/unmount, errors, restart exhaustion) never
+auto-run. Still no acting on interim text; the Safety Gate runs as usual.
+
+Verified: typecheck, 540 unit tests (+1 schema test), both builds, 3-task
+demo smoke 3/3. Live re-check pending user retry.

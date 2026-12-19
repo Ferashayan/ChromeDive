@@ -344,6 +344,8 @@ export const SettingsSchema = z.strictObject({
   voiceLanguage: VoiceLanguageSchema,
   /** Require on-device speech recognition (no audio to Google); never fall back to cloud. */
   onDeviceOnly: z.boolean(),
+  /** Hands-free voice: auto-run the plan when the user stops dictating (tap mic again / release PTT). */
+  voiceAutoRun: z.boolean(),
 });
 export type Settings = z.infer<typeof SettingsSchema>;
 
@@ -365,6 +367,7 @@ export const DEFAULT_SETTINGS: Settings = {
   language: "en",
   voiceLanguage: "auto",
   onDeviceOnly: false,
+  voiceAutoRun: true,
 };
 
 /* -------------------------------------------------------------------------- */
@@ -476,5 +479,6 @@ export function parseSettings(input: unknown): Settings {
       DEFAULT_SETTINGS.voiceLanguage,
     ),
     onDeviceOnly: pickField(z.boolean(), source.onDeviceOnly, DEFAULT_SETTINGS.onDeviceOnly),
+    voiceAutoRun: pickField(z.boolean(), source.voiceAutoRun, DEFAULT_SETTINGS.voiceAutoRun),
   };
 }

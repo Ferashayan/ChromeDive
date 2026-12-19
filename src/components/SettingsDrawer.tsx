@@ -429,6 +429,13 @@ export function SettingsDrawer({
             onChange={(checked) => onChange({ onDeviceOnly: checked })}
             accent="cyan"
           />
+          <ToggleRow
+            label={t.voiceAutoRun}
+            note={t.voiceAutoRunNote}
+            checked={settings.voiceAutoRun}
+            onChange={(checked) => onChange({ voiceAutoRun: checked })}
+            accent="cyan"
+          />
 
           {/* Language */}
           <div className="space-y-1.5">

@@ -485,6 +485,16 @@ describe("message contracts", () => {
     expect(SettingsSchema.safeParse(withoutField).success).toBe(false);
   });
 
+  it("defaults voiceAutoRun to true and parses it tolerantly", () => {
+    expect(DEFAULT_SETTINGS.voiceAutoRun).toBe(true);
+    expect(parseSettings({ voiceAutoRun: false })).toEqual({ ...DEFAULT_SETTINGS, voiceAutoRun: false });
+    expect(parseSettings({ voiceAutoRun: "nope", apiKey: "fw_keep" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiKey: "fw_keep",
+    });
+    expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, voiceAutoRun: "yes" }).success).toBe(false);
+  });
+
   it("state snapshot carries the recorded targetOrigin (nullable, bounded)", () => {
     const base = {
       tabId: 7,
