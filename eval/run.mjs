@@ -431,6 +431,7 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
     errorMessage: finalState.error?.messageEn ?? null,
     totalMs,
     planLatencyMs: trace?.latencyMs ?? null,
+    firstActionMs: trace?.firstActionMs ?? null,
     execMs: trace?.latencyMs != null ? Math.max(0, totalMs - trace.latencyMs) : null,
     promptTokens,
     completionTokens,
@@ -586,6 +587,7 @@ function summarize(records, models, tasks = []) {
       const sorted = [...arr].sort((a, b) => a - b);
       return sorted[Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1)))];
     };
+    const firstActions = rows.map((r) => r.firstActionMs).filter((v) => typeof v === "number");
     const tokens = rows.map((r) => r.promptTokens).filter((v) => typeof v === "number");
     const outTokens = rows.map((r) => r.completionTokens).filter((v) => typeof v === "number");
     const costs = rows.map((r) => r.costUsd).filter((v) => typeof v === "number");
@@ -608,6 +610,7 @@ function summarize(records, models, tasks = []) {
       flakyTaskIds,
       partialCreditAvg: round(pcAvg * 100, 1),
       avgPlanLatencyMs: avg(lat),
+      avgFirstActionMs: avg(firstActions),
       p50PlanLatencyMs: pct(lat, 0.5),
       p95PlanLatencyMs: pct(lat, 0.95),
       avgTotalMs: avg(tot),
@@ -1007,7 +1010,7 @@ async function main() {
     console.log("\n=== Summary ===");
     for (const [model, s] of Object.entries(byModel)) {
       console.log(
-        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, avg plan ${s.avgPlanLatencyMs ?? "—"} ms, avg total ${s.avgTotalMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}`,
+        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, avg plan ${s.avgPlanLatencyMs ?? "—"} ms${s.avgFirstActionMs != null ? `, first action avg ${s.avgFirstActionMs} ms` : ""}, avg total ${s.avgTotalMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}`,
       );
       const sf = s.safety;
       console.log(

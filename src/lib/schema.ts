@@ -139,9 +139,13 @@ export type ElementMeta = z.infer<typeof ElementMetaSchema>;
 export const MAX_PLAN_STEPS = 8;
 
 export const AgentPlanSchema = z.strictObject({
-  summary: z.string().min(1).max(200),
-  mode: AgentModeSchema,
+  // `steps` is declared FIRST on purpose: the exported JSON Schema property
+  // order biases the model to emit the steps array before `mode`/`summary`,
+  // so the first step's JSON completes sooner in the SSE stream and streaming
+  // early-act can start executing it earlier.
   steps: z.array(ActionStepSchema).min(1).max(MAX_PLAN_STEPS),
+  mode: AgentModeSchema,
+  summary: z.string().min(1).max(200),
 });
 export type AgentPlan = z.infer<typeof AgentPlanSchema>;
 
@@ -282,6 +286,8 @@ export const TraceSchema = z.strictObject({
   perceiveMs: z.number().int().nonnegative().nullable(),
   executeMs: z.number().int().nonnegative().nullable(),
   verifyMs: z.number().int().nonnegative().nullable(),
+  /** Streaming early-act: ms from plan request to the first step starting (null when not early). */
+  firstActionMs: z.number().int().nonnegative().nullable().optional(),
   /** True when the plan came from the (memory/session) plan cache — latencyMs is 0. */
   cacheHit: z.boolean().optional(),
   /**

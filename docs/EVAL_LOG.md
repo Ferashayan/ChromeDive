@@ -1191,3 +1191,29 @@ Per-step execution overhead is now ~200–350 ms (dwell + verify + advance).
 The remaining latency floor is the model round-trip itself: live plan latency
 was 1.5–2.4 s on Fireworks (`live-v2`) — that is network + model inference,
 not our step pacing.
+
+---
+
+## Iteration 24 — streaming early-act (execute step 0 while the plan still streams)
+
+- `extractPartialPlanSteps(rawText)` (llm.ts, pure): balanced-brace scan of the
+  partially streamed plan JSON, extracting complete step objects (respects
+  strings/escapes; incomplete trailing objects ignored). `generatePlan` gained
+  `onPartialSteps` (fired with newly completed, `ActionStepSchema`-valid steps
+  during SSE decoding).
+- background: in Act mode, live, no screenshot — the first complete step starts
+  executing immediately (same Safety Gate + executor + overlay) while later
+  steps still generate; the full plan is still Zod-validated on arrival and
+  replaces the partial plan, preserving executed step statuses; the run waits
+  for the full plan before finishing if it reaches the end of the partial list.
+  Guide mode / Demo Mock / cache hits / vision runs are unchanged.
+- `trace.firstActionMs` + runner `avgFirstActionMs`.
+- Schema order changed to `steps, mode, summary` (+ few-shot examples + a prompt
+  rule) so the model emits the steps array first and the first step completes
+  sooner in the stream.
+
+**Live-v3 (early-act, original schema order):** accuracy unchanged vs live-v2
+(deepseek 50/53, glm 51/53); avg first action 1938 / 1672 ms (p50 1694, min
+1041) vs full-plan latency 2406 / 2230 ms; avg total 3037 / 2797 ms (was 3925
+/ 3059).
+**Reorder probe (glm, 6 act tasks):** avg first action 1523 → 1274 ms (−16%).

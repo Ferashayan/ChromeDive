@@ -30,6 +30,7 @@ import {
   extractClickHints,
   extractEventDeleteHints,
   extractJsonObject,
+  extractPartialPlanSteps,
   extractRowSelectionIntents,
   extractRowValueAssignments,
   findRowCheckbox,
@@ -3089,5 +3090,74 @@ describe("calendar Demo Mock support", () => {
     expect(AgentPlanSchema.safeParse(guide).success).toBe(true);
     expect(guide.steps.some((s) => s.type === "click" || s.type === "type")).toBe(false);
     expect(guide.steps.at(-1)?.type).toBe("done");
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Streaming early-act: partial plan extraction + onPartialSteps callback    */
+/* -------------------------------------------------------------------------- */
+
+describe("extractPartialPlanSteps", () => {
+  const step = (type: string) =>
+    `{"type":"${type}","targetId":1,"text":null,"instructionAr":"ا","instructionEn":"Do it","riskLevel":"low"}`;
+
+  it("returns nothing until a complete step object exists", () => {
+    expect(extractPartialPlanSteps('{"summary":"x","mode":"act","steps":[')).toEqual([]);
+    expect(extractPartialPlanSteps(`{"summary":"x","mode":"act","steps":[${step("highlight").slice(0, 30)}`)).toEqual([]);
+  });
+
+  it("extracts the first complete step while later steps are still streaming", () => {
+    const partial = `{"summary":"x","mode":"act","steps":[${step("highlight")},${step("click").slice(0, 25)}`;
+    const steps = extractPartialPlanSteps(partial);
+    expect(steps).toHaveLength(1);
+    expect((steps[0] as { type: string }).type).toBe("highlight");
+  });
+
+  it("extracts all complete steps and handles braces/quotes inside strings", () => {
+    const tricky = `{"type":"type","targetId":2,"text":"a } b \\" { c","instructionAr":"ا","instructionEn":"Type it","riskLevel":"low"}`;
+    const full = `{"summary":"x","mode":"act","steps":[${step("highlight")},${tricky},${step("done")}]}`;
+    const steps = extractPartialPlanSteps(full);
+    expect(steps).toHaveLength(3);
+    expect((steps[1] as { text: string }).text).toBe('a } b " { c');
+  });
+});
+
+describe("generatePlan streaming early-act callback", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("emits partial steps as soon as each step object completes, before the full plan", async () => {
+    const full = {
+      summary: "Act on the page",
+      mode: "act",
+      steps: [
+        { type: "highlight", targetId: 1, text: null, instructionAr: "ا", instructionEn: "Look", riskLevel: "low" },
+        { type: "click", targetId: 2, text: null, instructionAr: "ب", instructionEn: "Click it", riskLevel: "medium" },
+        { type: "done", targetId: null, text: null, instructionAr: "ج", instructionEn: "Done", riskLevel: "low" },
+      ],
+    };
+    const text = JSON.stringify(full);
+    const firstStepEnd = text.indexOf("},") + 1;
+    const secondStepEnd = text.indexOf("},", firstStepEnd) + 1;
+    const fetchMock = vi.fn(async () =>
+      streamResponse([
+        sseData(text.slice(0, firstStepEnd)),
+        sseData(text.slice(firstStepEnd, secondStepEnd)),
+        sseData(text.slice(secondStepEnd)),
+        "data: [DONE]\n\n",
+      ]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const snapshots: number[] = [];
+    const result = await generatePlan(liveRequest, {
+      demoMode: false,
+      onPartialSteps: (steps) => snapshots.push(steps.length),
+    });
+    expect(result.plan.steps).toHaveLength(3);
+    expect(snapshots[0]).toBe(1);
+    expect(snapshots).toContain(2);
+    expect(snapshots[snapshots.length - 1]).toBeGreaterThanOrEqual(2);
   });
 });

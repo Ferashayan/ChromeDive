@@ -124,6 +124,8 @@ function createEmptySession(): Session {
 let session: Session = createEmptySession();
 /** Monotonic token; bumped on every new run / cancel to invalidate stale async flows. */
 let runToken = 0;
+/** Resolves with the full plan once a streaming early-act plan completes (null on error). */
+let planReadyPromise: Promise<PlanResult | null> | null = null;
 /**
  * Fast-act plan cache: TTL 60 s, max 8 entries, keyed by (prompt version,
  * language, url, prompt, mode, model, demoMode, DOM signature). A hit skips
@@ -620,6 +622,7 @@ async function failOriginChanged(tabId: number, index: number): Promise<void> {
 
 async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   const token = ++runToken;
+  planReadyPromise = null;
   const perceiveStart = performance.now();
   const tab = await getActiveTab();
   if (!tab) {
@@ -728,7 +731,75 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     planResult = { ...cached, latencyMs: 0 };
     // Refresh LRU recency in the persisted snapshot too.
     schedulePlanCachePersist();
+    planReadyPromise = null;
   } else {
+    // Streaming early-act (Act mode, live, no screenshot): start executing
+    // step 0 as soon as its JSON object completes in the SSE stream, while the
+    // remaining steps are still being generated. The full plan is still
+    // Zod-validated on arrival and replaces the partial plan; every step goes
+    // through the deterministic Safety Gate on live metadata as usual.
+    const earlyEligible = liveApi && mode === "act" && tabImageDataUrl === null;
+    let earlyStarted = false;
+    let planFinished = false;
+    let resolvePlanReady!: (result: PlanResult | null) => void;
+    const planReady = new Promise<PlanResult | null>((resolve) => {
+      resolvePlanReady = resolve;
+    });
+    planReadyPromise = planReady;
+
+    const startEarly = (partialSteps: ActionStep[]): void => {
+      earlyStarted = true;
+      session.plan = { summary: "Acting…", mode, steps: partialSteps };
+      session.steps = partialSteps.map((_, index) => ({
+        index,
+        status: "pending",
+        reasonCode: null,
+      }));
+      session.trace = {
+        rawPlanJson: null,
+        elementCount: domSnapshot.elements.length,
+        latencyMs: null,
+        model: settings.model,
+        usedVisionFallback: false,
+        demo: false,
+        promptTokens: null,
+        completionTokens: null,
+        perceiveMs,
+        executeMs: 0,
+        verifyMs: 0,
+        firstActionMs: Date.now() - planRequestStartedAt,
+      };
+      session.currentStepIndex = 0;
+      broadcast();
+      void sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true }).then(() => {
+        if (token === runToken) void processCurrentStep(token);
+      });
+    };
+
+    const onPartialSteps = (partialSteps: ActionStep[]): void => {
+      if (token !== runToken || planFinished) return;
+      if (partialSteps.length === 0 || partialSteps[0]?.type === "done") return;
+      if (!earlyStarted) {
+        startEarly(partialSteps);
+        return;
+      }
+      const plan = session.plan;
+      if (!plan) return;
+      if (partialSteps.length > plan.steps.length) {
+        session.plan = { ...plan, steps: partialSteps };
+        session.steps = [
+          ...session.steps,
+          ...partialSteps.slice(plan.steps.length).map((_, offset) => ({
+            index: plan.steps.length + offset,
+            status: "pending" as const,
+            reasonCode: null,
+          })),
+        ];
+        broadcast();
+      }
+    };
+
+    const planRequestStartedAt = Date.now();
     try {
       planResult = await generatePlan(
         {
@@ -742,9 +813,11 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
           visionFallback: settings.visionFallback,
           tabImageDataUrl,
         },
-        { demoMode: settings.demoMode },
+        { demoMode: settings.demoMode, ...(earlyEligible ? { onPartialSteps } : {}) },
       );
     } catch (err) {
+      planFinished = true;
+      resolvePlanReady(null);
       if (token !== runToken) return;
       if (err instanceof PlanError) {
         fail(err.code, err.message);
@@ -753,6 +826,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       }
       return;
     }
+    planFinished = true;
     if (cacheKey !== null) {
       planCache.set(cacheKey, {
         plan: planResult.plan,
@@ -765,9 +839,42 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       });
       schedulePlanCachePersist();
     }
+    if (token !== runToken) {
+      resolvePlanReady(null);
+      return;
+    }
+    if (earlyStarted) {
+      // Merge the final validated plan, preserving runtime statuses of steps
+      // that already executed from the streamed partial plan.
+      const previousSteps = session.steps;
+      session.plan = planResult.plan;
+      session.steps = planResult.plan.steps.map(
+        (_, index) => previousSteps[index] ?? { index, status: "pending" as const, reasonCode: null },
+      );
+      session.trace = {
+        rawPlanJson: planResult.rawJson,
+        elementCount: domSnapshot.elements.length,
+        latencyMs: planResult.latencyMs,
+        model: planResult.model,
+        usedVisionFallback: planResult.usedVisionFallback,
+        demo: planResult.demo,
+        promptTokens: planResult.promptTokens,
+        completionTokens: planResult.completionTokens,
+        perceiveMs,
+        executeMs: session.trace?.executeMs ?? 0,
+        verifyMs: session.trace?.verifyMs ?? 0,
+        firstActionMs: session.trace?.firstActionMs ?? null,
+        ...(planResult.repaired ? { repaired: true } : {}),
+      };
+      broadcast();
+      resolvePlanReady(planResult);
+      return;
+    }
+    resolvePlanReady(planResult);
   }
   if (token !== runToken) return;
 
+  planReadyPromise = null;
   session.plan = planResult.plan;
   session.steps = planResult.plan.steps.map((_, index) => ({
     index,
@@ -824,6 +931,15 @@ async function processCurrentStep(token: number): Promise<void> {
   if (!plan || tabId === null || index === null) return;
 
   if (index >= plan.steps.length) {
+    if (planReadyPromise !== null) {
+      // The plan is still streaming (early-act): wait for the remaining steps.
+      const ready = await planReadyPromise;
+      planReadyPromise = null;
+      if (token !== runToken) return;
+      if (!ready) return; // planning failed — state is already ERROR
+      await processCurrentStep(token);
+      return;
+    }
     await finish();
     return;
   }

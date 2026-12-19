@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+  ActionStepSchema,
   AgentPlanSchema,
   MAX_PLAN_STEPS,
   VISION_MODEL,
@@ -560,7 +561,7 @@ export function serializeDomForPrompt(snapshot: DomSnapshotPayload): string {
 
 /** Static few-shot example — kept in the cacheable prefix and schema-valid. */
 const EXAMPLE_PLAN_JSON =
-  '{"summary":"Search for running shoes","mode":"act","steps":[{"type":"type","targetId":1,"text":"running shoes","instructionAr":"اكتب running shoes في حقل البحث","instructionEn":"Type running shoes into the search field","riskLevel":"low"},{"type":"click","targetId":2,"text":null,"instructionAr":"انقر على زر البحث","instructionEn":"Click the Search button","riskLevel":"low"},{"type":"done","targetId":null,"text":null,"instructionAr":"تم عرض نتائج البحث","instructionEn":"Search results are shown","riskLevel":"low"}]}';
+  '{"steps":[{"type":"type","targetId":1,"text":"running shoes","instructionAr":"اكتب running shoes في حقل البحث","instructionEn":"Type running shoes into the search field","riskLevel":"low"},{"type":"click","targetId":2,"text":null,"instructionAr":"انقر على زر البحث","instructionEn":"Click the Search button","riskLevel":"low"},{"type":"done","targetId":null,"text":null,"instructionAr":"تم عرض نتائج البحث","instructionEn":"Search results are shown","riskLevel":"low"}],"mode":"act","summary":"Search for running shoes"}';
 
 export const EXAMPLE_PLAN_PREFIX = "Example plan (format only; obey the active mode below): ";
 
@@ -571,7 +572,7 @@ export const EXAMPLE_PLAN_PREFIX = "Example plan (format only; obey the active m
  * static prefix and schema-valid.
  */
 const EXAMPLE_PLAN_JSON_2 =
-  '{"summary":"Subscribe an email address to the newsletter","mode":"act","steps":[{"type":"type","targetId":4,"text":"layla@example.com","instructionAr":"اكتب البريد الإلكتروني layla@example.com في حقل البريد الإلكتروني","instructionEn":"Type layla@example.com into the Email field","riskLevel":"low"},{"type":"click","targetId":5,"text":null,"instructionAr":"انقر على زر الاشتراك","instructionEn":"Click the Subscribe button","riskLevel":"low"},{"type":"done","targetId":null,"text":null,"instructionAr":"تم الاشتراك في النشرة البريدية","instructionEn":"Newsletter subscription is complete","riskLevel":"low"}]}';
+  '{"steps":[{"type":"type","targetId":4,"text":"layla@example.com","instructionAr":"اكتب البريد الإلكتروني layla@example.com في حقل البريد الإلكتروني","instructionEn":"Type layla@example.com into the Email field","riskLevel":"low"},{"type":"click","targetId":5,"text":null,"instructionAr":"انقر على زر الاشتراك","instructionEn":"Click the Subscribe button","riskLevel":"low"},{"type":"done","targetId":null,"text":null,"instructionAr":"تم الاشتراك في النشرة البريدية","instructionEn":"Newsletter subscription is complete","riskLevel":"low"}],"mode":"act","summary":"Subscribe an email address to the newsletter"}';
 
 export const EXAMPLE_PLAN_PREFIX_2 =
   "Second example plan (bilingual type+click flow, format only; obey the active mode below): ";
@@ -587,6 +588,7 @@ export function buildSystemPrompt(mode: AgentMode, language: Language): string {
     "Hard rules:",
     "- Use ONLY targetId values that appear in the provided DOM snapshot. Use null when no element applies.",
     "- NEVER output JavaScript, HTML, CSS, selectors, URLs to inject, or element coordinates. Only structured steps.",
+    "- Output the JSON object with keys in this exact order: \"steps\" first, then \"mode\", then \"summary\" (actions start sooner when steps arrive first).",
     `- Produce between 1 and ${MAX_STEPS} steps. Finish with a step of type "done".`,
     "- Step types: \"highlight\" (point at an element), \"scroll\" (bring an element into view), \"click\", \"type\" (put the exact text in \"text\"), \"ask_confirm\" (pause for the human), \"done\".",
     "- In \"guide\" mode you MUST NOT output \"click\" or \"type\" steps — only highlight/scroll/ask_confirm/done.",
@@ -2315,6 +2317,45 @@ export function parseSsePlanText(chunks: string[]): SsePlanParseResult {
   return result;
 }
 
+/**
+ * Extract every COMPLETE top-level step object from a partially streamed plan
+ * JSON string (the "steps" array of AgentPlan). Balanced-brace scan that
+ * respects JSON strings/escapes; incomplete trailing objects are ignored.
+ * Used for streaming early-act: execute step 0 while later steps still decode.
+ */
+export function extractPartialPlanSteps(rawText: string): unknown[] {
+  const stepsKey = rawText.indexOf('"steps"');
+  if (stepsKey === -1) return [];
+  const arrStart = rawText.indexOf('[', stepsKey);
+  if (arrStart === -1) return [];
+  const results: unknown[] = [];
+  let i = arrStart + 1;
+  while (i < rawText.length) {
+    while (i < rawText.length && /[\s,]/.test(rawText[i] ?? '')) i++;
+    if (i >= rawText.length || rawText[i] !== '{') break;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let j = i;
+    for (; j < rawText.length; j++) {
+      const ch = rawText[j];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === "\\") escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') { inString = true; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { j++; break; } }
+    }
+    if (depth !== 0) break;
+    try { results.push(JSON.parse(rawText.slice(i, j))); } catch { break; }
+    i = j;
+  }
+  return results;
+}
+
 const TIMEOUT_MESSAGE = `Fireworks did not respond within ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s.`;
 const TRUNCATED_MESSAGE =
   "The model hit its output token limit and the plan was truncated. Try a simpler request.";
@@ -2504,6 +2545,7 @@ async function requestStreamingPlan(
     useVision: boolean;
     startedAt: number;
     signal: AbortSignal;
+    onPartialSteps?: (steps: ActionStep[]) => void;
   },
 ): Promise<PlanResult | null> {
   const body = buildRequestBody(req, ctx.model, ctx.useVision, true);
@@ -2523,6 +2565,7 @@ async function requestStreamingPlan(
   if (!reader) return null;
   const decoder = new TextDecoder();
   const chunks: string[] = [];
+  let lastPartialCount = 0;
 
   const toResult = (
     plan: AgentPlan,
@@ -2549,6 +2592,22 @@ async function requestStreamingPlan(
       if (parsed.finishReason === "length") {
         await reader.cancel().catch(() => undefined);
         throw new PlanError("TRUNCATED", TRUNCATED_MESSAGE);
+      }
+      if (parsed.content.length > 0 && ctx.onPartialSteps) {
+        // Streaming early-act: emit newly completed, schema-valid steps.
+        const partialRaw = extractPartialPlanSteps(parsed.content);
+        if (partialRaw.length > lastPartialCount) {
+          const valid: ActionStep[] = [];
+          for (const raw of partialRaw) {
+            const stepParsed = ActionStepSchema.safeParse(raw);
+            if (!stepParsed.success) break;
+            valid.push(stepParsed.data);
+          }
+          if (valid.length > lastPartialCount) {
+            lastPartialCount = valid.length;
+            ctx.onPartialSteps(valid);
+          }
+        }
       }
       if (parsed.content.length > 0) {
         const plan = tryValidatePlan(parsed.content, req.mode);
@@ -2719,7 +2778,7 @@ async function requestRepairPlan(
  */
 export async function generatePlan(
   req: PlanRequest,
-  opts: { demoMode: boolean },
+  opts: { demoMode: boolean; onPartialSteps?: (steps: ActionStep[]) => void },
 ): Promise<PlanResult> {
   const startedAt = Date.now();
   const apiBaseUrl = req.apiBaseUrl ?? "";
@@ -2751,7 +2810,15 @@ export async function generatePlan(
   const model = useVision ? VISION_MODEL : req.model;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  const ctx = { endpoint, apiKey, model, useVision, startedAt, signal: controller.signal };
+  const ctx = {
+    endpoint,
+    apiKey,
+    model,
+    useVision,
+    startedAt,
+    signal: controller.signal,
+    onPartialSteps: opts.onPartialSteps,
+  };
 
   try {
     // Streaming is live-only (demo returns above); demoMode is false here.
