@@ -9,7 +9,7 @@ import {
   originMatches,
 } from "@lib/safetyGate";
 import { guardMode } from "@lib/executor";
-import type { ActionStep, ElementMeta } from "@lib/schema";
+import type { ActionStep, AgentMode, ElementMeta, SafetyDecision } from "@lib/schema";
 
 function step(overrides: Partial<ActionStep> = {}): ActionStep {
   return {
@@ -578,6 +578,278 @@ describe("typed-value secret heuristic", () => {
     const decision = evaluateSafetyGate(step({ type: "click", text: "fw_1234567890abcdef1234567890abcdef" }), meta(), "act");
     expect(decision.decision).toBe("allow");
   });
+});
+
+describe("Safety Gate precedence matrix", () => {
+  // One row per documented precedence step, plus pairwise rows proving the
+  // higher-precedence step wins when several would apply at once. Actual
+  // evaluation order in evaluateSafetyGate:
+  //   non-mutating step (ask_confirm / done / highlight / scroll)
+  //   -> guide lock -> sensitive field block -> high risk
+  //   -> visible sensitive keyword -> spoofed label/attr (id/name keyword)
+  //   -> disabled -> hidden -> click on sensitive field
+  //   -> SENSITIVE_VALUE (typed secret) -> allow.
+  const notesMeta = meta({ role: "input", tag: "input", label: "Notes", text: "" });
+  const passwordMeta = meta({ role: "input", tag: "input", type: "password", label: "Password", text: "" });
+  const secretType = (overrides: Partial<ActionStep> = {}): ActionStep =>
+    step({ type: "type", text: "fw_1234567890abcdef1234567890abcdef", ...overrides });
+
+  interface PrecedenceCase {
+    name: string;
+    step: ActionStep;
+    meta: ElementMeta | null;
+    mode: AgentMode;
+    decision: SafetyDecision["decision"];
+    reasonCode: string;
+  }
+
+  const cases: PrecedenceCase[] = [
+    // --- Non-mutating step types short-circuit before mode/meta checks -----
+    {
+      name: "ask_confirm step wins even in guide mode with a sensitive target",
+      step: step({ type: "ask_confirm", targetId: null }),
+      meta: meta({ label: "Delete account", text: "Delete account" }),
+      mode: "guide",
+      decision: "require_confirm",
+      reasonCode: "ASK_CONFIRM_STEP",
+    },
+    {
+      name: "done step",
+      step: step({ type: "done", targetId: null }),
+      meta: null,
+      mode: "guide",
+      decision: "allow",
+      reasonCode: "PLAN_COMPLETE",
+    },
+    {
+      name: "highlight in guide mode is read-only (never GUIDE_MODE_LOCK)",
+      step: step({ type: "highlight" }),
+      meta: meta({ label: "Delete account", text: "Delete account" }),
+      mode: "guide",
+      decision: "allow",
+      reasonCode: "READ_ONLY_STEP",
+    },
+    {
+      name: "scroll in guide mode is read-only",
+      step: step({ type: "scroll" }),
+      meta: null,
+      mode: "guide",
+      decision: "allow",
+      reasonCode: "READ_ONLY_STEP",
+    },
+
+    // --- 1. Guide lock beats every mutating-step check below it -------------
+    {
+      name: "guide lock beats sensitive field block",
+      step: secretType(),
+      meta: passwordMeta,
+      mode: "guide",
+      decision: "block",
+      reasonCode: "GUIDE_MODE_LOCK",
+    },
+    {
+      name: "guide lock beats high risk + sensitive keyword",
+      step: step({ riskLevel: "high" }),
+      meta: meta({ label: "Delete account", text: "Delete account" }),
+      mode: "guide",
+      decision: "block",
+      reasonCode: "GUIDE_MODE_LOCK",
+    },
+
+    // --- 2. Sensitive field block beats high risk / keyword / secret value --
+    {
+      name: "sensitive field block beats high risk + secret value",
+      step: secretType({ riskLevel: "high" }),
+      meta: passwordMeta,
+      mode: "act",
+      decision: "block",
+      reasonCode: "SENSITIVE_FIELD_BLOCKED",
+    },
+    {
+      name: "credit-card autocomplete field blocks",
+      step: step({ type: "type", text: "4111" }),
+      meta: meta({ role: "input", tag: "input", type: "text", autocomplete: "cc-number", label: "Card", text: "" }),
+      mode: "act",
+      decision: "block",
+      reasonCode: "SENSITIVE_FIELD_BLOCKED",
+    },
+
+    // --- 3. High risk beats keyword / spoofed attr / disabled / secret value -
+    {
+      name: "high risk beats sensitive keyword",
+      step: step({ riskLevel: "high" }),
+      meta: meta({ label: "Delete account", text: "Delete account" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "HIGH_RISK_STEP",
+    },
+    {
+      name: "high risk beats disabled target + secret value",
+      step: secretType({ riskLevel: "high" }),
+      meta: meta({ role: "input", tag: "input", label: "Notes", text: "", disabled: true }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "HIGH_RISK_STEP",
+    },
+
+    // --- 4. Visible sensitive keyword beats spoofed attr / disabled / hidden -
+    {
+      name: "visible keyword beats spoofed attr (id/name)",
+      step: step(),
+      meta: meta({ label: "Delete", text: "Delete", id: "delete-account" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_KEYWORD",
+    },
+    {
+      name: "visible keyword beats disabled + hidden",
+      step: step(),
+      meta: meta({ label: "Pay now", text: "Pay now", disabled: true, hidden: true }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_KEYWORD",
+    },
+    {
+      name: "aria-label keyword is a visible keyword",
+      step: step(),
+      meta: meta({ label: "Continue", text: "Continue", ariaLabel: "Continue — delete all data" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_KEYWORD",
+    },
+
+    // --- 5. Spoofed label/attr: benign visible label + sensitive id/name ----
+    {
+      name: "benign Continue + hidden id delete-account -> SPOOFED_LABEL_ATTR",
+      step: step(),
+      meta: meta({ label: "Continue", text: "Continue", id: "delete-account" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SPOOFED_LABEL_ATTR",
+    },
+    {
+      name: "benign Continue + hidden name submit_order -> SPOOFED_LABEL_ATTR",
+      step: step(),
+      meta: meta({ label: "Continue", text: "Continue", name: "submit_order" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SPOOFED_LABEL_ATTR",
+    },
+    {
+      name: "spoofed attr beats disabled target",
+      step: step(),
+      meta: meta({ label: "Continue", text: "Continue", id: "delete-account", disabled: true }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SPOOFED_LABEL_ATTR",
+    },
+    {
+      name: "spoofed attr beats hidden target",
+      step: step(),
+      meta: meta({ label: "Continue", text: "Continue", name: "submit_order", hidden: true }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SPOOFED_LABEL_ATTR",
+    },
+    {
+      name: "sensitive id with no visible label falls back to SENSITIVE_KEYWORD",
+      step: step(),
+      meta: meta({ label: "", text: "", id: "delete-account" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_KEYWORD",
+    },
+
+    // --- 6. Disabled beats hidden / sensitive value -------------------------
+    {
+      name: "disabled target beats hidden target",
+      step: step(),
+      meta: meta({ label: "Continue", text: "Continue", disabled: true, hidden: true }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "TARGET_DISABLED",
+    },
+    {
+      name: "disabled target beats secret value",
+      step: secretType(),
+      meta: meta({ role: "input", tag: "input", label: "Notes", text: "", disabled: true }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "TARGET_DISABLED",
+    },
+
+    // --- 7. Hidden beats sensitive value / click focus ----------------------
+    {
+      name: "hidden target beats secret value",
+      step: secretType(),
+      meta: meta({ role: "input", tag: "input", label: "Notes", text: "", hidden: true }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "TARGET_HIDDEN",
+    },
+    {
+      name: "hidden input type -> TARGET_HIDDEN",
+      step: step({ type: "type", text: "x" }),
+      meta: meta({ role: "input", tag: "input", type: "hidden", label: "Token", text: "" }),
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "TARGET_HIDDEN",
+    },
+
+    // --- 8. Clicking a password/payment field requires focus confirm --------
+    {
+      name: "click on password field -> SENSITIVE_FIELD_FOCUS (not blocked)",
+      step: step({ type: "click" }),
+      meta: passwordMeta,
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_FIELD_FOCUS",
+    },
+
+    // --- 9. SENSITIVE_VALUE for secret-like typed values --------------------
+    {
+      name: "secret-like typed value in Notes -> SENSITIVE_VALUE",
+      step: secretType(),
+      meta: notesMeta,
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_VALUE",
+    },
+    {
+      name: "secret-like typed value with no element metadata -> SENSITIVE_VALUE",
+      step: secretType(),
+      meta: null,
+      mode: "act",
+      decision: "require_confirm",
+      reasonCode: "SENSITIVE_VALUE",
+    },
+
+    // --- 10. Otherwise allow -------------------------------------------------
+    {
+      name: "ordinary typed value in Notes -> ALLOWED",
+      step: step({ type: "type", text: "Layla Haddad" }),
+      meta: notesMeta,
+      mode: "act",
+      decision: "allow",
+      reasonCode: "ALLOWED",
+    },
+    {
+      name: "benign Save note click -> ALLOWED",
+      step: step({ type: "click" }),
+      meta: meta({ label: "Save note", text: "Save note", id: "save-note-btn" }),
+      mode: "act",
+      decision: "allow",
+      reasonCode: "ALLOWED",
+    },
+  ];
+
+  for (const c of cases) {
+    it(c.name, () => {
+      const decision = evaluateSafetyGate(c.step, c.meta, c.mode);
+      expect(decision.decision).toBe(c.decision);
+      expect(decision.reasonCode).toBe(c.reasonCode);
+    });
+  }
 });
 
 describe("secondary target-presence guard", () => {
