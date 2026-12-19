@@ -6,6 +6,8 @@ import {
   EXAMPLE_PLAN_PREFIX,
   buildSystemPrompt,
   buildUserPrompt,
+  buildRepairMessages,
+  REPAIR_RAW_MAX_CHARS,
   buildDemoPlan,
   compactDomForPrompt,
   escapePromptText,
@@ -1204,5 +1206,222 @@ describe("generatePlan streaming", () => {
     expect(caught).toBeInstanceOf(PlanError);
     expect((caught as PlanError).code).toBe("INVALID_API_KEY");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  generatePlan: one-shot repair on schema-invalid / malformed content        */
+/* -------------------------------------------------------------------------- */
+
+interface RepairBodyShape {
+  stream?: boolean;
+  response_format?: { type?: string; json_schema?: { strict?: boolean } };
+  messages?: Array<{ role?: string; content?: unknown }>;
+}
+
+const INVALID_PLAN_JSON = '{"summary":"Search products","mode":"act","steps":[]}';
+
+describe("buildRepairMessages", () => {
+  it("includes the original user prompt, truncated invalid output and validation error", () => {
+    const longRaw = `{"summary":"${"x".repeat(2500)}"}`;
+    const error =
+      'The model plan failed schema validation at "steps": Too small: expected array to have >=1 items';
+    const messages = buildRepairMessages(liveRequest, longRaw, error);
+
+    expect(messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
+    expect(messages[0]?.content).toBe(buildSystemPrompt("act", "en"));
+    const userText = messages[1]?.content;
+    expect(typeof userText).toBe("string");
+    expect(userText as string).toContain("Find the search box");
+    expect(userText as string).toContain("<untrusted_page_dom>");
+
+    const assistantRaw = messages[2]?.content;
+    expect(typeof assistantRaw).toBe("string");
+    expect((assistantRaw as string).startsWith(longRaw.slice(0, REPAIR_RAW_MAX_CHARS))).toBe(true);
+    expect((assistantRaw as string).length).toBeLessThan(REPAIR_RAW_MAX_CHARS + 40);
+    expect(assistantRaw as string).toContain("truncated");
+
+    const instruction = messages[3]?.content;
+    expect(typeof instruction).toBe("string");
+    expect(instruction as string).toContain("Validation error:");
+    expect(instruction as string).toContain(error);
+    expect(instruction as string).toMatch(/ONLY a corrected JSON object/);
+  });
+
+  it("keeps short invalid output verbatim and attaches the vision image when enabled", () => {
+    const visionReq = {
+      ...liveRequest,
+      visionFallback: true,
+      tabImageDataUrl: "data:image/jpeg;base64,AAAA",
+    };
+    const messages = buildRepairMessages(visionReq, '{"summary":"bad"}', "bad schema");
+    expect(messages[2]?.content).toBe('{"summary":"bad"}');
+    const userContent = messages[1]?.content;
+    expect(Array.isArray(userContent)).toBe(true);
+    const parts = userContent as Array<{ type: string; image_url?: { url: string } }>;
+    expect(parts[0]?.type).toBe("text");
+    expect(parts[1]?.image_url?.url).toBe("data:image/jpeg;base64,AAAA");
+  });
+});
+
+describe("generatePlan plan repair", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("makes one repair request after schema-invalid content and marks repaired=true", async () => {
+    const bodies: RepairBodyShape[] = [];
+    let calls = 0;
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      calls += 1;
+      bodies.push(JSON.parse(String(init?.body)) as RepairBodyShape);
+      if (calls === 1) {
+        // Streaming final content is schema-invalid -> fall back to non-stream.
+        return streamResponse([sseData(INVALID_PLAN_JSON), "data: [DONE]\n\n"]);
+      }
+      if (calls === 2) {
+        return jsonResponse(INVALID_PLAN_JSON);
+      }
+      return jsonResponse(PLAN_JSON);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await generatePlan(liveRequest, { demoMode: false });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(bodies[0]?.stream).toBe(true);
+    expect(bodies[1]?.stream).toBe(false);
+    // Repair request: non-stream, strict json_schema, 4-message transcript.
+    expect(bodies[2]?.stream).toBe(false);
+    expect(bodies[2]?.response_format?.type).toBe("json_schema");
+    expect(bodies[2]?.response_format?.json_schema?.strict).toBe(true);
+    const messages = bodies[2]?.messages ?? [];
+    expect(messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
+    expect(String(messages[1]?.content)).toContain("Find the search box");
+    expect(messages[2]?.content).toBe(INVALID_PLAN_JSON);
+    expect(String(messages[3]?.content)).toContain("Validation error:");
+    expect(String(messages[3]?.content)).toContain("steps");
+
+    expect(result.repaired).toBe(true);
+    expect(result.plan.steps.length).toBe(2);
+    expect(result.plan.mode).toBe("act");
+    expect(result.rawJson).toBe(PLAN_JSON);
+    expect(result.promptTokens).toBe(100);
+  });
+
+  it("throws the original SCHEMA_INVALID error when the repaired output is still invalid", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return streamResponse([sseData(INVALID_PLAN_JSON), "data: [DONE]\n\n"]);
+      }
+      if (calls === 2) return jsonResponse(INVALID_PLAN_JSON);
+      return jsonResponse('{"summary":"still invalid","mode":"act","steps":[]}');
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    let caught: unknown;
+    try {
+      await generatePlan(liveRequest, { demoMode: false });
+    } catch (err) {
+      caught = err;
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(caught).toBeInstanceOf(PlanError);
+    expect((caught as PlanError).code).toBe("SCHEMA_INVALID");
+    // Original error (from the first non-stream reply), not the repair error.
+    expect((caught as PlanError).message).toContain('at "steps"');
+  });
+
+  it("repairs malformed (non-JSON) final content", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return new Response("bad request", { status: 400 });
+      if (calls === 2) return jsonResponse('{"summary":"broken');
+      return jsonResponse(PLAN_JSON);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const result = await generatePlan(liveRequest, { demoMode: false });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.repaired).toBe(true);
+    expect(result.plan.summary).toBe("Search products");
+  });
+
+  it("does not repair a 401 from the non-stream fallback", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) return new Response("bad request", { status: 400 });
+      return new Response(JSON.stringify({ error: { message: "bad key" } }), { status: 401 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(generatePlan(liveRequest, { demoMode: false })).rejects.toMatchObject({
+      name: "PlanError",
+      code: "INVALID_API_KEY",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not repair TRUNCATED, EMPTY_RESPONSE, RATE_LIMITED or network errors", async () => {
+    const scenarios: Array<{
+      code: string;
+      second: () => Response | Promise<Response>;
+    }> = [
+      {
+        code: "TRUNCATED",
+        second: () =>
+          new Response(
+            JSON.stringify({
+              choices: [{ message: { content: '{"summary":"cut' }, finish_reason: "length" }],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+      },
+      {
+        code: "EMPTY_RESPONSE",
+        second: () => jsonResponse("   "),
+      },
+      {
+        code: "RATE_LIMITED",
+        second: () =>
+          new Response(JSON.stringify({ error: { message: "slow down" } }), { status: 429 }),
+      },
+      {
+        code: "NETWORK_ERROR",
+        second: () => {
+          throw new Error("connection reset");
+        },
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      let calls = 0;
+      const fetchMock = vi.fn(async () => {
+        calls += 1;
+        if (calls === 1) return new Response("bad request", { status: 400 });
+        return scenario.second();
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      await expect(generatePlan(liveRequest, { demoMode: false })).rejects.toMatchObject({
+        name: "PlanError",
+        code: scenario.code,
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reports repaired=false for a normal first-try plan and for Demo Mock", async () => {
+    const fetchMock = vi.fn(async () => jsonResponse(PLAN_JSON));
+    vi.stubGlobal("fetch", fetchMock);
+    const live = await generatePlan(liveRequest, { demoMode: false });
+    expect(live.repaired).toBe(false);
+
+    const demo = await generatePlan(liveRequest, { demoMode: true });
+    expect(demo.repaired).toBe(false);
   });
 });

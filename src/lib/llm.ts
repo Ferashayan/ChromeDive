@@ -80,6 +80,13 @@ export interface CachedPlan {
 
 export interface PlanResult extends CachedPlan {
   latencyMs: number;
+  /**
+   * True when the first live reply was schema-invalid and one repair succeeded.
+   * Always set by `generatePlan`; optional only so cached-plan spreads in
+   * `background.ts` (`{ ...cached, latencyMs: 0 }`) stay type-valid without
+   * changing `CachedPlan` or `TraceSchema`.
+   */
+  repaired?: boolean;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1160,7 +1167,7 @@ interface FireworksContentPart {
   image_url?: { url: string };
 }
 
-interface FireworksMessage {
+export interface FireworksMessage {
   role: "system" | "user" | "assistant";
   content: string | FireworksContentPart[];
 }
@@ -1324,16 +1331,23 @@ const TIMEOUT_MESSAGE = `Fireworks did not respond within ${Math.round(REQUEST_T
 const TRUNCATED_MESSAGE =
   "The model hit its output token limit and the plan was truncated. Try a simpler request.";
 
-function buildRequestBody(
-  req: PlanRequest,
-  model: string,
-  useVision: boolean,
-  stream: boolean,
-): Record<string, unknown> {
-  const systemPrompt = buildSystemPrompt(req.mode, req.language);
-  const userText = buildUserPrompt(req.prompt, req.snapshot, req.mode);
+/** Max characters of the model's invalid raw output echoed back on repair. */
+export const REPAIR_RAW_MAX_CHARS = 2000;
 
-  const userMessage: FireworksMessage = useVision
+function strictResponseFormat(): Record<string, unknown> {
+  return {
+    type: "json_schema",
+    json_schema: {
+      name: "agent_plan",
+      strict: true,
+      schema: getAgentPlanJsonSchema(),
+    },
+  };
+}
+
+function buildUserMessage(req: PlanRequest, useVision: boolean): FireworksMessage {
+  const userText = buildUserPrompt(req.prompt, req.snapshot, req.mode);
+  return useVision
     ? {
         role: "user",
         content: [
@@ -1345,28 +1359,79 @@ function buildRequestBody(
         ],
       }
     : { role: "user", content: userText };
+}
+
+function buildRequestBody(
+  req: PlanRequest,
+  model: string,
+  useVision: boolean,
+  stream: boolean,
+): Record<string, unknown> {
+  const systemPrompt = buildSystemPrompt(req.mode, req.language);
 
   return {
     model,
     messages: [
       { role: "system", content: systemPrompt },
-      userMessage,
+      buildUserMessage(req, useVision),
     ] satisfies FireworksMessage[],
     // Strict structured output — disables reasoning output on Fireworks
     // reasoning models (intentional: we want low-latency action planning).
-    response_format: {
-      type: "json_schema",
-      json_schema: {
-        name: "agent_plan",
-        strict: true,
-        schema: getAgentPlanJsonSchema(),
-      },
-    },
+    response_format: strictResponseFormat(),
     temperature: 0.1,
     max_tokens: 1200,
     stream,
     // Ask for a final usage-only chunk when streaming so token metrics survive.
     ...(stream ? { stream_options: { include_usage: true } } : {}),
+  };
+}
+
+/**
+ * Pure message list for the one-shot repair request: the original system +
+ * user prompt, the model's invalid raw output (truncated to ~2000 chars) as an
+ * assistant turn, and a short correction instruction carrying the Zod
+ * validation error. Keeps page DOM inside the same `<untrusted_page_dom>`
+ * wrapper as the first request.
+ */
+export function buildRepairMessages(
+  req: PlanRequest,
+  invalidRawOutput: string,
+  validationError: string,
+): FireworksMessage[] {
+  const useVision = req.visionFallback && Boolean(req.tabImageDataUrl);
+  const truncatedRaw =
+    invalidRawOutput.length > REPAIR_RAW_MAX_CHARS
+      ? `${invalidRawOutput.slice(0, REPAIR_RAW_MAX_CHARS)}\n…[truncated]`
+      : invalidRawOutput;
+  return [
+    { role: "system", content: buildSystemPrompt(req.mode, req.language) },
+    buildUserMessage(req, useVision),
+    { role: "assistant", content: truncatedRaw },
+    {
+      role: "user",
+      content: [
+        "Your previous reply was invalid and could not be used.",
+        `Validation error: ${validationError}`,
+        "Return ONLY a corrected JSON object that fixes this error and strictly conforms to the JSON Schema in the system message.",
+        "Keep the same user goal and mode, use only targetId values from the DOM snapshot, and output no markdown, code fences, or commentary.",
+      ].join("\n"),
+    },
+  ];
+}
+
+function buildRepairRequestBody(
+  req: PlanRequest,
+  model: string,
+  invalidRawOutput: string,
+  validationError: string,
+): Record<string, unknown> {
+  return {
+    model,
+    messages: buildRepairMessages(req, invalidRawOutput, validationError),
+    response_format: strictResponseFormat(),
+    temperature: 0.1,
+    max_tokens: 1200,
+    stream: false,
   };
 }
 
@@ -1470,6 +1535,7 @@ async function requestStreamingPlan(
     usedVisionFallback: ctx.useVision,
     promptTokens: parsed.promptTokens,
     completionTokens: parsed.completionTokens,
+    repaired: false,
   });
 
   try {
@@ -1537,7 +1603,16 @@ async function requestJsonPlan(
     throw new PlanError("EMPTY_RESPONSE", "Fireworks returned an empty response.");
   }
 
-  const plan = validatePlan(content, req.mode);
+  let plan: AgentPlan;
+  try {
+    plan = validatePlan(content, req.mode);
+  } catch (err) {
+    if (err instanceof PlanError && err.code === "SCHEMA_INVALID") {
+      // One-shot repair for schema-invalid / malformed final content only.
+      return requestRepairPlan(req, ctx, content, err);
+    }
+    throw err;
+  }
   return {
     plan,
     rawJson: extractJsonObject(content),
@@ -1548,7 +1623,60 @@ async function requestJsonPlan(
     promptTokens: typeof data.usage?.prompt_tokens === "number" ? data.usage.prompt_tokens : null,
     completionTokens:
       typeof data.usage?.completion_tokens === "number" ? data.usage.completion_tokens : null,
+    repaired: false,
   };
+}
+
+/**
+ * Single repair attempt after the non-stream reply failed schema validation.
+ * Uses a fresh timeout budget; any failure (HTTP, network, truncation, empty
+ * content, or still-invalid plan) rethrows the ORIGINAL SCHEMA_INVALID error.
+ */
+async function requestRepairPlan(
+  req: PlanRequest,
+  ctx: { apiKey: string; model: string; useVision: boolean; startedAt: number },
+  invalidRawOutput: string,
+  originalError: PlanError,
+): Promise<PlanResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const body = buildRepairRequestBody(
+      req,
+      ctx.model,
+      invalidRawOutput,
+      originalError.message,
+    );
+    const response = await postToFireworks(ctx.apiKey, body, controller.signal, "application/json");
+    await assertOkResponse(response);
+    let data: FireworksResponse;
+    try {
+      data = (await response.json()) as FireworksResponse;
+    } catch {
+      throw originalError;
+    }
+    const choice = data.choices?.[0];
+    if (choice?.finish_reason === "length") throw originalError;
+    const content = choice?.message?.content;
+    if (typeof content !== "string" || content.trim().length === 0) throw originalError;
+    const plan = validatePlan(content, req.mode);
+    return {
+      plan,
+      rawJson: extractJsonObject(content),
+      latencyMs: Date.now() - ctx.startedAt,
+      model: ctx.model,
+      demo: false,
+      usedVisionFallback: ctx.useVision,
+      promptTokens: typeof data.usage?.prompt_tokens === "number" ? data.usage.prompt_tokens : null,
+      completionTokens:
+        typeof data.usage?.completion_tokens === "number" ? data.usage.completion_tokens : null,
+      repaired: true,
+    };
+  } catch {
+    throw originalError;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -1577,6 +1705,7 @@ export async function generatePlan(
       usedVisionFallback: false,
       promptTokens: null,
       completionTokens: null,
+      repaired: false,
     };
   }
 
