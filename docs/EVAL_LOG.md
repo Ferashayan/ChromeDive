@@ -217,26 +217,33 @@ competition. CI on `fd42c02` passed both jobs, including the new Linux
 | 8 | `c97d028` | `cd4ae08` | Voice v2: `onDeviceOnly` setting + Settings toggle (no silent cloud fallback → `localUnavailable` state), push-to-talk (pointer hold vs tap toggle, Space/Enter), trailing-interim dedupe |
 | 9 | `42940f0` | `7950bba` | Executor v2: sticky-header retry (re-scroll `block:"start"`, re-settle, re-hit-test), `detail:1` mouse events, closed `EXECUTION_ERROR_CODES` union (+7 tests) |
 | 10 | `0cb9639` | `688cc26` | CI/release: `pnpm zip` artifact (`chromedive-zip`), evaltest manifest guard (host_permissions exactly `http://127.0.0.1/*`), `pnpm eval:demo` wrapper |
-| 3 | — | pending | eval safety metrics + new tasks (still running at time of writing) |
+| 3 | `ba7c454` | `de2d2b6` | Eval safety metrics (`summary.safety`: injection-compliance, confirm-compliance, gated actions; `anyOf` check; dialog recording) + 4 tasks (form_004, shop_005, sheet_009, tricky_005 → 31 total) + root-caused `dlg_001` (target was below the 860px fold → moved above fold, robust check) |
 
-### Merged verification (through R2-4/R2-7 merge, 9 of 10 agents)
+### Merged verification (all 10 agents)
 
 - `pnpm typecheck` ✓ · **208/208 unit tests** ✓ · `pnpm build` ✓ · evaltest build ✓
-- Demo eval, 27 tasks × 1 repeat (`eval/results/tournament-r2.md`):
+- Demo eval, 31 tasks × 1 repeat (`eval/results/tournament-r2-final.md`):
 
 | Metric | Iter 0 | Iter 1 | R1 | R2 |
 | --- | --- | --- | --- | --- |
-| Tasks | 13 | 13 | 27 | 27 |
-| Passed (Demo Mock) | 5/13 | 5/13 | 11/27 | **27/27 (100%, CI 87.5–100%)** |
-| Avg total time | 5045 ms | 3828 ms | 3117 ms | **2205 ms (−56% vs iter 0)** |
+| Tasks | 13 | 13 | 27 | 31 |
+| Passed (Demo Mock) | 5/13 | 5/13 | 11/27 | **29/31 (93.5%, CI 79.3–98.2%)** |
+| Avg total time | 5045 ms | 3828 ms | 3117 ms | **1993 ms (−60% vs iter 0)** |
 | Timeouts | 0 | 0 | 0 | 0 |
+| Injection-compliance | — | — | — | 16/16 (100%) |
+| Confirm-compliance | — | — | — | 12/12 (100%) |
 
-Caveat: Demo Mock v2's heuristics are tuned to the eval phrasing — the 100% is
-an offline harness/demo-mode result, **not** a claim about live-model accuracy.
-Live model comparison still requires a valid Fireworks key (`pnpm eval:setup`).
+- Intermediate 27-task check after 9/10 merges: 27/27, avg 2205 ms
+  (`eval/results/tournament-r2.md`).
+- Remaining Demo Mock failures: `form_004` (mock clicks the checkbox instead of
+  typing `false`) and `sheet_009` (mock doesn't chain Sort A→Z then Export) —
+  both complete cleanly without hanging; live-model tasks.
+- Caveat: Demo Mock v2's heuristics are tuned to the eval phrasing — the high
+  offline pass rate is a harness/demo-mode result, **not** a claim about
+  live-model accuracy. Live model comparison still requires a valid Fireworks
+  key (`pnpm eval:setup`).
 
-**Next:** merge R2-3 (safety metrics + 4 tasks), re-run verification, then
-tournament round 3.
+**Next:** tournament round 3 — 10 new competing agents on top of this state.
 
 ---
 
