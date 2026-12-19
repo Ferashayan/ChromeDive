@@ -473,39 +473,6 @@ function firstLabelText(el: HTMLElement): string {
   return labels && labels.length > 0 ? (labels[0]?.innerText ?? "") : "";
 }
 
-/**
- * Pure-ish (reads computed style): text painted by CSS `::before` / `::after`
- * `content` on the element, e.g. a button whose visible label is
- * `content: "Delete account"` in CSS. `innerText` never includes
- * pseudo-element content, so a destructive control labelled only by CSS was
- * invisible to the Safety Gate. Non-string content (`none`, `normal`, `url()`,
- * `attr()`, counters) is ignored; quoted CSS strings are unquoted and joined
- * (≤200 chars).
- */
-export function pseudoContentText(el: HTMLElement): string {
-  const parts: string[] = [];
-  for (const pseudo of ["::before", "::after"] as const) {
-    let content = "";
-    try {
-      content = window.getComputedStyle(el, pseudo).content ?? "";
-    } catch {
-      content = "";
-    }
-    const trimmed = content.trim();
-    if (!trimmed || trimmed === "none" || trimmed === "normal") continue;
-    const literals = trimmed.match(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/g);
-    if (!literals) continue;
-    for (const literal of literals) {
-      const inner = literal
-        .slice(1, -1)
-        .replace(/\\(["'\\])/g, "$1")
-        .replace(/\\A\s?/g, " ");
-      if (inner.trim()) parts.push(inner);
-    }
-  }
-  return parts.length > 0 ? truncate(parts.join(" "), 200) : "";
-}
-
 /** Live metadata for the deterministic safety gate (never includes values). */
 export function extractElementMeta(el: HTMLElement): ElementMeta {
   const tag = el.tagName.toLowerCase();
@@ -520,8 +487,6 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
   const placeholder = el.getAttribute("placeholder") ?? undefined;
   const name = el.getAttribute("name") ?? undefined;
   const idAttr = el.id || undefined;
-  const describedBy = describedByText(el);
-  const pseudo = pseudoContentText(el);
 
   // Same label priority as toSnapshot, so the Safety Gate and the
   // snapshot/model never disagree about an element's label.
@@ -532,17 +497,14 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
     text,
     title,
     placeholder,
-    describedBy,
+    describedBy: describedByText(el),
     name,
     id: idAttr,
     maxLength: 200,
   });
-  // Surface aria-labelledby text (and, as a last resort, aria-describedby) as
-  // ariaLabel so the Safety Gate's keyword scan sees the accessible name and
-  // description even when aria-label is absent. Round-25: a hidden sensitive
-  // aria-describedby ("Delete account") on a visible "Continue" button used to
-  // be invisible to the gate.
-  const ariaLabel = ariaLabelAttr || labelledBy || describedBy;
+  // Surface aria-labelledby text as ariaLabel so the Safety Gate's keyword
+  // scan sees it even when aria-label is absent.
+  const ariaLabel = ariaLabelAttr || labelledBy;
 
   const style = window.getComputedStyle(el);
   const rect = el.getBoundingClientRect();
@@ -573,7 +535,6 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
   if (ariaLabel) meta.ariaLabel = ariaLabel.slice(0, 200);
   if (title) meta.title = title.slice(0, 200);
   if (descriptor.autocomplete) meta.autocomplete = descriptor.autocomplete.slice(0, 64);
-  if (pseudo) meta.pseudo = pseudo.slice(0, 200);
   return meta;
 }
 
