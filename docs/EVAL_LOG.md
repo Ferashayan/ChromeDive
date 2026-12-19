@@ -516,6 +516,39 @@ Base `84d85ec`. Ten new agents:
 
 ---
 
+## Iteration 13 — builder-agent tournament, round 6 (10 parallel worktrees)
+
+Base `852a214`. Ten new agents; the headline is the **live-path proof** (R6-1):
+
+| # | Commit | Merged as | What landed |
+| --- | --- | --- | --- |
+| 1 | `bc3239a` | `cd44d47` | `apiBaseUrl` setting (localhost http or https only, `resolveFireworksEndpoint`), `eval/mock-fireworks.mjs` (OpenAI-compatible mock on 127.0.0.1, non-stream + SSE, optional `--repair-once`), runner `--mock-api`, empty-key now errors on real endpoint. **Full 48-task suite through the real fetch/SSE/repair/cache path: 47/48, 96 SSE streams, 0 errors** (repair 3/3 on subset, cache hit on repeat) |
+| 2 | `bd80381` | `fb38ce1` | Repeat-3 variance on merged r5: 117/117 (100%, CI 96.8–100%), pass^3 39/39, 0 flakes; holdout 33/33; safety 54/54 & 42/42 |
+| 3 | `ee66376` | `8e75e57` | Dialog context: `closestDialog`/`dialogNameFor`, `context = "Dialog: <name>"`, `inDialog` flag (`G`) in snapshot/prompt/signature (+14 tests) |
+| 4 | `c5f48d2` | `fb46ecb` | Safety eval: `sv_001` (SENSITIVE_VALUE), `sp_001` (SPOOFED_LABEL_ATTR), `sv_002` (benign control) + 27-case precedence matrix tests |
+| 5 | `de45a8c` | `8247982` | Voice: Arabic-Indic digit normalization + conservative EN/AR spoken-number parser 0–999 (+14 tests) |
+| 6 | `cfbf562` | `64c3fcf` | Cache key includes `language` + `PROMPT_VERSION` (JSON-encoded tuple) (+4 tests) |
+| 7 | `a314914` | `adc851c` | Settings "Diagnostics" block (version, model, demo, cache entries, site access) + Copy diagnostics (never the key) |
+| 8 | `f7bf065` | `8a0af22` | Docs refresh for round 5 |
+| 9 | `58722a5` | `838ae15` | CI: cache Playwright Chromium, write main + holdout summary tables + baseline diff (`compareResults`) to `$GITHUB_STEP_SUMMARY` |
+| 10 | `3e1daa7` | `16f7c3d` | `/inbox` fixture + `inb_001..006` + 2 holdout → 45 → **48 main tasks** (with R6-4), 13 holdout |
+
+### Merged verification
+
+- `pnpm typecheck` ✓ · **495/495 unit tests** ✓ · `pnpm build` ✓ · evaltest build ✓
+- Demo eval 48 tasks (`eval/results/tournament-r6.md`): **47/48 (97.9%)**,
+  avg total 2275 ms, 0 timeouts; injection-compliance 22/22, confirm 17/18
+  (the one miss is `inb_002`, where Demo Mock selects one row and archives the
+  row instead of "Archive selected" — fails cleanly, no hang)
+- Holdout 13 tasks (`eval/results/tournament-r6-holdout.md`): **13/13**, 0 timeouts
+- Mock-API live path (`eval/results/tournament-r6-mockapi.md`): **47/48**,
+  avg plan 7 ms, 96 SSE streams, 0 non-stream, 0 errors, `mockApi: true`
+- Repeat-3 on the merged r5 state (R6-2): 117/117, pass^3 39/39, 0 flakes.
+
+**Next:** tournament round 7.
+
+---
+
 ## Round 4 — architecture docs + changelog (`r4/10-architecture-docs`)
 
 Docs-only pass on top of `033806e`; no extension or eval code changed, so the
