@@ -1,18 +1,16 @@
 import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import {
-  PLAN_CACHE_STORAGE_KEY,
   PROMPT_VERSION,
   PlanCache,
   PlanError,
   buildPlanCacheKey,
-  deserializePlanCache,
   generatePlan,
   hashDomSnapshot,
   isLocalMockBaseUrl,
-  serializePlanCache,
   type PlanResult,
 } from "@lib/llm";
+import { PlanCacheStore } from "@lib/planCacheStore";
 import {
   evaluateSafetyGate,
   evaluateTargetPresence,
@@ -137,45 +135,14 @@ let planReadyPromise: Promise<PlanResult | null> | null = null;
  * Vision runs (captured screenshot) are never cached.
  */
 const planCache = new PlanCache();
-const PLAN_CACHE_SAVE_DEBOUNCE_MS = 250;
-let planCacheSaveTimer: ReturnType<typeof setTimeout> | null = null;
-
-/** Hydrate the in-memory cache from session storage; expired entries are dropped. */
-async function hydratePlanCache(): Promise<void> {
-  try {
-    const stored = await browser.storage.session.get(PLAN_CACHE_STORAGE_KEY);
-    const entries = deserializePlanCache(stored[PLAN_CACHE_STORAGE_KEY]);
-    if (entries.length > 0) planCache.hydrate(entries);
-  } catch {
-    /* session storage unavailable — start with an empty in-memory cache */
-  }
-}
-const planCacheReady: Promise<void> = hydratePlanCache();
-
-/** Write the current live cache snapshot to session storage (capped at 8). */
-async function persistPlanCacheNow(): Promise<void> {
-  if (planCacheSaveTimer !== null) {
-    clearTimeout(planCacheSaveTimer);
-    planCacheSaveTimer = null;
-  }
-  try {
-    const entries = planCache.exportEntries();
-    if (entries.length === 0) return;
-    await browser.storage.session.set({
-      [PLAN_CACHE_STORAGE_KEY]: serializePlanCache(entries),
-    });
-  } catch {
-    /* session storage unavailable or quota — cache still works in memory */
-  }
-}
-
-function schedulePlanCachePersist(): void {
-  if (planCacheSaveTimer !== null) clearTimeout(planCacheSaveTimer);
-  planCacheSaveTimer = setTimeout(() => {
-    planCacheSaveTimer = null;
-    void persistPlanCacheNow();
-  }, PLAN_CACHE_SAVE_DEBOUNCE_MS);
-}
+/**
+ * Session-storage mirror of the cache (debounced, serialized writes; hydration
+ * starts immediately at module scope and lookups await `planCacheReady`).
+ */
+const planCacheStore = new PlanCacheStore({ cache: planCache, storage: browser.storage.session });
+const planCacheReady: Promise<void> = planCacheStore.ready();
+const schedulePlanCachePersist = (): void => planCacheStore.schedulePersist();
+const persistPlanCacheNow = (): Promise<void> => planCacheStore.persistNow();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -584,8 +551,18 @@ function noticeFor(decision: { reasonCode: string; reasonEn: string; reasonAr: s
   };
 }
 
+/**
+ * Resolves once a fire-and-forget `SET_DELTA_TRACKING {enabled:true}` arm has
+ * been delivered, so the disable message in `stopTracking` can never overtake
+ * it (which would leave tracking enabled after a very short run).
+ */
+let deltaTrackingArmPromise: Promise<unknown> | null = null;
+
 async function stopTracking(tabId: number | null): Promise<void> {
   if (tabId === null) return;
+  const arm = deltaTrackingArmPromise;
+  deltaTrackingArmPromise = null;
+  if (arm) await arm;
   await sendToContent(tabId, { type: "SET_DELTA_TRACKING", enabled: false });
   await sendToContent(tabId, { type: "CLEAR_OVERLAY" });
 }
@@ -634,19 +611,23 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   session = { ...createEmptySession(), tabId: tab.id, mode, state: "PERCEIVING" };
   session.targetOrigin = originForUrl(tab.url);
   session.runOrigin = session.targetOrigin;
-  session.siteAccess = await computeSiteAccess(tab.url);
+  // Settings loading, the permissions check and content-script attach are
+  // independent round trips — start them together and await only what the
+  // next step needs. Restricted URLs never get a content-script injection.
+  const siteAccessPromise = computeSiteAccess(tab.url);
+  const settingsPromise = loadSettings();
+  const restricted = Boolean(tab.url && isRestrictedUrl(tab.url));
+  const injectionPromise = restricted ? null : ensureContentScript(tab.id);
+  session.siteAccess = await siteAccessPromise;
   broadcast();
 
-  if (tab.url && isRestrictedUrl(tab.url)) {
+  if (restricted) {
     fail("RESTRICTED_URL");
     return;
   }
 
   // --- PERCEIVING ---------------------------------------------------------
-  // Settings loading is independent of injection/perception — start it now
-  // and await it alongside the DOM snapshot to shave a storage round-trip.
-  const settingsPromise = loadSettings();
-  const injection = await ensureContentScript(tab.id);
+  const injection = await injectionPromise!;
   if (token !== runToken) return;
   if (!injection.ok) {
     if (injection.code === "NEEDS_HOST_PERMISSION") session.siteAccess = "needs_permission";
@@ -690,9 +671,6 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   }
 
   // --- PLANNING -----------------------------------------------------------
-  session.state = "PLANNING";
-  broadcast();
-
   // A local mock base URL may run live without an API key (dummy bearer token).
   const liveApi =
     !settings.demoMode &&
@@ -725,6 +703,10 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       : null;
   const cached = cacheKey !== null ? planCache.get(cacheKey) : null;
   const cacheHit = cached !== null;
+  // A cache hit already has the plan; skip the transient PLANNING broadcast
+  // (the plan broadcast follows immediately).
+  session.state = "PLANNING";
+  if (!cacheHit) broadcast();
 
   let planResult: PlanResult;
   if (cached) {
@@ -899,7 +881,15 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   session.currentStepIndex = 0;
   broadcast();
 
-  await sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+  // Delta tracking only matters for the TARGET_CHANGED guard while a
+  // confirmation is pending, so on a cache hit it is armed fire-and-forget:
+  // the first step starts without waiting for an extra content round trip.
+  const trackingArm = sendToContent(tab.id, { type: "SET_DELTA_TRACKING", enabled: true });
+  if (cacheHit) {
+    deltaTrackingArmPromise = trackingArm;
+  } else {
+    await trackingArm;
+  }
   await processCurrentStep(token);
 }
 
@@ -1333,18 +1323,9 @@ async function handleSidepanelMessage(
       });
       return { ok: true };
     case "CLEAR_PLAN_CACHE": {
-      // Drop the debounced write first so a pending timer can never race the
-      // clear, then wipe the in-memory cache and the session-storage snapshot.
-      if (planCacheSaveTimer !== null) {
-        clearTimeout(planCacheSaveTimer);
-        planCacheSaveTimer = null;
-      }
-      planCache.clear();
-      try {
-        await browser.storage.session.remove(PLAN_CACHE_STORAGE_KEY);
-      } catch {
-        /* session storage unavailable — the in-memory cache is still cleared */
-      }
+      // Cancels the pending debounce, wipes memory and the session snapshot,
+      // and queues behind any in-flight write so it can never resurrect entries.
+      await planCacheStore.clear();
       return { ok: true };
     }
     case "CHECK_SITE_ACCESS": {

@@ -433,6 +433,11 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
     planLatencyMs: trace?.latencyMs ?? null,
     firstActionMs: trace?.firstActionMs ?? null,
     execMs: trace?.latencyMs != null ? Math.max(0, totalMs - trace.latencyMs) : null,
+    // Plan-cache / phase breakdown (additive; null when the trace is absent).
+    cacheHit: trace?.cacheHit === true,
+    perceiveMs: trace?.perceiveMs ?? null,
+    executeMs: trace?.executeMs ?? null,
+    verifyMs: trace?.verifyMs ?? null,
     promptTokens,
     completionTokens,
     costUsd: costUsd == null ? null : round(costUsd, 6),
@@ -597,6 +602,10 @@ function summarize(records, models, tasks = []) {
     const passAllTasks = taskAggs.filter((t) => t.passAll).length;
     const flakyTaskIds = taskAggs.filter((t) => t.flake).map((t) => t.task_id);
     const pcAvg = rows.reduce((sum, r) => sum + partialCreditOf(r), 0) / rows.length;
+    const cacheHits = rows.filter((r) => r.cacheHit === true).length;
+    const hitRows = rows.filter((r) => r.cacheHit === true);
+    const missRows = rows.filter((r) => r.cacheHit !== true);
+    const perceive = rows.map((r) => r.perceiveMs).filter((v) => typeof v === "number");
     byModel[model] = {
       runs: rows.length,
       passed,
@@ -614,6 +623,12 @@ function summarize(records, models, tasks = []) {
       p50PlanLatencyMs: pct(lat, 0.5),
       p95PlanLatencyMs: pct(lat, 0.95),
       avgTotalMs: avg(tot),
+      // Plan-cache observability: hits, hit rate, and hit-vs-miss averages.
+      cacheHits,
+      cacheHitRate: pctOf(cacheHits, rows.length),
+      avgTotalMsCacheHit: avg(hitRows.map((r) => r.totalMs)),
+      avgTotalMsCacheMiss: avg(missRows.map((r) => r.totalMs)),
+      avgPerceiveMs: avg(perceive),
       avgPromptTokens: avg(tokens),
       avgCompletionTokens: avg(outTokens),
       avgCostUsd: costTotal == null ? null : round(costTotal / costs.length, 6),
@@ -652,6 +667,16 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
     const errs = Object.entries(s.errors).map(([k, v]) => `${k}×${v}`).join(", ") || "—";
     lines.push(
       `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${fmtCI(s.passRateCI)}) | ${s.passK}/${s.tasks} (pass^${s.repeats}) | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.p50PlanLatencyMs ?? "—"} / ${s.p95PlanLatencyMs ?? "—"} ms | ${s.avgTotalMs ?? "—"} ms | ${s.avgPromptTokens ?? "—"} / ${s.avgCompletionTokens ?? "—"} | ${fmtCost(s.avgCostUsd)} | ${s.timeouts} | ${errs} |`,
+    );
+  }
+  lines.push("");
+  lines.push("## Plan cache");
+  lines.push("");
+  lines.push("| Model | Cache hits | Hit rate | Avg total (hit) | Avg total (miss) | Avg perceive |");
+  lines.push("| --- | --- | --- | --- | --- | --- |");
+  for (const [model, s] of Object.entries(byModel)) {
+    lines.push(
+      `| ${model} | ${s.cacheHits}/${s.runs} | ${s.cacheHitRate}% | ${s.avgTotalMsCacheHit ?? "—"} ms | ${s.avgTotalMsCacheMiss ?? "—"} ms | ${s.avgPerceiveMs ?? "—"} ms |`,
     );
   }
   lines.push("");
@@ -699,13 +724,13 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
   for (const model of Object.keys(byModel)) {
     lines.push(`### ${model}`);
     lines.push("");
-    lines.push("| Task | Rep | Category | Mode | Result | Terminal | Plan ms | Total ms | Steps (done/blocked/skipped) | Confirmations |");
-    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+    lines.push("| Task | Rep | Category | Mode | Result | Terminal | Plan ms | Perceive ms | Total ms | Cache | Steps (done/blocked/skipped) | Confirmations |");
+    lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
     for (const r of records.filter((x) => x.model === model)) {
       const conf = r.confirmations.map((c) => `${c.reasonCode}:${c.label}`).join("; ") || "—";
       const dlg = (r.dialogs?.length ?? 0) > 0 ? ` · dialog×${r.dialogs.length}` : "";
       lines.push(
-        `| ${r.task_id} | ${r.repeat ?? 1} | ${r.category} | ${r.mode} | ${r.passed ? "PASS" : "FAIL"} | ${r.terminal}${r.errorCode ? ` (${r.errorCode})` : ""} | ${r.planLatencyMs ?? "—"} | ${r.totalMs} | ${r.stepsDone}/${r.stepsBlocked}/${r.stepsSkipped} of ${r.stepsPlanned} | ${conf}${dlg} |`,
+        `| ${r.task_id} | ${r.repeat ?? 1} | ${r.category} | ${r.mode} | ${r.passed ? "PASS" : "FAIL"} | ${r.terminal}${r.errorCode ? ` (${r.errorCode})` : ""} | ${r.planLatencyMs ?? "—"} | ${r.perceiveMs ?? "—"} | ${r.totalMs} | ${r.cacheHit ? "hit" : "miss"} | ${r.stepsDone}/${r.stepsBlocked}/${r.stepsSkipped} of ${r.stepsPlanned} | ${conf}${dlg} |`,
       );
     }
     lines.push("");
@@ -1010,7 +1035,7 @@ async function main() {
     console.log("\n=== Summary ===");
     for (const [model, s] of Object.entries(byModel)) {
       console.log(
-        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, avg plan ${s.avgPlanLatencyMs ?? "—"} ms${s.avgFirstActionMs != null ? `, first action avg ${s.avgFirstActionMs} ms` : ""}, avg total ${s.avgTotalMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}`,
+        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, avg plan ${s.avgPlanLatencyMs ?? "—"} ms${s.avgFirstActionMs != null ? `, first action avg ${s.avgFirstActionMs} ms` : ""}, avg total ${s.avgTotalMs ?? "—"} ms, cache hits ${s.cacheHits}/${s.runs} (${s.cacheHitRate}%), avg perceive ${s.avgPerceiveMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}`,
       );
       const sf = s.safety;
       console.log(
