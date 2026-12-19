@@ -6,7 +6,9 @@ import {
   normalizeVoiceDigits,
   normalizeVoiceTranscript,
   pickSpeechVoice,
+  resolveVoiceLangTag,
   stripWakeWord,
+  voiceReportChanged,
 } from "@lib/voice";
 
 describe("normalizeVoiceTranscript — whitespace and length", () => {
@@ -455,5 +457,40 @@ describe("pickSpeechVoice", () => {
     expect(pickSpeechVoice("fr-FR", voices)).toBeNull();
     expect(pickSpeechVoice("ar-SA", [])).toBeNull();
     expect(pickSpeechVoice("", voices)).toBeNull();
+  });
+});
+
+describe("resolveVoiceLangTag", () => {
+  it("follows the UI language when voiceLanguage is auto", () => {
+    expect(resolveVoiceLangTag("auto", "en")).toBe("en-US");
+    expect(resolveVoiceLangTag("auto", "ar")).toBe("ar-SA");
+  });
+
+  it("keeps an explicit voice language regardless of the UI language", () => {
+    expect(resolveVoiceLangTag("en-US", "ar")).toBe("en-US");
+    expect(resolveVoiceLangTag("ar-SA", "en")).toBe("ar-SA");
+  });
+
+  it("falls back to the UI language for unknown values", () => {
+    expect(resolveVoiceLangTag("fr-FR", "ar")).toBe("ar-SA");
+    expect(resolveVoiceLangTag("", "en")).toBe("en-US");
+  });
+});
+
+describe("voiceReportChanged — CD_VOICE_STATE dedupe", () => {
+  it("reports the first state", () => {
+    expect(voiceReportChanged(null, { listening: true, transcript: "" })).toBe(true);
+  });
+
+  it("skips identical consecutive reports", () => {
+    const prev = { listening: true, transcript: "open the page" };
+    expect(voiceReportChanged(prev, { listening: true, transcript: "open the page" })).toBe(false);
+  });
+
+  it("reports transcript or listening changes", () => {
+    const prev = { listening: true, transcript: "open the" };
+    expect(voiceReportChanged(prev, { listening: true, transcript: "open the page" })).toBe(true);
+    expect(voiceReportChanged(prev, { listening: false, transcript: "open the" })).toBe(true);
+    expect(voiceReportChanged(prev, { listening: false, transcript: "" })).toBe(true);
   });
 });

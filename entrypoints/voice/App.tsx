@@ -10,7 +10,7 @@ import {
   type BgStateSnapshot,
   type Settings,
 } from "@lib/schema";
-import { mergeTranscript } from "@lib/voice";
+import { mergeTranscript, resolveVoiceLangTag, voiceReportChanged, type VoiceReport } from "@lib/voice";
 import { PauseActController } from "@lib/voicePauseAct";
 import type {
   SpeechRecognitionAvailability,
@@ -33,10 +33,7 @@ const MAX_LENGTH = 1000;
 type VoiceState = "idle" | "listening" | "denied" | "error" | "unsupported" | "localUnavailable" | "exhausted";
 
 function resolveLangTag(settings: Settings): string {
-  if (settings.voiceLanguage === "en-US" || settings.voiceLanguage === "ar-SA") {
-    return settings.voiceLanguage;
-  }
-  return settings.language === "ar" ? "ar-SA" : "en-US";
+  return resolveVoiceLangTag(settings.voiceLanguage, settings.language);
 }
 
 function sentenceFor(snapshot: BgStateSnapshot | null, arabic: boolean): string {
@@ -120,9 +117,16 @@ export default function VoiceApp() {
     void browser.runtime.sendMessage(msg).catch(() => {});
   }, []);
 
+  /** Last (listening, transcript) forwarded to the on-page widget. */
+  const lastReportRef = useRef<VoiceReport | null>(null);
   const reportVoice = useCallback(
     (listening: boolean, transcript: string) => {
-      send({ type: "CD_VOICE_STATE", listening, transcript: transcript.slice(0, 400) });
+      const next: VoiceReport = { listening, transcript: transcript.slice(0, 400) };
+      // Skip identical reports: each one costs a runtime message, a
+      // background→content hop and a widget re-render.
+      if (!voiceReportChanged(lastReportRef.current, next)) return;
+      lastReportRef.current = next;
+      send({ type: "CD_VOICE_STATE", ...next });
     },
     [send],
   );
@@ -193,21 +197,21 @@ export default function VoiceApp() {
       const merged = mergeTranscript("", committedRef.current, interimText, finals, {
         maxLength: MAX_LENGTH,
       });
+      // The FULL visible transcript (finalized + interim), normalized exactly
+      // as a session end would commit it. `merged.prompt` alone excludes
+      // interim words: using it for pause-act meant interim-only speech could
+      // never be acted on, and the widget showed nothing while speaking.
+      const live = mergeTranscript("", committedRef.current, interimText, finals, {
+        finalize: true,
+        maxLength: MAX_LENGTH,
+      });
       setInterim(merged.interim);
       setPrompt(merged.prompt);
-      reportVoice(true, merged.prompt);
+      reportVoice(true, live.prompt);
       // Live voice: act on a short pause while speaking (no tap needed). The
       // pure PauseActController owns the debounce (shorter on engine-final
       // results and session end, longer for mid-phrase/number tails).
       if (settingsRef.current.voicePauseAct && wantListeningRef.current && (finals || interimText)) {
-        // The candidate is the FULL visible transcript (finalized + interim),
-        // normalized exactly as a session end would commit it. `merged.prompt`
-        // alone excludes interim words, so interim-only speech (before the
-        // engine finalizes) could never be acted on.
-        const live = mergeTranscript("", committedRef.current, interimText, finals, {
-          finalize: true,
-          maxLength: MAX_LENGTH,
-        });
         pauseAct.onResult(live.prompt, Boolean(finals));
       }
     };
@@ -342,14 +346,21 @@ export default function VoiceApp() {
 
   useEffect(() => {
     void (async () => {
+      let loaded: Settings = { ...DEFAULT_SETTINGS };
       try {
         const stored = await browser.storage.local.get(SETTINGS_STORAGE_KEY);
-        setSettings(parseSettings(stored[SETTINGS_STORAGE_KEY]));
+        loaded = parseSettings(stored[SETTINGS_STORAGE_KEY]);
       } catch {
         /* defaults */
       }
+      // Apply the stored settings to the refs the recognition path reads BEFORE
+      // starting, so the mic opens immediately after the storage read (no
+      // fixed 250 ms boot delay and no wait for a React re-render).
+      settingsRef.current = loaded;
+      langRef.current = resolveLangTag(loaded);
+      setSettings(loaded);
       send({ type: "GET_STATE" });
-      window.setTimeout(() => startListening(), 250);
+      startListening();
     })();
     return () => {
       wantListeningRef.current = false;
@@ -430,8 +441,8 @@ export default function VoiceApp() {
           <p className="text-[10px] text-slate-400">
             {listening
               ? arabic
-                ? "توقّف نحو ثانية للتنفيذ تلقائياً · اضغط للإيقاف"
-                : "Pause ~1 s to run · click to stop"
+                ? "توقّف لحظة للتنفيذ تلقائياً · اضغط للإيقاف"
+                : "Pause briefly to run · click to stop"
               : voiceState === "denied"
                 ? arabic
                   ? "الميكروفون محظور — افتح صفحة الإعداد"

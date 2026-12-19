@@ -890,6 +890,32 @@ export function normalizeVoiceTranscript(
   return result;
 }
 
+/**
+ * Resolves the speech-recognition language tag used for `recognition.lang`
+ * and the on-device availability probe. "auto" follows the UI language.
+ * Shared by the Side Panel and the voice-engine page.
+ */
+export function resolveVoiceLangTag(voiceLanguage: string, uiLanguage: string): string {
+  if (voiceLanguage === "en-US" || voiceLanguage === "ar-SA") return voiceLanguage;
+  return uiLanguage === "ar" ? "ar-SA" : "en-US";
+}
+
+/** Listening state forwarded to the on-page widget (CD_VOICE_STATE). */
+export interface VoiceReport {
+  listening: boolean;
+  transcript: string;
+}
+
+/**
+ * True when a new voice report differs from the last one sent, so repeated
+ * identical `onresult` events (or duplicate stop/end reports) do not cost a
+ * runtime message + background→content hop + widget re-render.
+ */
+export function voiceReportChanged(prev: VoiceReport | null, next: VoiceReport): boolean {
+  if (prev === null) return true;
+  return prev.listening !== next.listening || prev.transcript !== next.transcript;
+}
+
 export interface DictationMerge {
   /** Finalized dictated speech only (excluding the user-typed base), capped. */
   speech: string;

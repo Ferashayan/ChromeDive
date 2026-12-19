@@ -19,7 +19,7 @@ import {
 } from "@components/runHistoryModel";
 import { StepsTimeline } from "@components/StepsTimeline";
 import { getStrings, type UiKey } from "@lib/i18n";
-import { mergeTranscript } from "@lib/voice";
+import { mergeTranscript, resolveVoiceLangTag } from "@lib/voice";
 import { PauseActController } from "@lib/voicePauseAct";
 import {
   BgStateSnapshotSchema,
@@ -65,15 +65,6 @@ const MAX_VOICE_RESTARTS = 3;
 /** Base backoff between auto-restarts; grows linearly with the attempt count. */
 const VOICE_RESTART_BACKOFF_MS = 250;
 const PROMPT_MAX_LENGTH = 1000;
-
-/**
- * Resolves the speech-recognition language tag used for `recognition.lang`
- * and the on-device availability probe. "auto" follows the UI language.
- */
-function resolveVoiceLangTag(voiceLanguage: VoiceLanguage, uiLanguage: Language): string {
-  if (voiceLanguage !== "auto") return voiceLanguage;
-  return uiLanguage === "ar" ? "ar-SA" : "en-US";
-}
 
 async function sendToBg(message: SidepanelToBgMessage): Promise<Record<string, unknown> | null> {
   try {
