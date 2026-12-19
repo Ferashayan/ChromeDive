@@ -563,6 +563,10 @@ function setState(state: AgentState): void {
 }
 
 function markStep(index: number, status: StepRuntime["status"], reasonCode: string | null): void {
+  // Fast-act: skip the state copy + broadcast when nothing changed (e.g. the
+  // second `running` mark from executeCurrentStep on the normal path).
+  const current = session.steps.find((step) => step.index === index);
+  if (current && current.status === status && current.reasonCode === reasonCode) return;
   session.steps = session.steps.map((step) =>
     step.index === index ? { ...step, status, reasonCode } : step,
   );
@@ -586,8 +590,12 @@ function noticeFor(decision: { reasonCode: string; reasonEn: string; reasonAr: s
 
 async function stopTracking(tabId: number | null): Promise<void> {
   if (tabId === null) return;
-  await sendToContent(tabId, { type: "SET_DELTA_TRACKING", enabled: false });
-  await sendToContent(tabId, { type: "CLEAR_OVERLAY" });
+  // Independent content-script messages — send them together instead of
+  // paying two sequential round trips before DONE/CANCEL/ERROR is broadcast.
+  await Promise.all([
+    sendToContent(tabId, { type: "SET_DELTA_TRACKING", enabled: false }),
+    sendToContent(tabId, { type: "CLEAR_OVERLAY" }),
+  ]);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -907,8 +915,13 @@ async function advance(token: number): Promise<void> {
   if (token !== runToken) return;
   if (session.currentStepIndex === null) return;
   session.currentStepIndex += 1;
-  await sleep(session.mode === "act" ? 60 : 120);
-  if (token !== runToken) return;
+  // Fast-act: Act mode steps are already paced by the overlay dwell
+  // (120–150 ms); the extra between-step sleep is only kept for the slower
+  // Guide-mode callouts.
+  if (session.mode !== "act") {
+    await sleep(120);
+    if (token !== runToken) return;
+  }
   await processCurrentStep(token);
 }
 
@@ -1057,7 +1070,10 @@ async function executeCurrentStep(token: number): Promise<void> {
   const executeStart = performance.now();
 
   const tone: OverlayTone = session.mode === "guide" ? "guide" : "act";
-  await sendToContent(tabId, {
+  // Fire-and-forget: the content script handles SHOW_STEP synchronously and
+  // excludes the overlay host from DOM extraction, so the overlay can mount
+  // while the action round trip is in flight.
+  void sendToContent(tabId, {
     type: "SHOW_STEP",
     stepIndex: index,
     totalSteps: plan.steps.length,
@@ -1136,6 +1152,17 @@ async function executeCurrentStep(token: number): Promise<void> {
         : step.type === "scroll"
           ? 600
           : 450;
+  // Start the VERIFYING snapshot right away so its round trip overlaps the
+  // overlay dwell (content-script messages are handled concurrently). The
+  // post-action DOM is read after the action reply; the dwell still paces the
+  // UI and gives the page time before the next step.
+  const verifyPromise = mutatesPage
+    ? sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
+        type: "EXTRACT_DOM",
+        requestId: crypto.randomUUID(),
+      })
+    : null;
+
   await sleep(dwell);
   if (token !== runToken) return;
   addTraceMs("executeMs", executeStart);
@@ -1145,13 +1172,10 @@ async function executeCurrentStep(token: number): Promise<void> {
   // --- VERIFYING: refresh the live DOM snapshot / registry ----------------
   // Read-only steps (highlight / scroll) cannot mutate the page, so the
   // post-step re-extract is pure overhead; only click/type need verification.
-  if (mutatesPage) {
+  if (verifyPromise !== null) {
     setState("VERIFYING");
     const verifyStart = performance.now();
-    const verifyRes = await sendToContent<{ ok?: boolean; payload?: unknown }>(tabId, {
-      type: "EXTRACT_DOM",
-      requestId: crypto.randomUUID(),
-    });
+    const verifyRes = await verifyPromise;
     if (token !== runToken) return;
     addTraceMs("verifyMs", verifyStart);
     const verified = DomSnapshotPayloadSchema.safeParse(verifyRes?.payload);
