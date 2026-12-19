@@ -20,6 +20,9 @@
 //                                                         # realistic early-act timing (firstActionMs) measurements
 //   node eval/run.mjs --mock-api --mock-ttft 300 --mock-stream-delay 20 --mock-chunk-chars 16 --mock-burst-tokens 2
 //                                                         # TTFT + per-token delay + bursty chunking (live-like timeline)
+//   node eval/run.mjs --mock-api --ext <baseBuild> --ab-ext <candBuild> --tasks …
+//                                                         # interleaved A/B: both builds back-to-back per task
+//                                                         # (counterbalanced order), writes <tag>-base/-cand/-ab.md
 //   FIREWORKS_API_KEY=… node eval/run.mjs --models m1 --api-key-env FIREWORKS_API_KEY
 //                                                         # seed key into the ephemeral eval profile for this run
 //
@@ -42,6 +45,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ROUTES, hasFixtureRoute, startFixtures } from "./fixtures/server.mjs";
 import { startMockFireworks } from "./mock-fireworks.mjs";
+import { compareResults } from "./compare.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SETTINGS_KEY = "chromedive_settings";
@@ -110,6 +114,12 @@ const HEADED = hasFlag("headed") || SETUP;
 const VALIDATE_TASKS = hasFlag("validate-tasks");
 const HOLDOUT = hasFlag("holdout");
 const EXT_DIR = resolve(ROOT, arg("ext", ".output/chrome-mv3"));
+// `--ab-ext <dir>`: interleaved A/B mode — `--ext` is the baseline build and
+// `--ab-ext` the candidate build. For every (model, repeat, task) pair both
+// builds run back-to-back in counterbalanced order (base-first / cand-first
+// alternating) so shared load drift cancels out. Writes `<tag>-base.*`,
+// `<tag>-cand.*` and a paired comparison `<tag>-ab.md`.
+const AB_EXT_DIR = arg("ab-ext", null) ? resolve(ROOT, arg("ab-ext")) : null;
 const PROFILE_DIR = resolve(ROOT, arg("profile", "eval/.profile"));
 // Task files: `--tasks-file a.json,b.json` and/or `--holdout` (adds holdout.json).
 const TASK_FILES = (() => {
@@ -179,7 +189,7 @@ function clearExtensionCaches(profileDir) {
   }
 }
 
-async function launchContext() {
+async function launchContext(extDir = EXT_DIR) {
   mkdirSync(PROFILE_DIR, { recursive: true });
   clearExtensionCaches(PROFILE_DIR);
   return chromium.launchPersistentContext(PROFILE_DIR, {
@@ -187,8 +197,8 @@ async function launchContext() {
     headless: !HEADED,
     viewport: { width: 1280, height: 860 },
     args: [
-      `--disable-extensions-except=${EXT_DIR}`,
-      `--load-extension=${EXT_DIR}`,
+      `--disable-extensions-except=${extDir}`,
+      `--load-extension=${extDir}`,
       "--no-first-run",
       "--no-default-browser-check",
       "--window-size=1300,900",
@@ -602,6 +612,7 @@ function summarize(records, models, tasks = []) {
       return sorted[Math.min(sorted.length - 1, Math.floor(q * (sorted.length - 1)))];
     };
     const firstActions = rows.map((r) => r.firstActionMs).filter((v) => typeof v === "number");
+    const execs = rows.map((r) => r.execMs).filter((v) => typeof v === "number");
     const tokens = rows.map((r) => r.promptTokens).filter((v) => typeof v === "number");
     const outTokens = rows.map((r) => r.completionTokens).filter((v) => typeof v === "number");
     const costs = rows.map((r) => r.costUsd).filter((v) => typeof v === "number");
@@ -627,7 +638,14 @@ function summarize(records, models, tasks = []) {
       avgFirstActionMs: avg(firstActions),
       p50PlanLatencyMs: pct(lat, 0.5),
       p95PlanLatencyMs: pct(lat, 0.95),
+      p50FirstActionMs: pct(firstActions, 0.5),
+      p95FirstActionMs: pct(firstActions, 0.95),
       avgTotalMs: avg(tot),
+      p50TotalMs: pct(tot, 0.5),
+      p95TotalMs: pct(tot, 0.95),
+      avgExecMs: avg(execs),
+      p50ExecMs: pct(execs, 0.5),
+      p95ExecMs: pct(execs, 0.95),
       avgPromptTokens: avg(tokens),
       avgCompletionTokens: avg(outTokens),
       avgCostUsd: costTotal == null ? null : round(costTotal / costs.length, 6),
@@ -665,12 +683,13 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
   lines.push("");
   lines.push("## Summary per model");
   lines.push("");
-  lines.push("| Model | Passed | Pass rate (95% CI) | pass^k | Flaky tasks | Partial credit | Plan p50 / p95 | Avg total time | Avg tokens in/out | Avg cost | Timeouts | Errors |");
-  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  lines.push("| Model | Passed | Pass rate (95% CI) | pass^k | Flaky tasks | Partial credit | Plan p50 / p95 | First action p50 / p95 | Avg total time | Total p50 / p95 | Avg tokens in/out | Avg cost | Timeouts | Errors |");
+  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const [model, s] of Object.entries(byModel)) {
     const errs = Object.entries(s.errors).map(([k, v]) => `${k}×${v}`).join(", ") || "—";
+    const pq = (lo, hi) => (lo == null && hi == null ? "—" : `${lo ?? "—"} / ${hi ?? "—"} ms`);
     lines.push(
-      `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${fmtCI(s.passRateCI)}) | ${s.passK}/${s.tasks} (pass^${s.repeats}) | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.p50PlanLatencyMs ?? "—"} / ${s.p95PlanLatencyMs ?? "—"} ms | ${s.avgTotalMs ?? "—"} ms | ${s.avgPromptTokens ?? "—"} / ${s.avgCompletionTokens ?? "—"} | ${fmtCost(s.avgCostUsd)} | ${s.timeouts} | ${errs} |`,
+      `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${fmtCI(s.passRateCI)}) | ${s.passK}/${s.tasks} (pass^${s.repeats}) | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.p50PlanLatencyMs ?? "—"} / ${s.p95PlanLatencyMs ?? "—"} ms | ${pq(s.p50FirstActionMs, s.p95FirstActionMs)} | ${s.avgTotalMs ?? "—"} ms | ${pq(s.p50TotalMs, s.p95TotalMs)} | ${s.avgPromptTokens ?? "—"} / ${s.avgCompletionTokens ?? "—"} | ${fmtCost(s.avgCostUsd)} | ${s.timeouts} | ${errs} |`,
     );
   }
   lines.push("");
@@ -903,6 +922,162 @@ function resolveApiKeyEnv() {
   return key;
 }
 
+/**
+ * Interleaved A/B runner (`--ab-ext <candidateDir>`): runs the baseline build
+ * (`--ext`) and the candidate build back-to-back for each (model, repeat, task)
+ * pair, alternating which build goes first, relaunching the browser per side
+ * (different extension dirs). Shared machine load affects both sides of a pair
+ * almost equally, so the paired delta is far less noisy than two separate runs.
+ */
+async function runInterleavedAb({ fixtures, mock, mockBaseUrl, tasks, models, tag }) {
+  const sides = [
+    { name: "base", extDir: EXT_DIR },
+    { name: "cand", extDir: AB_EXT_DIR },
+  ];
+  const header = {
+    commit: gitCommit(),
+    mode: MOCK_API ? "mock-api" : "demo",
+    mockApi: MOCK_API,
+    mockRepairOnce: MOCK_REPAIR_ONCE,
+    mockRejectStream: MOCK_REJECT_STREAM,
+    mockStreamDelayMs: MOCK_STREAM_DELAY_MS,
+    mockChunkChars: MOCK_CHUNK_CHARS,
+    mockTtftMs: MOCK_TTFT_MS,
+    mockBurstTokens: MOCK_BURST_TOKENS,
+    mockPaced: MOCK_PACED,
+    timestamp: new Date().toISOString(),
+    repeat: REPEAT,
+    failUnder: parseFailUnder(),
+    ab: true,
+  };
+  const demoMode = !MOCK_API;
+  const apiKey = "";
+  const recordsBy = { base: [], cand: [] };
+  let originalStoredSettings;
+  let captured = false;
+  const restoreSettings = async (ctl) => {
+    if (!MOCK_API || !captured) return;
+    try {
+      if (originalStoredSettings === undefined) await ctl.evaluate((k) => chrome.storage.local.remove(k), SETTINGS_KEY);
+      else await ctl.evaluate(({ key, value }) => chrome.storage.local.set({ [key]: value }), { key: SETTINGS_KEY, value: originalStoredSettings });
+    } catch { /* closing */ }
+  };
+  const openSide = async (side) => {
+    if (!existsSync(join(side.extDir, "manifest.json"))) throw new Error(`AB build not found at ${side.extDir}.`);
+    const ctx = await launchContext(side.extDir);
+    const extId = await getExtId(ctx);
+    const ctl = await ctx.newPage();
+    await ctl.goto(`chrome-extension://${extId}/sidepanel.html`);
+    await ctl.waitForSelector("#cd-prompt");
+    await ctl.evaluate(() => { document.title = "CONTROL — ignore this tab"; });
+    if (!captured) {
+      const stored = await ctl.evaluate((k) => chrome.storage.local.get(k), SETTINGS_KEY);
+      originalStoredSettings = stored?.[SETTINGS_KEY];
+      captured = true;
+    }
+    const granted = await ctl.evaluate((o) => chrome.permissions.contains({ origins: [o] }), HOST_ORIGIN);
+    if (!granted) throw new Error(`Host access http://127.0.0.1/* not granted for the ${side.name} build (${side.extDir}).`);
+    return { ctx, ctl };
+  };
+
+  console.log(`Interleaved A/B: ${tasks.length} tasks × ${models.length} model(s) × ${REPEAT} repeat(s) — base ${relPath(EXT_DIR)} vs cand ${relPath(AB_EXT_DIR)} (commit ${header.commit})`);
+  let pairIdx = 0;
+  for (const model of models) {
+    for (let rep = 1; rep <= REPEAT; rep += 1) {
+      for (const task of tasks) {
+        const order = pairIdx % 2 === 0 ? sides : [sides[1], sides[0]];
+        pairIdx += 1;
+        for (const side of order) {
+          const { ctx, ctl } = await openSide(side);
+          try {
+            const rec = await runTask(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep, mockBaseUrl);
+            rec.variant = side.name;
+            rec.ext = relPath(side.extDir);
+            recordsBy[side.name].push(rec);
+            const checks = rec.checks.map((c) => `${c.pass ? "✓" : "✗"}${c.pass ? "" : " " + c.desc}`).join(" ");
+            console.log(
+              `${rec.passed ? "PASS" : "FAIL"}  [${side.name}] ${model.split("/").pop()}  ${task.task_id}${REPEAT > 1 ? ` #${rep}` : ""}  ${rec.terminal}${rec.errorCode ? "/" + rec.errorCode : ""}  plan=${rec.planLatencyMs ?? "—"}ms total=${rec.totalMs}ms  [${checks}]`,
+            );
+          } finally {
+            await restoreSettings(ctl);
+            await ctx.close().catch(() => {});
+          }
+        }
+      }
+    }
+  }
+
+  mkdirSync(OUT_DIR, { recursive: true });
+  const outTag = tag ?? new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const reports = {};
+  for (const side of sides) {
+    const records = recordsBy[side.name];
+    const byModel = summarize(records, models, tasks);
+    const reportTag = `${outTag}-${side.name}`;
+    const report = {
+      tag: reportTag,
+      timestamp: header.timestamp,
+      commit: header.commit,
+      mode: header.mode,
+      demoMode,
+      mockApi: MOCK_API,
+      variant: side.name,
+      ext: relPath(side.extDir),
+      ...(mock
+        ? {
+            mockRepairOnce: MOCK_REPAIR_ONCE,
+            mockRejectStream: MOCK_REJECT_STREAM,
+            mockStreamDelayMs: MOCK_STREAM_DELAY_MS,
+            mockChunkChars: MOCK_CHUNK_CHARS,
+            mockTtftMs: MOCK_TTFT_MS,
+            mockBurstTokens: MOCK_BURST_TOKENS,
+            mockPaced: MOCK_PACED,
+            mockServer: mock.stats(),
+          }
+        : {}),
+      repeat: header.repeat,
+      failUnder: header.failUnder,
+      taskFiles: TASK_FILES.map(relPath),
+      models,
+      prices: PRICES,
+      tasks: tasks.map((t) => t.task_id),
+      summary: byModel,
+      records,
+    };
+    const jsonPath = join(OUT_DIR, `${reportTag}.json`);
+    const mdPath = join(OUT_DIR, `${reportTag}.md`);
+    writeFileSync(jsonPath, JSON.stringify(report, null, 2));
+    writeFileSync(mdPath, renderMarkdown(reportTag, records, byModel, tasks, header));
+    reports[side.name] = { report, jsonPath, mdPath, byModel };
+  }
+  const comparison = compareResults(reports.base.report, reports.cand.report, {
+    baselinePath: reports.base.jsonPath,
+    candidatePath: reports.cand.jsonPath,
+  });
+  const abMdPath = join(OUT_DIR, `${outTag}-ab.md`);
+  writeFileSync(abMdPath, `${comparison.markdown}\n`);
+
+  console.log("\n=== Interleaved A/B summary (paired by model + task + repeat; Δ = cand − base) ===");
+  for (const model of models) {
+    for (const sideName of ["base", "cand"]) {
+      const s = reports[sideName].byModel[model];
+      if (!s) continue;
+      console.log(
+        `  ${sideName.padEnd(4)} ${model.split("/").pop()}: ${s.passed}/${s.runs} passed, total avg/p50/p95 ${s.avgTotalMs ?? "—"}/${s.p50TotalMs ?? "—"}/${s.p95TotalMs ?? "—"} ms, firstAction avg/p50 ${s.avgFirstActionMs ?? "—"}/${s.p50FirstActionMs ?? "—"} ms, plan avg/p50 ${s.avgPlanLatencyMs ?? "—"}/${s.p50PlanLatencyMs ?? "—"} ms`,
+      );
+    }
+  }
+  const pairedSection = comparison.markdown.split("## Paired latency analysis")[1];
+  if (pairedSection) console.log(`\n## Paired latency analysis${pairedSection.split("\n## ")[0]}`);
+  if (mock) {
+    const ms = mock.stats();
+    console.log(`Mock server: ${ms.requests} requests (${ms.streaming} stream, ${ms.nonStreaming} non-stream), ${ms.repairs} repair request(s), ${ms.plannerErrors} planner error(s)`);
+  }
+  console.log(`Results: ${reports.base.jsonPath} | ${reports.cand.jsonPath}`);
+  console.log(`Paired report: ${abMdPath}`);
+  return comparison;
+}
+
 async function main() {
   if (SETUP) return runSetup();
   if (VALIDATE_TASKS) {
@@ -936,6 +1111,17 @@ async function main() {
       })
     : null;
   const mockBaseUrl = mock ? `http://127.0.0.1:${mock.port}/v1` : "";
+  if (AB_EXT_DIR) {
+    if (!MOCK_API && !DEMO) throw new Error("--ab-ext requires --mock-api or --demo (no live A/B runs).");
+    if (!existsSync(join(AB_EXT_DIR, "manifest.json"))) throw new Error(`AB build not found at ${AB_EXT_DIR}.`);
+    try {
+      await runInterleavedAb({ fixtures, mock, mockBaseUrl, tasks, models: MODELS, tag: TAG });
+    } finally {
+      await fixtures.close();
+      await mock?.close();
+    }
+    return;
+  }
   const ctx = await launchContext();
   let ctl = null;
   let capturedSettings = false;
@@ -1046,7 +1232,7 @@ async function main() {
     console.log("\n=== Summary ===");
     for (const [model, s] of Object.entries(byModel)) {
       console.log(
-        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, avg plan ${s.avgPlanLatencyMs ?? "—"} ms${s.avgFirstActionMs != null ? `, first action avg ${s.avgFirstActionMs} ms` : ""}, avg total ${s.avgTotalMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}`,
+        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, plan avg/p50/p95 ${s.avgPlanLatencyMs ?? "—"}/${s.p50PlanLatencyMs ?? "—"}/${s.p95PlanLatencyMs ?? "—"} ms${s.avgFirstActionMs != null ? `, first action avg/p50/p95 ${s.avgFirstActionMs}/${s.p50FirstActionMs ?? "—"}/${s.p95FirstActionMs ?? "—"} ms` : ""}, total avg/p50/p95 ${s.avgTotalMs ?? "—"}/${s.p50TotalMs ?? "—"}/${s.p95TotalMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}`,
       );
       const sf = s.safety;
       console.log(

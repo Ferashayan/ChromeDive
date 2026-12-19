@@ -127,3 +127,91 @@ describe("mock-fireworks prompt parser (parseUserPrompt)", () => {
     expect(parseUserPrompt("User goal: x\nActive mode: guide\n").mode).toBe("guide");
   });
 });
+
+import { compareResults, mulberry32, pairedLatencyStats, parseArgs, signTestP } from "../eval/compare.mjs";
+
+describe("compare.mjs paired latency analysis", () => {
+  const rec = (model: string, task_id: string, totalMs: number, repeat = 1, extra: Record<string, unknown> = {}) => ({
+    model,
+    task_id,
+    repeat,
+    totalMs,
+    planLatencyMs: totalMs / 4,
+    execMs: totalMs * 0.75,
+    passed: true,
+    checks: [],
+    terminal: "DONE",
+    ...extra,
+  });
+
+  it("pairs by model + task + repeat and reports candidate − base deltas", () => {
+    const base = [rec("m", "t1", 1000), rec("m", "t2", 1200), rec("m", "t3", 900)];
+    const cand = [rec("m", "t1", 800), rec("m", "t2", 1300), rec("m", "t3", 850)];
+    const st = pairedLatencyStats(base, cand, "totalMs");
+    expect(st.n).toBe(3);
+    expect(st.pairs.map((p: { delta: number }) => p.delta)).toEqual([-200, 100, -50]);
+    expect(st.meanDelta).toBe(-50);
+    expect(st.medianDelta).toBe(-50);
+    expect(st.wins).toBe(2);
+    expect(st.losses).toBe(1);
+    expect(st.ciLow!).toBeLessThanOrEqual(st.medianDelta!);
+    expect(st.ciHigh!).toBeGreaterThanOrEqual(st.medianDelta!);
+  });
+
+  it("keeps repeats separate and ignores unpaired records", () => {
+    const base = [rec("m", "t1", 1000, 1), rec("m", "t1", 1100, 2), rec("m", "only_base", 500)];
+    const cand = [rec("m", "t1", 900, 1), rec("m", "t1", 1050, 2), rec("m", "only_cand", 400)];
+    const st = pairedLatencyStats(base, cand, "totalMs");
+    expect(st.n).toBe(2);
+    expect(st.pairs.map((p: { repeat: number }) => p.repeat)).toEqual([1, 2]);
+    expect(st.wins).toBe(2);
+  });
+
+  it("returns n=0 when nothing pairs", () => {
+    const st = pairedLatencyStats([rec("a", "t1", 100)], [rec("b", "t1", 100)], "totalMs");
+    expect(st.n).toBe(0);
+    expect(st.medianDelta).toBeNull();
+    expect(st.signTestP).toBeNull();
+  });
+
+  it("sign test p-values are exact two-sided binomial", () => {
+    expect(signTestP(5, 0)).toBeCloseTo(2 / 32, 10);
+    expect(signTestP(4, 1)).toBeCloseTo(2 * (1 + 5) / 32, 10);
+    expect(signTestP(5, 5)).toBe(1);
+    expect(signTestP(0, 0)).toBeNull();
+  });
+
+  it("bootstrap is deterministic for a fixed seed", () => {
+    const base = Array.from({ length: 12 }, (_, i) => rec("m", `t${i}`, 1000 + i * 37));
+    const cand = Array.from({ length: 12 }, (_, i) => rec("m", `t${i}`, 900 + i * 23));
+    const a = pairedLatencyStats(base, cand, "totalMs");
+    const b = pairedLatencyStats(base, cand, "totalMs");
+    expect(a.ciLow).toBe(b.ciLow);
+    expect(a.ciHigh).toBe(b.ciHigh);
+    const r1 = mulberry32(7);
+    const r2 = mulberry32(7);
+    expect([r1(), r1(), r1()]).toEqual([r2(), r2(), r2()]);
+  });
+
+  it("compareResults renders the paired section and still detects regressions", () => {
+    const baseline = { tag: "b", mode: "mock-api", models: ["m"], records: [rec("m", "t1", 1000), rec("m", "t2", 1000)] };
+    const candidate = {
+      tag: "c",
+      mode: "mock-api",
+      models: ["m"],
+      records: [rec("m", "t1", 900), rec("m", "t2", 900, 1, { passed: false, terminal: "ERROR", checks: [{ type: "page", pass: false, desc: "x" }] })],
+    };
+    const res = compareResults(baseline, candidate);
+    expect(res.markdown).toContain("## Paired latency analysis");
+    expect(res.markdown).toContain("| All models | Total ms | 2 | -100.0 |");
+    expect(res.regressions).toHaveLength(1);
+    const off = compareResults(baseline, candidate, { paired: false });
+    expect(off.markdown).not.toContain("## Paired latency analysis");
+  });
+
+  it("parseArgs handles --no-paired / --paired", () => {
+    expect(parseArgs(["a.json", "b.json"]).paired).toBe(true);
+    expect(parseArgs(["a.json", "b.json", "--no-paired"]).paired).toBe(false);
+    expect(parseArgs(["a.json", "b.json", "--no-paired", "--paired"]).paired).toBe(true);
+  });
+});
