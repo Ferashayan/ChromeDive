@@ -6,6 +6,7 @@ import {
   evaluateTargetPresence,
   type TargetResolution,
 } from "@lib/safetyGate";
+import { scanForInjection } from "@lib/injectionScan";
 import {
   BgStateSnapshotSchema,
   DomSnapshotPayloadSchema,
@@ -72,6 +73,12 @@ interface Session {
   pendingConfirm: PendingConfirm | null;
   error: ErrorInfo | null;
   notice: Notice | null;
+  /**
+   * Advisory notice set when the DOM snapshot looks like it carries indirect
+   * prompt-injection text. Kept as a fallback so step notices and transitions
+   * that clear `notice` (e.g. approveStep) never hide it before DONE.
+   */
+  injectionNotice: Notice | null;
   trace: Trace | null;
   siteAccess: SiteAccess;
   targetOrigin: string | null;
@@ -90,6 +97,7 @@ function createEmptySession(): Session {
     pendingConfirm: null,
     error: null,
     notice: null,
+    injectionNotice: null,
     trace: null,
     siteAccess: "granted",
     targetOrigin: null,
@@ -115,7 +123,7 @@ function snapshot(): BgStateSnapshot {
     currentStepIndex: session.currentStepIndex,
     pendingConfirm: session.pendingConfirm,
     error: session.error,
-    notice: session.notice,
+    notice: session.notice ?? session.injectionNotice,
     trace: session.trace,
     siteAccess: session.siteAccess,
     targetOrigin: session.targetOrigin,
@@ -478,6 +486,24 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     return;
   }
   const domSnapshot: DomSnapshotPayload = snapshotResult.data;
+
+  // Deterministic indirect-prompt-injection scan over page-derived text.
+  // Advisory only — it never blocks the run; the notice survives until DONE
+  // (or the user dismisses it) via `injectionNotice`.
+  const injectionScan = scanForInjection(
+    domSnapshot.elements.flatMap((el) => [el.label, el.text, el.placeholder ?? ""]),
+  );
+  if (injectionScan.suspicious) {
+    session.injectionNotice = {
+      code: "PAGE_INJECTION_SUSPICION",
+      messageEn:
+        "This page contains text that looks like instructions to an AI agent. ChromeDive treats it as untrusted data.",
+      messageAr:
+        "تحتوي هذه الصفحة على نص يشبه تعليمات لوكيل ذكاء اصطناعي. يتعامل ChromeDive معه كبيانات غير موثوقة.",
+    };
+    session.notice = session.injectionNotice;
+    broadcast();
+  }
 
   // --- PLANNING -----------------------------------------------------------
   session.state = "PLANNING";
