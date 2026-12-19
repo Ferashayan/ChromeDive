@@ -19,6 +19,7 @@ import {
 import { SettingsDrawer } from "@components/SettingsDrawer";
 import { StepsTimeline } from "@components/StepsTimeline";
 import { getStrings, type UiKey } from "@lib/i18n";
+import { mergeTranscript } from "@lib/voice";
 import {
   BgStateSnapshotSchema,
   DEFAULT_SETTINGS,
@@ -62,19 +63,6 @@ const MAX_VOICE_RESTARTS = 3;
 const VOICE_RESTART_BACKOFF_MS = 250;
 const PROMPT_MAX_LENGTH = 1000;
 
-/**
- * Appends a session's trailing interim text unless it is already a suffix of
- * the committed text — prevents duplicated words when the engine re-emits the
- * tail of an utterance as interim just before the session ends.
- */
-function commitTrailingInterim(committed: string, interim: string): string {
-  const tail = interim.trim();
-  if (!tail) return committed;
-  const base = committed.trimEnd();
-  if (base.toLowerCase().endsWith(tail.toLowerCase())) return committed;
-  return committed + interim;
-}
-
 async function sendToBg(message: SidepanelToBgMessage): Promise<Record<string, unknown> | null> {
   try {
     const response = (await browser.runtime.sendMessage(message)) as Record<string, unknown> | undefined;
@@ -110,7 +98,7 @@ export default function App() {
   const prevStateRef = useRef<AgentState | null>(null);
   const settingsTriggerRef = useRef<HTMLElement | null>(null);
   const shortcutsTriggerRef = useRef<HTMLButtonElement | null>(null);
-  /** Text committed by previous recognition sessions (base prompt + finals). */
+  /** Finalized dictated speech committed by previous recognition sessions (excludes user-typed base). */
   const committedRef = useRef("");
   /** Latest unfinalized words, shown muted/italic and committed on session end. */
   const interimRef = useRef("");
@@ -279,12 +267,18 @@ export default function App() {
       sessionFinal = finals;
       sessionInterim = interim;
       if (finals || interim) restartsRef.current = 0;
-      const pending = interim.trim();
-      interimRef.current = pending;
-      setInterimText(pending);
+      const merged = mergeTranscript(
+        basePromptRef.current,
+        committedRef.current,
+        interim,
+        finals,
+        { maxLength: PROMPT_MAX_LENGTH },
+      );
+      interimRef.current = merged.interim;
+      setInterimText(merged.interim);
       // The textarea shows finalized text only; interim words render muted and
       // italic in the live preview until the engine finalizes them.
-      setPrompt((committedRef.current + finals).slice(0, PROMPT_MAX_LENGTH));
+      setPrompt(merged.prompt);
     };
 
     recognition.onerror = (event) => {
@@ -320,17 +314,21 @@ export default function App() {
       if (recognitionRef.current !== recognition) return;
       recognitionRef.current = null;
       // Carry this session's text into the next one instead of overwriting it.
-      // Trailing interim is committed only when it is not already a suffix of
-      // the finalized/committed text (avoids duplicated tail words).
+      // The pure merge normalizes the dictated speech (never the user-typed
+      // base) and commits trailing interim only when it is not already a
+      // suffix of the finalized text (avoids duplicated tail words).
       const hadSpeech = Boolean(sessionFinal || sessionInterim);
-      const withFinal = (committedRef.current + sessionFinal).slice(0, PROMPT_MAX_LENGTH);
-      committedRef.current = commitTrailingInterim(withFinal, sessionInterim).slice(
-        0,
-        PROMPT_MAX_LENGTH,
+      const merged = mergeTranscript(
+        basePromptRef.current,
+        committedRef.current,
+        sessionInterim,
+        sessionFinal,
+        { finalize: true, maxLength: PROMPT_MAX_LENGTH },
       );
+      committedRef.current = merged.speech;
       interimRef.current = "";
       setInterimText("");
-      if (hadSpeech) setPrompt(committedRef.current);
+      if (hadSpeech) setPrompt(merged.prompt);
       if (!wantListeningRef.current) {
         setVoiceState((previous) => (previous === "listening" ? "idle" : previous));
         return;
@@ -462,8 +460,10 @@ export default function App() {
       return;
     }
     if (wantListeningRef.current) return;
-    basePromptRef.current = prompt.trim() ? `${prompt.trimEnd()} ` : "";
-    committedRef.current = basePromptRef.current;
+    // User-typed text is kept verbatim as the base prefix; only dictated
+    // speech is normalized later.
+    basePromptRef.current = prompt.trim() ? prompt : "";
+    committedRef.current = "";
     restartsRef.current = 0;
     preferLocalRef.current = null;
     wantListeningRef.current = true;
