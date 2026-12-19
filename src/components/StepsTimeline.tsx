@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import type { Strings, UiKey } from "@lib/i18n";
+import { reasonCodeLabel } from "@lib/reasonCodes";
 import type {
   ActionStep,
   ActionStepType,
@@ -150,6 +151,8 @@ export function StepsTimeline({
           const active = currentStepIndex === index;
           const primary = language === "ar" ? step.instructionAr : step.instructionEn;
           const secondary = language === "ar" ? step.instructionEn : step.instructionAr;
+          const reasonCode = runtime?.reasonCode ?? null;
+          const reasonLabel = reasonCodeLabel(reasonCode, t);
           return (
             <li key={index} role="listitem" aria-current={active ? "step" : undefined}>
               <button
@@ -205,6 +208,26 @@ export function StepsTimeline({
                   {step.type === "type" && step.text ? (
                     <span className="mt-1 inline-block max-w-full truncate rounded-md border border-white/10 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] text-cyan-200">
                       “{step.text}”
+                    </span>
+                  ) : null}
+                  {reasonCode && reasonLabel ? (
+                    <span
+                      className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] leading-snug"
+                      dir={language === "ar" ? "rtl" : "ltr"}
+                      data-reason-code={reasonCode}
+                    >
+                      {reasonLabel !== reasonCode ? (
+                        <span className="font-medium text-slate-300" title={reasonCode}>
+                          {reasonLabel}
+                        </span>
+                      ) : null}
+                      <code
+                        dir="ltr"
+                        title={reasonCode}
+                        className="rounded border border-white/10 bg-slate-950/70 px-1 py-px font-mono text-[9px] tracking-tight text-slate-400"
+                      >
+                        {reasonCode}
+                      </code>
                     </span>
                   ) : null}
                 </span>
