@@ -44,6 +44,7 @@ export interface ExecuteResult {
   error: string | null;
 }
 
+/** Fallback settle delay when rAF / rect sampling is unavailable. */
 const CLICK_SETTLE_MS = 320;
 /**
  * Upper bound for a single click/type mutation. A page `alert()`/`confirm()`
@@ -54,6 +55,12 @@ const CLICK_SETTLE_MS = 320;
  */
 export const ACTION_TIMEOUT_MS = 2000;
 export const PAGE_DIALOG_BLOCKED = "PAGE_DIALOG_BLOCKED";
+/** Hard cap on waiting for the target rect to stop moving after a scroll. */
+const STABILITY_CAP_MS = 500;
+/** Consecutive stable frame comparisons required before acting. */
+const STABLE_FRAMES_REQUIRED = 2;
+/** Sub-pixel / rounding tolerance when comparing two rect snapshots. */
+const RECT_STABILITY_EPSILON_PX = 1;
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -73,6 +80,69 @@ async function withActionTimeout(
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+export interface RectSnapshot {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * True when two rect snapshots are equal within `epsilonPx` on every axis.
+ * Used to detect that a scroll (smooth or instant) has settled.
+ */
+export function isRectStable(
+  prev: RectSnapshot | null | undefined,
+  next: RectSnapshot | null | undefined,
+  epsilonPx: number = RECT_STABILITY_EPSILON_PX,
+): boolean {
+  if (!prev || !next) return false;
+  const tol = Math.max(0, epsilonPx);
+  return (
+    Math.abs(prev.left - next.left) <= tol &&
+    Math.abs(prev.top - next.top) <= tol &&
+    Math.abs(prev.width - next.width) <= tol &&
+    Math.abs(prev.height - next.height) <= tol
+  );
+}
+
+/** Respect `prefers-reduced-motion`: instant scroll when reduced motion is requested. */
+export function scrollBehaviorFor(reducedMotion: boolean): ScrollBehavior {
+  return reducedMotion ? "auto" : "smooth";
+}
+
+/** Pointer/mouse event order for widgets that listen to pointerdown/mousedown. */
+export interface PointerSequenceEntry {
+  readonly type: "pointerdown" | "mousedown" | "pointerup" | "mouseup" | "click";
+  readonly pointer: boolean;
+  readonly buttons: 0 | 1;
+}
+
+export const POINTER_SEQUENCE: readonly PointerSequenceEntry[] = [
+  { type: "pointerdown", pointer: true, buttons: 1 },
+  { type: "mousedown", pointer: false, buttons: 1 },
+  { type: "pointerup", pointer: true, buttons: 0 },
+  { type: "mouseup", pointer: false, buttons: 0 },
+  { type: "click", pointer: false, buttons: 0 },
+];
+
+export interface InteractionState {
+  disabled: boolean;
+  inert: boolean;
+  ariaDisabled: boolean;
+  readOnly: boolean;
+}
+
+/**
+ * Pure pre-action guard: refuses disabled/inert/aria-disabled targets and
+ * read-only fields before any pointer or typing mutation.
+ */
+export function guardInteractionState(state: InteractionState): string | null {
+  if (state.disabled || state.inert || state.ariaDisabled) return "TARGET_DISABLED";
+  if (state.readOnly) return "FIELD_READONLY";
+  return null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -129,6 +199,145 @@ function dispatchBubblingEvents(el: HTMLElement, events: string[]): void {
 }
 
 /* -------------------------------------------------------------------------- */
+/*  DOM helpers (scroll settle, guards, pointer sequence)                     */
+/* -------------------------------------------------------------------------- */
+
+function prefersReducedMotion(): boolean {
+  try {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    );
+  } catch {
+    return false;
+  }
+}
+
+function scrollTargetIntoView(el: HTMLElement): void {
+  el.scrollIntoView({
+    behavior: scrollBehaviorFor(prefersReducedMotion()),
+    block: "center",
+    inline: "nearest",
+  });
+}
+
+function snapshotRect(el: Element): RectSnapshot {
+  const rect = el.getBoundingClientRect();
+  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+}
+
+/**
+ * Wait until the element's bounding rect is unchanged across two consecutive
+ * animation frames (capped at STABILITY_CAP_MS). Falls back to the fixed
+ * CLICK_SETTLE_MS delay when requestAnimationFrame is unavailable.
+ */
+function waitForRectStable(el: HTMLElement, capMs: number = STABILITY_CAP_MS): Promise<void> {
+  if (typeof requestAnimationFrame !== "function" || typeof performance === "undefined") {
+    return delay(CLICK_SETTLE_MS);
+  }
+  return new Promise<void>((resolve) => {
+    let done = false;
+    let prev: RectSnapshot = snapshotRect(el);
+    let stableFrames = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      if (timer !== null) clearTimeout(timer);
+      resolve();
+    };
+
+    const startedAt = performance.now();
+    timer = setTimeout(finish, capMs);
+
+    const tick = (): void => {
+      if (done) return;
+      if (!el.isConnected) {
+        finish();
+        return;
+      }
+      const next = snapshotRect(el);
+      stableFrames = isRectStable(prev, next) ? stableFrames + 1 : 0;
+      prev = next;
+      if (stableFrames >= STABLE_FRAMES_REQUIRED || performance.now() - startedAt >= capMs) {
+        finish();
+        return;
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+/** Live-DOM pre-action guard for click / type. */
+function guardInteractionTarget(el: HTMLElement): string | null {
+  let disabled = false;
+  let inert = false;
+  try {
+    disabled = el.matches(":disabled");
+    inert = el.matches("[inert]") || el.closest("[inert]") !== null;
+  } catch {
+    /* selector unsupported — treat as not matching */
+  }
+  const ariaDisabled = el.getAttribute("aria-disabled") === "true";
+  const readOnly =
+    (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.readOnly;
+  return guardInteractionState({ disabled, inert, ariaDisabled, readOnly });
+}
+
+/**
+ * Dispatch pointerdown → mousedown → pointerup → mouseup → click.
+ * Every event is synthetic (`isTrusted === false`, see module note).
+ * Throws if PointerEvent is unavailable or dispatch fails — caller falls back
+ * to `el.click()`.
+ */
+function dispatchPointerSequence(
+  el: HTMLElement,
+  at: { clientX: number; clientY: number },
+): void {
+  for (const entry of POINTER_SEQUENCE) {
+    const event: Event = entry.pointer
+      ? new PointerEvent(entry.type, {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          pointerId: 1,
+          isPrimary: true,
+          pointerType: "mouse",
+          button: 0,
+          buttons: entry.buttons,
+          clientX: at.clientX,
+          clientY: at.clientY,
+        })
+      : new MouseEvent(entry.type, {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          button: 0,
+          buttons: entry.buttons,
+          clientX: at.clientX,
+          clientY: at.clientY,
+        });
+    el.dispatchEvent(event);
+  }
+}
+
+function dispatchClick(el: HTMLElement): void {
+  const rect = el.getBoundingClientRect();
+  const at = {
+    clientX: rect.left + rect.width / 2,
+    clientY: rect.top + rect.height / 2,
+  };
+  try {
+    dispatchPointerSequence(el, at);
+  } catch {
+    el.click();
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Step executors                                                            */
 /* -------------------------------------------------------------------------- */
 
@@ -153,7 +362,7 @@ export function executeHighlight(
 /** Smoothly bring the target into the center of the viewport. */
 export function executeScroll(el: HTMLElement | null): ExecuteResult {
   if (!el) return { ok: false, error: "TARGET_MISSING" };
-  el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+  scrollTargetIntoView(el);
   return { ok: true, error: null };
 }
 
@@ -171,21 +380,27 @@ function hitTestAt(x: number, y: number): Element | null {
 /**
  * Programmatic click. Carries `event.isTrusted === false` (see module note).
  * The Safety Gate has already approved this step before it reaches here.
- * Refuses when another element covers the target's center (ELEMENT_COVERED).
+ * Refuses disabled/inert/aria-disabled/read-only targets (TARGET_DISABLED /
+ * FIELD_READONLY), waits for the scroll to settle, then refuses when another
+ * element covers the target's center (ELEMENT_COVERED).
  */
 export async function executeClick(el: HTMLElement | null): Promise<ExecuteResult> {
   if (!el) return { ok: false, error: "TARGET_MISSING" };
+  const preGuard = guardInteractionTarget(el);
+  if (preGuard) return { ok: false, error: preGuard };
   try {
-    el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
-    await delay(CLICK_SETTLE_MS);
+    scrollTargetIntoView(el);
+    await waitForRectStable(el);
     if (!el.isConnected) return { ok: false, error: "TARGET_DETACHED" };
+    const settledGuard = guardInteractionTarget(el);
+    if (settledGuard) return { ok: false, error: settledGuard };
     const rect = el.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       const hit = hitTestAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
       const reachable = hit === el || (hit !== null && (el.contains(hit) || hit.contains(el)));
       if (!reachable) return { ok: false, error: "ELEMENT_COVERED" };
     }
-    el.click();
+    dispatchClick(el);
     return { ok: true, error: null };
   } catch {
     return { ok: false, error: "CLICK_FAILED" };
@@ -208,7 +423,7 @@ function findSelectOption(
 }
 
 /** Parse a desired checked state from typed text; undefined means "toggle". */
-function parseDesiredChecked(value: string): boolean | undefined {
+export function parseDesiredChecked(value: string): boolean | undefined {
   const v = value.trim().toLowerCase();
   if (["true", "1", "yes", "on", "checked"].includes(v)) return true;
   if (["false", "0", "no", "off", "unchecked"].includes(v)) return false;
@@ -225,6 +440,8 @@ export async function executeType(
   value: string,
 ): Promise<ExecuteResult> {
   if (!el) return { ok: false, error: "TARGET_MISSING" };
+  const stateBlock = guardInteractionTarget(el);
+  if (stateBlock) return { ok: false, error: stateBlock };
   const blocked = guardSensitiveTyping(el);
   if (blocked) return { ok: false, error: blocked };
   try {
@@ -233,10 +450,10 @@ export async function executeType(
       // "Typing" into a checkbox/radio sets its state: click only when a change is needed.
       const desired = parseDesiredChecked(value);
       if (el.type === "radio") {
-        if (!el.checked) el.click();
+        if (!el.checked) dispatchClick(el);
         return { ok: true, error: null };
       }
-      if (desired === undefined || el.checked !== desired) el.click();
+      if (desired === undefined || el.checked !== desired) dispatchClick(el);
       return { ok: true, error: null };
     }
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
