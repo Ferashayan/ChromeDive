@@ -5,10 +5,15 @@ import {
   columnLetter,
   describedByLabel,
   dialogContextFor,
+  detectRole,
   dialogNameFor,
   extractElementMeta,
   hashSnapshotSignatures,
+  iconTextFromAlts,
+  inputButtonText,
+  pickImplicitFieldLabel,
   pickLabelSource,
+  pickNearbyContext,
   shouldSkipHiddenAncestor,
   tableContextForCell,
   type AncestorVisibilityDescriptor,
@@ -142,6 +147,7 @@ describe("pickLabelSource (shared label priority)", () => {
     text: "text",
     title: "title",
     placeholder: "placeholder",
+    implicitLabel: "implicit",
     name: "name",
     describedBy: "described-by",
     id: "id",
@@ -153,6 +159,7 @@ describe("pickLabelSource (shared label priority)", () => {
     "text",
     "title",
     "placeholder",
+    "implicitLabel",
     "name",
     "describedBy",
     "id",
@@ -191,6 +198,120 @@ describe("pickLabelSource (shared label priority)", () => {
     expect(long.length).toBe(120);
     expect(long.endsWith("…")).toBe(true);
     expect(pickLabelSource({ text: "y".repeat(200) }).length).toBe(200);
+  });
+
+  it("implicit adjacent text beats name/describedby/id but loses to real labels", () => {
+    expect(
+      pickLabelSource({ implicitLabel: "Invoice number", name: "field_3", id: "input-3" }),
+    ).toBe("Invoice number");
+    expect(pickLabelSource({ implicitLabel: "Invoice number", placeholder: "Type here" })).toBe(
+      "Type here",
+    );
+    expect(pickLabelSource({ implicitLabel: "Invoice number", labelText: "Full name" })).toBe(
+      "Full name",
+    );
+  });
+});
+
+describe("iconTextFromAlts (icon-only control text)", () => {
+  it("returns the first non-empty icon alternative", () => {
+    expect(iconTextFromAlts(["", "   ", "Edit draft"])).toBe("Edit draft");
+    expect(iconTextFromAlts(["Copy invoice number"])).toBe("Copy invoice number");
+  });
+
+  it("skips non-string and empty input", () => {
+    expect(iconTextFromAlts([null, undefined, "   "])).toBe("");
+    expect(iconTextFromAlts([])).toBe("");
+  });
+
+  it("collapses whitespace and caps at 120 characters", () => {
+    expect(iconTextFromAlts(["  Delete\n  draft  "])).toBe("Delete draft");
+    const long = iconTextFromAlts(["x".repeat(200)]);
+    expect(long.length).toBe(120);
+    expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("inputButtonText (input[type=submit|button|reset|image] labels)", () => {
+  it("uses the authored value for submit/button/reset inputs", () => {
+    expect(inputButtonText("submit", "Search")).toBe("Search");
+    expect(inputButtonText("BUTTON", "  Delete   all ")).toBe("Delete all");
+    expect(inputButtonText("reset", "Clear")).toBe("Clear");
+  });
+
+  it("uses alt for image buttons and ignores text-field types", () => {
+    expect(inputButtonText("image", "", "Submit order")).toBe("Submit order");
+    expect(inputButtonText("text", "typed value")).toBe("");
+    expect(inputButtonText("email", "a@b.c")).toBe("");
+    expect(inputButtonText("submit", "")).toBe("");
+  });
+});
+
+describe("detectRole (input button types)", () => {
+  const fakeInput = (attrs: Record<string, string>): HTMLElement =>
+    ({
+      tagName: "INPUT",
+      getAttribute: (name: string) => attrs[name] ?? null,
+      hasAttribute: (name: string) => name in attrs,
+    }) as unknown as HTMLElement;
+
+  it("classifies submit/button/reset/image inputs as buttons, not text fields", () => {
+    expect(detectRole(fakeInput({ type: "submit" }))).toBe("button");
+    expect(detectRole(fakeInput({ type: "button" }))).toBe("button");
+    expect(detectRole(fakeInput({ type: "reset" }))).toBe("button");
+    expect(detectRole(fakeInput({ type: "image" }))).toBe("button");
+    expect(detectRole(fakeInput({ type: "text" }))).toBe("input");
+    expect(detectRole(fakeInput({}))).toBe("input");
+  });
+});
+
+describe("pickImplicitFieldLabel (adjacent visible text for unlabeled fields)", () => {
+  it("prefers the parent's own leading text, then the nearest preceding sibling", () => {
+    expect(pickImplicitFieldLabel(["Invoice number"], "")).toBe("Invoice number");
+    expect(pickImplicitFieldLabel([], "Notes")).toBe("Notes");
+    expect(pickImplicitFieldLabel(["Vendor email"], "Invoice number")).toBe("Invoice number");
+  });
+
+  it("skips empty sources and caps at 60 characters", () => {
+    expect(pickImplicitFieldLabel(["   ", "", null], "  ")).toBe("");
+    const long = pickImplicitFieldLabel([], "x".repeat(100));
+    expect(long.length).toBe(60);
+    expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("pickNearbyContext (section/context priority)", () => {
+  it("prefers a real heading or legend over any aria-label", () => {
+    expect(pickNearbyContext({ headingTexts: ["Payments"], otherAriaLabels: ["Pay now"] })).toBe(
+      "Payments",
+    );
+    expect(pickNearbyContext({ headingTexts: [""], containerAriaLabel: "Billing" })).toBe(
+      "Billing",
+    );
+  });
+
+  it("falls back to the container's own aria-label before other descendants'", () => {
+    expect(
+      pickNearbyContext({
+        headingTexts: [],
+        containerAriaLabel: "Account",
+        otherAriaLabels: ["Review account summary"],
+      }),
+    ).toBe("Account");
+    expect(pickNearbyContext({ otherAriaLabels: ["Select message from Amina"] })).toBe(
+      "Select message from Amina",
+    );
+  });
+
+  it("returns empty when every source is empty", () => {
+    expect(pickNearbyContext({})).toBe("");
+    expect(pickNearbyContext({ headingTexts: ["  "], containerAriaLabel: "" })).toBe("");
+  });
+
+  it("caps context at 60 characters", () => {
+    const ctx = pickNearbyContext({ headingTexts: ["x".repeat(100)] });
+    expect(ctx.length).toBe(60);
+    expect(ctx.endsWith("…")).toBe(true);
   });
 });
 

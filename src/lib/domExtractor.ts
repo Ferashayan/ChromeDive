@@ -295,12 +295,18 @@ export interface LabelSourceDescriptor {
   labelledBy?: string | null | undefined;
   /** Associated `<label>` text. */
   labelText?: string | null | undefined;
-  /** Visible element text (empty for form fields). */
+  /** Visible element text (empty for form fields; icon alt text for icon-only controls). */
   text?: string | null | undefined;
   /** `title` attribute value. */
   title?: string | null | undefined;
   /** `placeholder` attribute value. */
   placeholder?: string | null | undefined;
+  /**
+   * Visible text immediately next to an unlabeled form field (the parent's
+   * leading text node, or the nearest preceding non-control sibling), e.g.
+   * `<div>Invoice number <input></div>`. Empty for elements with a real label.
+   */
+  implicitLabel?: string | null | undefined;
   /** Joined text of the ids referenced by `aria-describedby`. */
   describedBy?: string | null | undefined;
   /** `name` attribute value. */
@@ -315,7 +321,7 @@ export interface LabelSourceDescriptor {
  * Pure: shared label priority for both snapshot labels (`toSnapshot`) and live
  * Safety Gate metadata (`extractElementMeta`):
  * aria-label → aria-labelledby → `<label>` → visible text → title → placeholder
- * → name → aria-describedby → id.
+ * → implicit adjacent text → name → aria-describedby → id.
  * Empty / whitespace-only sources are skipped. The first non-empty source is
  * whitespace-collapsed and optionally truncated to `maxLength`.
  */
@@ -327,6 +333,7 @@ export function pickLabelSource(sources: LabelSourceDescriptor): string {
     sources.text,
     sources.title,
     sources.placeholder,
+    sources.implicitLabel,
     sources.name,
     sources.describedBy,
     sources.id,
@@ -336,6 +343,69 @@ export function pickLabelSource(sources: LabelSourceDescriptor): string {
     const collapsed = candidate.replace(/\s+/g, " ").trim();
     if (!collapsed) continue;
     return sources.maxLength !== undefined ? truncate(collapsed, sources.maxLength) : collapsed;
+  }
+  return "";
+}
+
+/**
+ * Pure: pick the visible text of an icon-only control from its icon
+ * alternatives (`img[alt]`, `<svg><title>`, `input[type=image][alt]`).
+ * Whitespace-collapsed; the first non-empty alternative wins, else "".
+ */
+export function iconTextFromAlts(alts: readonly (string | null | undefined)[]): string {
+  for (const alt of alts) {
+    if (typeof alt !== "string") continue;
+    const cleaned = alt.replace(/\s+/g, " ").trim();
+    if (cleaned) return truncate(cleaned, 120);
+  }
+  return "";
+}
+
+/**
+ * Pure: pick a label for an unlabeled form field from adjacent visible text.
+ * `parentLeadingText` is the text directly inside the field's parent before
+ * the field (e.g. `<div>Notes <input></div>`); `precedingTexts` are the texts
+ * of preceding non-control siblings, nearest first. Capped at 60 chars.
+ */
+export function pickImplicitFieldLabel(
+  precedingTexts: readonly (string | null | undefined)[],
+  parentLeadingText?: string | null | undefined,
+): string {
+  const candidates = [parentLeadingText, ...precedingTexts];
+  for (const text of candidates) {
+    if (typeof text !== "string") continue;
+    const cleaned = text.replace(/\s+/g, " ").trim();
+    if (cleaned) return truncate(cleaned, 60);
+  }
+  return "";
+}
+
+/** Plain-object description of the context sources around an element. */
+export interface NearbyContextDescriptor {
+  /** Texts of `h1..h4` / `legend` descendants of the nearest container, in document order. */
+  headingTexts?: readonly (string | null | undefined)[];
+  /** The container's own `aria-label`. */
+  containerAriaLabel?: string | null | undefined;
+  /** `aria-label` values of other descendants (excluding the element itself). */
+  otherAriaLabels?: readonly (string | null | undefined)[];
+}
+
+/**
+ * Pure: disambiguating context for an element from its nearest container.
+ * Priority: first real heading/legend → container's own aria-label → first
+ * other descendant aria-label. (A control's own aria-label early in the
+ * section must never shadow the section heading.)
+ */
+export function pickNearbyContext(descriptor: NearbyContextDescriptor): string {
+  const sources = [
+    ...(descriptor.headingTexts ?? []),
+    descriptor.containerAriaLabel,
+    ...(descriptor.otherAriaLabels ?? []),
+  ];
+  for (const source of sources) {
+    if (typeof source !== "string") continue;
+    const cleaned = source.replace(/\s+/g, " ").trim();
+    if (cleaned) return truncate(cleaned, 60);
   }
   return "";
 }
@@ -412,6 +482,32 @@ export function isElementVisible(el: HTMLElement, ancestorCache?: AncestorDescri
   return true;
 }
 
+/**
+ * `input` element types whose visible label is the `value` (or `alt`) HTML
+ * attribute — these are buttons, not text fields.
+ */
+export const INPUT_BUTTON_TYPES: ReadonlySet<string> = new Set([
+  "submit",
+  "button",
+  "reset",
+  "image",
+]);
+
+/**
+ * Pure: the visible text of an `input[type=submit|button|reset|image]`
+ * control — the `value` attribute (or `alt` for image buttons). The `value`
+ * of these input types is authored UI text, never user-entered data.
+ */
+export function inputButtonText(
+  type: string,
+  value?: string | null,
+  alt?: string | null,
+): string {
+  if (!INPUT_BUTTON_TYPES.has(type.toLowerCase())) return "";
+  if (type.toLowerCase() === "image") return iconTextFromAlts([alt]);
+  return iconTextFromAlts([value]);
+}
+
 export function detectRole(el: HTMLElement): ElementRole {
   const tag = el.tagName.toLowerCase();
   const roleAttr = (el.getAttribute("role") ?? "").toLowerCase();
@@ -420,6 +516,7 @@ export function detectRole(el: HTMLElement): ElementRole {
   if (tag === "input") {
     if (typeAttr === "checkbox") return "checkbox";
     if (typeAttr === "radio") return "radio";
+    if (INPUT_BUTTON_TYPES.has(typeAttr)) return "button";
     return "input";
   }
   if (tag === "textarea") return "textarea";
@@ -449,8 +546,70 @@ function toRect(el: HTMLElement): Rect {
 function visibleText(el: HTMLElement, role: ElementRole): string {
   // Never expose the value of form fields — only labels/visible text.
   if (role === "input" || role === "textarea" || role === "select") return "";
+  // input[type=submit|button|reset|image] are buttons whose visible label is
+  // the authored value/alt attribute (never user-entered data).
+  if (el.tagName.toLowerCase() === "input") {
+    return inputButtonText(
+      el.getAttribute("type") ?? "text",
+      el.getAttribute("value"),
+      el.getAttribute("alt"),
+    );
+  }
   const raw = el.innerText || el.textContent || "";
-  return truncate(raw, 120);
+  if (raw.replace(/\s+/g, " ").trim()) return truncate(raw, 120);
+  // Icon-only controls (e.g. <button><img alt="Edit"></button> or an <svg>
+  // with a <title>): innerText is empty, so fall back to the icon's text.
+  return iconAltFor(el);
+}
+
+/** True for elements that hold typed text (input fields, textarea, select). */
+function isTextField(tag: string, type: string | undefined): boolean {
+  if (tag === "textarea" || tag === "select") return true;
+  return tag === "input" && !INPUT_BUTTON_TYPES.has((type ?? "text").toLowerCase());
+}
+
+/** Alt/title text of icons inside an icon-only control (img[alt], svg > title). */
+function iconAltFor(el: HTMLElement): string {
+  if (typeof el.querySelector !== "function") return "";
+  const alts: Array<string | null | undefined> = [];
+  const img = el.querySelector("img[alt]");
+  if (img) alts.push(img.getAttribute("alt"));
+  const svgTitle = el.querySelector("svg title");
+  if (svgTitle) alts.push(svgTitle.textContent);
+  return iconTextFromAlts(alts);
+}
+
+/**
+ * Adjacent visible text for an unlabeled form field: the parent's own leading
+ * text node, then the nearest preceding non-control sibling's text. Headings
+ * and containers of other controls are skipped so they stay context, not label.
+ */
+function implicitLabelText(el: HTMLElement): string {
+  const tag = el.tagName.toLowerCase();
+  if (!isTextField(tag, el.getAttribute("type") ?? undefined)) return "";
+  const preceding: string[] = [];
+  let sibling = el.previousElementSibling;
+  while (sibling && preceding.length < 3) {
+    const sibTag = sibling.tagName.toLowerCase();
+    const isHeading = /^h[1-6]$/.test(sibTag) || sibling.getAttribute("role") === "heading";
+    const hasControl =
+      sibling.matches("input, textarea, select, button, a[href]") ||
+      sibling.querySelector("input, textarea, select, button") !== null;
+    if (!isHeading && !hasControl) {
+      const htmlEl = sibling as HTMLElement;
+      preceding.push(htmlEl.innerText || sibling.textContent || "");
+    }
+    sibling = sibling.previousElementSibling;
+  }
+  let parentText = "";
+  const parent = el.parentElement;
+  if (parent) {
+    for (const node of Array.from(parent.childNodes)) {
+      if (node === el) break;
+      if (node.nodeType === Node.TEXT_NODE) parentText += node.textContent ?? "";
+    }
+  }
+  return pickImplicitFieldLabel(preceding, parentText);
 }
 
 function fieldDescriptorFromElement(el: HTMLElement) {
@@ -478,7 +637,7 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
   const tag = el.tagName.toLowerCase();
   const role = detectRole(el);
   const descriptor = fieldDescriptorFromElement(el);
-  const isFormField = tag === "input" || tag === "textarea" || tag === "select";
+  const isFormField = isTextField(tag, descriptor.type);
   const text = isFormField ? "" : visibleText(el, role);
 
   const ariaLabelAttr = el.getAttribute("aria-label") ?? "";
@@ -497,6 +656,7 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
     text,
     title,
     placeholder,
+    implicitLabel: implicitLabelText(el),
     describedBy: describedByText(el),
     name,
     id: idAttr,
@@ -543,7 +703,7 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   const role = detectRole(el);
   const descriptor = fieldDescriptorFromElement(el);
   const sensitive = isSensitiveField(descriptor);
-  const isFormField = tag === "input" || tag === "textarea" || tag === "select";
+  const isFormField = isTextField(tag, descriptor.type);
 
   const ariaLabel = el.getAttribute("aria-label") ?? "";
   const title = el.getAttribute("title") ?? "";
@@ -552,7 +712,9 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   const text = visibleText(el, role);
 
   // Shared priority with extractElementMeta: aria-label → aria-labelledby →
-  // <label> → visible text → title → placeholder → name → aria-describedby → id.
+  // <label> → visible text → title → placeholder → implicit adjacent text →
+  // name → aria-describedby → id.
+  const describedBy = describedByText(el);
   const labelSource = pickLabelSource({
     ariaLabel,
     labelledBy: labelledByText(el),
@@ -560,8 +722,9 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     text,
     title,
     placeholder,
+    implicitLabel: implicitLabelText(el),
     name,
-    describedBy: describedByText(el),
+    describedBy,
     id: el.id || "",
     maxLength: 120,
   });
@@ -604,6 +767,9 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   const dialogName = dialog ? dialogNameFor(dialog) : "";
   let context = nearbyContext(el);
   if (!context) context = tableContextForElement(el);
+  // Icon-only / unlabeled controls: aria-describedby hint text disambiguates
+  // them when neither section nor table context is available.
+  if (!context && describedBy) context = truncate(describedBy, 60);
   if (dialog) context = dialogContextFor(dialogName, context);
   if (context) snapshot.context = context;
   if (dialog) snapshot.inDialog = true;
@@ -723,12 +889,17 @@ function nearbyContext(el: HTMLElement): string {
     "form, section, fieldset, dialog, [role='dialog'], [role='group']",
   );
   if (!container) return "";
-  const heading = container.querySelector("h1, h2, h3, h4, legend, [aria-label]");
-  const raw =
-    heading && heading !== el
-      ? heading.getAttribute("aria-label") || (heading as HTMLElement).innerText || ""
-      : container.getAttribute("aria-label") ?? "";
-  return truncate(raw, 60);
+  const headingTexts = Array.from(container.querySelectorAll("h1, h2, h3, h4, legend")).map(
+    (heading) => (heading as HTMLElement).innerText || heading.textContent || "",
+  );
+  const otherAriaLabels = Array.from(container.querySelectorAll("[aria-label]"))
+    .filter((node) => node !== el)
+    .map((node) => node.getAttribute("aria-label") ?? "");
+  return pickNearbyContext({
+    headingTexts,
+    containerAriaLabel: container.getAttribute("aria-label"),
+    otherAriaLabels,
+  });
 }
 
 /** Signature used for delta detection — intentionally excludes geometry. */
