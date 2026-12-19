@@ -74,6 +74,13 @@ const CONTENT_PING_DELAY_MS = 100;
  */
 const EXECUTE_ACTION_TIMEOUT_MS = 2500;
 const EXECUTE_TIMED_OUT = Symbol("execute-timed-out");
+/**
+ * Fast-act overlay dwell after a successful step. Act mode is speed-first (the
+ * badge/ring still appears for every step and the panel timeline persists);
+ * Guide mode keeps the readable 1300/600/450 ms callouts.
+ */
+const ACT_DWELL_READONLY_MS = 100;
+const ACT_DWELL_ACTION_MS = 80;
 
 /* -------------------------------------------------------------------------- */
 /*  Session state                                                             */
@@ -1138,15 +1145,13 @@ async function executeCurrentStep(token: number): Promise<void> {
   const preActionHash =
     mutatesPage && res !== null && typeof res.preHash === "string" ? res.preHash : null;
 
-  // Fast-act: in Act mode steps run back-to-back (dwell <= 150 ms); in Guide
+  // Fast-act: in Act mode steps run back-to-back (dwell <= 100 ms); in Guide
   // mode the callout stays readable longer.
   const dwell =
     session.mode === "act"
-      ? step.type === "highlight"
-        ? 150
-        : step.type === "scroll"
-          ? 150
-          : 120
+      ? step.type === "highlight" || step.type === "scroll"
+        ? ACT_DWELL_READONLY_MS
+        : ACT_DWELL_ACTION_MS
       : step.type === "highlight"
         ? 1300
         : step.type === "scroll"
