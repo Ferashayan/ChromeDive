@@ -1976,13 +1976,13 @@ describe("buildPlanCacheKey", () => {
   });
 
   it("includes promptVersion: a template bump invalidates every cached key", () => {
-    const v4 = buildPlanCacheKey({ ...base, promptVersion: "p4" });
-    const v5 = buildPlanCacheKey({ ...base, promptVersion: "p5" });
-    expect(v4).not.toBe(v5);
+    const previous = buildPlanCacheKey({ ...base, promptVersion: "p3" });
+    const current = buildPlanCacheKey({ ...base, promptVersion: PROMPT_VERSION });
+    expect(previous).not.toBe(current);
     // Omitting promptVersion uses the current PROMPT_VERSION constant.
     expect(PROMPT_VERSION).toBe("p4");
-    expect(buildPlanCacheKey({ ...base })).toBe(v4);
-    expect(buildPlanCacheKey({ ...base, promptVersion: PROMPT_VERSION })).toBe(v4);
+    expect(buildPlanCacheKey({ ...base })).toBe(current);
+    expect(buildPlanCacheKey({ ...base, promptVersion: PROMPT_VERSION })).toBe(current);
     // Different language + different version both change the key.
     expect(buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p5" })).not.toBe(
       buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p4" }),
@@ -2009,6 +2009,8 @@ describe("buildPlanCacheKey", () => {
     const cache = new PlanCache({ now: () => 1_000 });
     const enKey = buildPlanCacheKey({ ...base, language: "en" });
     const arKey = buildPlanCacheKey({ ...base, language: "ar" });
+    // "p5" is a hypothetical future template bump — a different prompt version
+    // must never alias an entry stored under the current version.
     const nextVersionKey = buildPlanCacheKey({ ...base, promptVersion: "p5" });
     cache.set(enKey, value);
     expect(cache.get(enKey)).not.toBeNull();
