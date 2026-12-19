@@ -4,6 +4,7 @@ import type { Strings } from "@lib/i18n";
 import {
   DEFAULT_MODEL,
   MODEL_OPTIONS,
+  VoiceLanguageSchema,
   type Language,
   type Settings,
   type SiteAccess,
@@ -55,6 +56,11 @@ export function SettingsDrawer({
   const onModelSelect = (value: string): void => {
     setModelChoice(value);
     if (value !== CUSTOM_VALUE) onChange({ model: value });
+  };
+
+  const onVoiceLanguageSelect = (value: string): void => {
+    const parsed = VoiceLanguageSchema.safeParse(value);
+    if (parsed.success) onChange({ voiceLanguage: parsed.data });
   };
 
   const languageButton = (lang: Language, label: string) => (
@@ -194,6 +200,28 @@ export function SettingsDrawer({
               {languageButton("ar", "العربية · AR")}
               {languageButton("en", "English · EN")}
             </div>
+          </div>
+
+          {/* Voice language */}
+          <div className="space-y-1.5">
+            <label htmlFor="cd-voice-lang" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              {t.voiceLanguage}
+            </label>
+            <select
+              id="cd-voice-lang"
+              value={settings.voiceLanguage}
+              onChange={(event) => onVoiceLanguageSelect(event.target.value)}
+              className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-2.5 py-2 text-[12px] text-slate-100 focus:border-cyan-400/50 focus:outline-none focus:ring-1 focus:ring-cyan-400/25"
+            >
+              <option value="auto">{t.voiceLanguageAuto}</option>
+              <option value="en-US" dir="ltr">
+                English (US)
+              </option>
+              <option value="ar-SA" dir="ltr">
+                العربية (SA)
+              </option>
+            </select>
+            <p className="text-[10px] leading-snug text-slate-500">{t.voiceLanguageNote}</p>
           </div>
 
           {/* Site access */}

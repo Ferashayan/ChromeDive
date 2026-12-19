@@ -316,6 +316,45 @@ describe("message contracts", () => {
     expect(TraceSchema.safeParse({ ...base, cacheHit: null }).success).toBe(false);
   });
 
+  it("defaults voiceLanguage to auto and parses it tolerantly", () => {
+    expect(DEFAULT_SETTINGS.voiceLanguage).toBe("auto");
+    // Stored settings written before the field existed keep the "auto" default.
+    expect(parseSettings({ apiKey: "fw_test", language: "ar" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiKey: "fw_test",
+      language: "ar",
+      voiceLanguage: "auto",
+    });
+    expect(parseSettings({ voiceLanguage: "en-US" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      voiceLanguage: "en-US",
+    });
+    expect(parseSettings({ voiceLanguage: "ar-SA", language: "en" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      language: "en",
+      voiceLanguage: "ar-SA",
+    });
+    // Invalid values fall back to "auto" instead of discarding other fields.
+    expect(parseSettings({ voiceLanguage: "fr-FR", apiKey: "fw_keep", language: "ar" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiKey: "fw_keep",
+      language: "ar",
+      voiceLanguage: "auto",
+    });
+    expect(parseSettings({ voiceLanguage: 42, onDeviceOnly: true })).toEqual({
+      ...DEFAULT_SETTINGS,
+      voiceLanguage: "auto",
+      onDeviceOnly: true,
+    });
+    expect(SettingsSchema.safeParse(DEFAULT_SETTINGS).success).toBe(true);
+    expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, voiceLanguage: "ar" }).success).toBe(false);
+    expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, voiceLanguage: "fr-FR" }).success).toBe(
+      false,
+    );
+    const { voiceLanguage: _omit, ...withoutField } = DEFAULT_SETTINGS;
+    expect(SettingsSchema.safeParse(withoutField).success).toBe(false);
+  });
+
   it("state snapshot carries the recorded targetOrigin (nullable, bounded)", () => {
     const base = {
       tabId: 7,

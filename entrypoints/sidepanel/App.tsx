@@ -26,8 +26,10 @@ import {
   type AgentMode,
   type AgentState,
   type BgStateSnapshot,
+  type Language,
   type Settings,
   type SidepanelToBgMessage,
+  type VoiceLanguage,
 } from "@lib/schema";
 import type {
   SpeechRecognitionAvailability,
@@ -59,6 +61,15 @@ const MAX_VOICE_RESTARTS = 3;
 /** Base backoff between auto-restarts; grows linearly with the attempt count. */
 const VOICE_RESTART_BACKOFF_MS = 250;
 const PROMPT_MAX_LENGTH = 1000;
+
+/**
+ * Resolves the speech-recognition language tag used for `recognition.lang`
+ * and the on-device availability probe. "auto" follows the UI language.
+ */
+function resolveVoiceLangTag(voiceLanguage: VoiceLanguage, uiLanguage: Language): string {
+  if (voiceLanguage !== "auto") return voiceLanguage;
+  return uiLanguage === "ar" ? "ar-SA" : "en-US";
+}
 
 async function sendToBg(message: SidepanelToBgMessage): Promise<Record<string, unknown> | null> {
   try {
@@ -177,16 +188,19 @@ export default function App() {
   const restartTimerRef = useRef<number | null>(null);
   /** null = not probed yet; false = use default engine; true = on-device available. */
   const preferLocalRef = useRef<boolean | null>(null);
-  const languageRef = useRef(settings.language);
   const onDeviceOnlyRef = useRef(settings.onDeviceOnly);
 
   const language = settings.language;
+  const voiceLangTag = resolveVoiceLangTag(settings.voiceLanguage, language);
+  const voiceLangRef = useRef(voiceLangTag);
   const t = useMemo(() => getStrings(language), [language]);
   const dir = language === "ar" ? "rtl" : "ltr";
 
   useEffect(() => {
-    languageRef.current = language;
-  }, [language]);
+    voiceLangRef.current = voiceLangTag;
+    // On-device availability is probed per language; re-probe after a change.
+    preferLocalRef.current = null;
+  }, [voiceLangTag]);
 
   useEffect(() => {
     onDeviceOnlyRef.current = settings.onDeviceOnly;
@@ -314,7 +328,7 @@ export default function App() {
       setVoiceState("unsupported");
       return;
     }
-    const langTag = languageRef.current === "ar" ? "ar-SA" : "en-US";
+    const langTag = voiceLangRef.current;
     const recognition = new Ctor();
     recognition.lang = langTag;
     recognition.continuous = false;

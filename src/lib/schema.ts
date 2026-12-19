@@ -304,12 +304,21 @@ export type BgStateSnapshot = z.infer<typeof BgStateSnapshotSchema>;
 export const LanguageSchema = z.enum(["ar", "en"]);
 export type Language = z.infer<typeof LanguageSchema>;
 
+/**
+ * Speech-recognition language. "auto" follows the UI language (today's
+ * behavior: ar → ar-SA, en → en-US); explicit tags override recognition.lang
+ * and the on-device availability probe without changing the UI language.
+ */
+export const VoiceLanguageSchema = z.enum(["auto", "en-US", "ar-SA"]);
+export type VoiceLanguage = z.infer<typeof VoiceLanguageSchema>;
+
 export const SettingsSchema = z.strictObject({
   apiKey: z.string().max(512),
   model: z.string().min(1).max(160),
   visionFallback: z.boolean(),
   demoMode: z.boolean(),
   language: LanguageSchema,
+  voiceLanguage: VoiceLanguageSchema,
   /** Require on-device speech recognition (no audio to Google); never fall back to cloud. */
   onDeviceOnly: z.boolean(),
 });
@@ -330,6 +339,7 @@ export const DEFAULT_SETTINGS: Settings = {
   visionFallback: false,
   demoMode: true,
   language: "en",
+  voiceLanguage: "auto",
   onDeviceOnly: false,
 };
 
@@ -466,6 +476,11 @@ export function parseSettings(input: unknown): Settings {
     visionFallback: pickField(z.boolean(), source.visionFallback, DEFAULT_SETTINGS.visionFallback),
     demoMode: pickField(z.boolean(), source.demoMode, DEFAULT_SETTINGS.demoMode),
     language: pickField(LanguageSchema, source.language, DEFAULT_SETTINGS.language),
+    voiceLanguage: pickField(
+      VoiceLanguageSchema,
+      source.voiceLanguage,
+      DEFAULT_SETTINGS.voiceLanguage,
+    ),
     onDeviceOnly: pickField(z.boolean(), source.onDeviceOnly, DEFAULT_SETTINGS.onDeviceOnly),
   };
 }
