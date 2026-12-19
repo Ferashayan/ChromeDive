@@ -269,6 +269,7 @@ ChromeDive ships a small, offline, reproducible browser-agent benchmark modeled 
 - **[`docs/HANDOFF.md`](docs/HANDOFF.md)** — morning handoff: headline numbers, the one action needed to unlock live-model testing, local commands, proven vs. unproven.
 - **[`eval/README.md`](eval/README.md)** — task format, check types, CLI flags, metrics, compare tool, mock server and how to run the harness.
 - **[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)** — architecture deep-dive: module map, message contracts, FSM, Safety Gate precedence, perception schema, execution pipeline, planning/cache/streaming/repair, endpoint override rules, trace timings, history safety audit, threat model.
+- **[`docs/SECURITY.md`](docs/SECURITY.md)** — security model and threat assessment: assets and trust boundaries, threat-by-threat controls with test/eval coverage, and explicit residual risks.
 - **[`CHANGELOG.md`](CHANGELOG.md)** — release history (Keep a Changelog format): MVP, tournament rounds 1–3 (`0.1.0`), rounds 4, 5 and 6 (`Unreleased`).
 - **[`docs/RESULTS.md`](docs/RESULTS.md)** — iteration index (Iter 0 → Round 6) with links to every report and headline metrics.
 - **[`docs/EVAL_LOG.md`](docs/EVAL_LOG.md)** — every experiment iteration: hypothesis → change → measurement.
