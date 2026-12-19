@@ -16,6 +16,7 @@ import {
   mergeTranscript,
   resolveVoiceLangTag,
   voiceReportChanged,
+  widgetStatusLine,
   type VoiceReport,
 } from "@lib/voice";
 import { PauseActController } from "@lib/voicePauseAct";
@@ -159,6 +160,9 @@ export default function VoiceApp() {
       /* already ended */
     }
     setInterim("");
+    // The mic is closed while the run executes; don't leave the button and
+    // status line claiming "listening" (the live loop restarts it after DONE).
+    setVoiceState((prev) => (prev === "listening" ? "idle" : prev));
   }, [clearRestart, pauseAct]);
 
   const submit = useCallback(
@@ -428,7 +432,12 @@ export default function VoiceApp() {
 
   const listening = voiceState === "listening";
   const pending = snapshot?.state === "AWAITING_CONFIRM" && snapshot.pendingConfirm !== null;
-  const statusLine = listening && (interim || prompt) ? prompt + (interim ? ` ${interim}` : "") : sentenceFor(snapshot, arabic);
+  const statusLine = widgetStatusLine({
+    listening,
+    transcript: `${prompt}${interim ? ` ${interim}` : ""}`,
+    sentence: sentenceFor(snapshot, arabic),
+    listeningLabel: arabic ? "أستمع…" : "Listening…",
+  });
   const statePill = useMemo(() => snapshot?.state ?? "IDLE", [snapshot]);
 
   return (

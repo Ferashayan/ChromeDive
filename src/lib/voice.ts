@@ -983,6 +983,26 @@ export class OnDeviceAvailabilityCache {
   }
 }
 
+/**
+ * One-line status for the on-page widget (and the voice-engine page):
+ * while listening, show the live transcript when there is one, otherwise a
+ * "Listening…" label — NOT the idle/agent sentence ("Ready — say a goal."),
+ * which is misleading while the mic is open. Outside listening, show the
+ * agent's state sentence.
+ */
+export function widgetStatusLine(args: {
+  listening: boolean;
+  transcript: string;
+  sentence: string;
+  listeningLabel: string;
+}): string {
+  if (args.listening) {
+    const transcript = args.transcript.trim();
+    return transcript || args.listeningLabel;
+  }
+  return args.sentence;
+}
+
 /** Listening state forwarded to the on-page widget (CD_VOICE_STATE). */
 export interface VoiceReport {
   listening: boolean;

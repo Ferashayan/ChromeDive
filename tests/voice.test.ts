@@ -11,6 +11,7 @@ import {
   resolveVoiceLangTag,
   stripWakeWord,
   voiceReportChanged,
+  widgetStatusLine,
 } from "@lib/voice";
 
 describe("normalizeVoiceTranscript — whitespace and length", () => {
@@ -703,5 +704,48 @@ describe("normalizeVoiceTranscript — spoken numbers after UI nouns", () => {
     expect(normalizeVoiceTranscript("click the one button")).toBe("click the one button");
     expect(normalizeVoiceTranscript("one of the buttons")).toBe("one of the buttons");
     expect(normalizeVoiceTranscript("خمسة من الأزرار")).toBe("خمسة من الأزرار");
+  });
+});
+
+describe("widgetStatusLine — listening feedback", () => {
+  it("shows the live transcript while listening", () => {
+    expect(
+      widgetStatusLine({
+        listening: true,
+        transcript: "open the page",
+        sentence: "Ready — say a goal.",
+        listeningLabel: "Listening…",
+      }),
+    ).toBe("open the page");
+  });
+
+  it("shows Listening… (EN/AR) while listening with no words yet", () => {
+    expect(
+      widgetStatusLine({
+        listening: true,
+        transcript: "   ",
+        sentence: "Ready — say a goal.",
+        listeningLabel: "Listening…",
+      }),
+    ).toBe("Listening…");
+    expect(
+      widgetStatusLine({
+        listening: true,
+        transcript: "",
+        sentence: "جاهز — قل هدفك.",
+        listeningLabel: "أستمع…",
+      }),
+    ).toBe("أستمع…");
+  });
+
+  it("shows the agent sentence when not listening", () => {
+    expect(
+      widgetStatusLine({
+        listening: false,
+        transcript: "stale words",
+        sentence: "Done.",
+        listeningLabel: "Listening…",
+      }),
+    ).toBe("Done.");
   });
 });
