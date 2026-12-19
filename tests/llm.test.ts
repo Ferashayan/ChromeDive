@@ -31,6 +31,9 @@ import {
   extractEventDeleteHints,
   extractJsonObject,
   extractPartialPlanSteps,
+  extractEarlyStepCandidates,
+  parseCompleteJsonFields,
+  PARTIAL_STEP_INSTRUCTION,
   extractRowSelectionIntents,
   extractRowValueAssignments,
   findRowCheckbox,
@@ -47,7 +50,7 @@ import {
   type CachedPlan,
 } from "@lib/llm";
 import { evaluateSafetyGate } from "@lib/safetyGate";
-import { AgentPlanSchema, type DomSnapshotPayload } from "@lib/schema";
+import { ActionStepSchema, AgentPlanSchema, type ActionStep, type DomSnapshotPayload } from "@lib/schema";
 
 /** Pre-v2 key=value serializer, kept here only to measure the positional cut. */
 function legacySerializeDomForPrompt(snap: DomSnapshotPayload): string {
@@ -3159,5 +3162,252 @@ describe("generatePlan streaming early-act callback", () => {
     expect(snapshots[0]).toBe(1);
     expect(snapshots).toContain(2);
     expect(snapshots[snapshots.length - 1]).toBeGreaterThanOrEqual(2);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/*  Streaming early-act: partial tail-step synthesis (gate fields first)      */
+/* -------------------------------------------------------------------------- */
+
+describe("parseCompleteJsonFields", () => {
+  it("parses complete key/value pairs of a truncated object and stops at the first incomplete pair", () => {
+    expect(
+      parseCompleteJsonFields('{"type":"click","targetId":2,"text":null,"riskLevel":"low","instructionAr":"نص'),
+    ).toEqual({ type: "click", targetId: 2, text: null, riskLevel: "low" });
+    // Escaped quotes and braces inside strings.
+    expect(
+      parseCompleteJsonFields('{"type":"type","targetId":1,"text":"a \\" } { b","riskLevel":"low"'),
+    ).toEqual({ type: "type", targetId: 1, text: 'a " } { b', riskLevel: "low" });
+    // Unicode escapes.
+    expect(
+      parseCompleteJsonFields('{"type":"type","targetId":1,"text":"\\u0645\\u0631\\u062d\\u0628\\u0627","riskLevel":"low"'),
+    ).toEqual({ type: "type", targetId: 1, text: "مرحبا", riskLevel: "low" });
+    // Nested objects/arrays are skipped over intact.
+    expect(
+      parseCompleteJsonFields('{"type":"click","meta":{"a":{"b":1}},"targetId":3,"arr":[1,2,{"x":"}"}],"riskLevel":"low"'),
+    ).toEqual({ type: "click", meta: { a: { b: 1 } }, targetId: 3, arr: [1, 2, { x: "}" }], riskLevel: "low" });
+    expect(parseCompleteJsonFields("not an object")).toEqual({});
+  });
+
+  it("never returns an unterminated string, escape, or trailing number literal", () => {
+    expect(parseCompleteJsonFields('{"type":"type","targetId":1,"text":"abc')).toEqual({
+      type: "type",
+      targetId: 1,
+    });
+    // A number at the very end of the buffer may still grow (12 -> 120).
+    expect(parseCompleteJsonFields('{"type":"type","targetId":12')).toEqual({ type: "type" });
+    expect(parseCompleteJsonFields('{"type":"type","targetId":12,')).toEqual({ type: "type", targetId: 12 });
+    expect(parseCompleteJsonFields('{"type":"type","targetId":1,"text":"a\\')).toEqual({
+      type: "type",
+      targetId: 1,
+    });
+    // Incomplete \u escape inside an otherwise closed string.
+    expect(parseCompleteJsonFields('{"type":"type","targetId":1,"text":"\\u06')).toEqual({
+      type: "type",
+      targetId: 1,
+    });
+  });
+});
+
+describe("extractEarlyStepCandidates (partial tail synthesis)", () => {
+  const gatePrefix = (type: string, targetId: number | null, text: string | null, risk: string) =>
+    `{"type":"${type}","targetId":${targetId},"text":${text === null ? "null" : JSON.stringify(text)},"riskLevel":"${risk}"`;
+
+  it("synthesizes a trailing step once gate-relevant fields stream, before instructions close", () => {
+    const raw = `{"steps":[${gatePrefix("type", 2, "running shoes", "low")},"instructionAr":"اكتب running`;
+    const { steps, tail } = extractEarlyStepCandidates(raw);
+    expect(steps).toEqual([]);
+    expect(tail).not.toBeNull();
+    expect(tail).toMatchObject({
+      type: "type",
+      targetId: 2,
+      text: "running shoes",
+      riskLevel: "low",
+      instructionEn: PARTIAL_STEP_INSTRUCTION.instructionEn,
+      instructionAr: PARTIAL_STEP_INSTRUCTION.instructionAr,
+    });
+    expect(ActionStepSchema.safeParse(tail).success).toBe(true);
+  });
+
+  it("requires riskLevel: old field order (instructions before riskLevel) does not unlock synthesis", () => {
+    const oldOrder = `{"type":"click","targetId":1,"text":null,"instructionAr":"انقر","instructionEn":"Click it"`;
+    expect(extractEarlyStepCandidates(`{"steps":[${oldOrder}`).tail).toBeNull();
+    // Once riskLevel closes the object, normal complete-step extraction applies.
+    const { steps, tail } = extractEarlyStepCandidates(`{"steps":[${oldOrder},"riskLevel":"low"},{"type":"done"`);
+    expect(steps).toHaveLength(1);
+    expect(tail).toBeNull();
+  });
+
+  it("does not synthesize high-risk, done or ask_confirm steps", () => {
+    expect(extractEarlyStepCandidates(`{"steps":[${gatePrefix("click", 1, null, "high")},"instructionAr":"ح`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[${gatePrefix("done", null, null, "low")},"instructionAr":"ت`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[${gatePrefix("ask_confirm", null, null, "medium")},"instructionAr":"ه`).tail).toBeNull();
+  });
+
+  it("does not synthesize from incomplete or malformed gate fields", () => {
+    expect(extractEarlyStepCandidates(`{"steps":[{"type":"click","targetId":12`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[{"type":"click","targetId":1,"text":"a\\`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[{"type":"cl`).tail).toBeNull();
+    expect(extractEarlyStepCandidates(`{"steps":[{"type":"click","targetId":1,"text":null,"riskLevel":"lo`).tail).toBeNull();
+    expect(
+      extractEarlyStepCandidates(`{"steps":[{"type":"click","targetId":1,"text":null,"riskLevel":"low","instructionAr":"x`).tail,
+    ).toMatchObject({ type: "click", targetId: 1, text: null, riskLevel: "low" });
+  });
+
+  it("preserves complete steps (escapes, unicode) and drops the tail after an invalid complete step", () => {
+    const first = `{"type":"type","targetId":1,"text":"a } b \\" { c","riskLevel":"low","instructionAr":"اكتب \\u0645","instructionEn":"Type it"}`;
+    const raw = `{"steps":[${first},${gatePrefix("scroll", 3, null, "low")},"instructionAr":"مر`;
+    const { steps, tail } = extractEarlyStepCandidates(raw);
+    expect(steps).toHaveLength(1);
+    expect((steps[0] as { text: string }).text).toBe('a } b " { c');
+    expect(tail).toMatchObject({ type: "scroll", targetId: 3 });
+    const invalid = `{"steps":[{"type":"bogus","targetId":1,"text":null,"riskLevel":"low"},${gatePrefix("scroll", 3, null, "low")},"instructionAr":"مر`;
+    expect(extractEarlyStepCandidates(invalid)).toEqual({ steps: [], tail: null });
+  });
+
+  it("handles truncation at every prefix (mid-escape / mid-string) without throwing", () => {
+    const raw = `{"steps":[${gatePrefix("click", 4, null, "low")},"instructionAr":"انقر على \\"الزر\\"","instructionEn":"Click the button"}`;
+    for (let cut = 0; cut <= raw.length; cut++) {
+      expect(() => extractEarlyStepCandidates(raw.slice(0, cut))).not.toThrow();
+      // A prefix ending inside the tail must never synthesize a partial targetId.
+      const { tail } = extractEarlyStepCandidates(raw.slice(0, cut));
+      if (tail) expect(tail).toMatchObject({ type: "click", targetId: 4, text: null, riskLevel: "low" });
+    }
+  });
+});
+
+describe("generatePlan streaming early-act: tail synthesis + replacement", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("emits a placeholder step as soon as gate fields stream, then the complete step replaces it", async () => {
+    const full = JSON.stringify({
+      steps: [
+        {
+          type: "type",
+          targetId: 1,
+          text: "hello",
+          riskLevel: "low",
+          instructionAr: "اكتب hello في الحقل",
+          instructionEn: "Type hello into the field",
+        },
+        {
+          type: "done",
+          targetId: null,
+          text: null,
+          riskLevel: "low",
+          instructionAr: "تم",
+          instructionEn: "Done",
+        },
+      ],
+      mode: "act",
+      summary: "Type hello",
+    });
+    const instrStart = full.indexOf('"instructionAr"');
+    const fetchMock = vi.fn(async () =>
+      streamResponse([
+        sseData(full.slice(0, instrStart + 6)),
+        sseData(full.slice(instrStart + 6, instrStart + 30)),
+        sseData(full.slice(instrStart + 30)),
+        "data: [DONE]\n\n",
+      ]),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const emissions: ActionStep[][] = [];
+    const result = await generatePlan(liveRequest, {
+      demoMode: false,
+      onPartialSteps: (steps) => emissions.push(steps),
+    });
+    expect(result.plan.steps).toHaveLength(2);
+    // First emission: synthesized step 0 with placeholder instructions.
+    expect(emissions[0]).toHaveLength(1);
+    expect(emissions[0]![0]).toMatchObject({
+      type: "type",
+      targetId: 1,
+      text: "hello",
+      riskLevel: "low",
+      instructionEn: PARTIAL_STEP_INSTRUCTION.instructionEn,
+    });
+    // Later emission: the complete step 0 replaces the placeholder.
+    const last = emissions[emissions.length - 1]!;
+    expect(last[0]!.instructionEn).toBe("Type hello into the field");
+    expect(last[0]!.instructionAr).toBe("اكتب hello في الحقل");
+    // No duplicate emission of an unchanged candidate list.
+    const keys = emissions.map((e) => JSON.stringify(e));
+    expect(new Set(keys).size).toBe(keys.length);
+  });
+
+  it("overlaps execution with decode: a partial step arrives well before the stream completes", async () => {
+    const full = JSON.stringify({
+      steps: [
+        {
+          type: "click",
+          targetId: 2,
+          text: null,
+          riskLevel: "low",
+          instructionAr: "انقر على زر البحث",
+          instructionEn: "Click the Search button",
+        },
+        {
+          type: "done",
+          targetId: null,
+          text: null,
+          riskLevel: "low",
+          instructionAr: "تم",
+          instructionEn: "Done",
+        },
+      ],
+      mode: "act",
+      summary: "Search",
+    });
+    const instrStart = full.indexOf('"instructionAr"');
+    const parts = [
+      sseData(full.slice(0, instrStart + 2)),
+      sseData(full.slice(instrStart + 2, instrStart + 20)),
+      sseData(full.slice(instrStart + 20)),
+      "data: [DONE]\n\n",
+    ];
+    const encoder = new TextEncoder();
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          async start(controller) {
+            for (const p of parts) {
+              await new Promise((resolve) => setTimeout(resolve, 30));
+              try {
+                controller.enqueue(encoder.encode(p));
+              } catch {
+                return;
+              }
+            }
+            try {
+              controller.close();
+            } catch {
+              /* already cancelled */
+            }
+          },
+        }),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      ),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    let firstPartialAt = -1;
+    const t0 = performance.now();
+    const result = await generatePlan(liveRequest, {
+      demoMode: false,
+      onPartialSteps: (steps) => {
+        if (firstPartialAt === -1 && steps[0]?.type === "click") {
+          firstPartialAt = performance.now() - t0;
+        }
+      },
+    });
+    const doneAt = performance.now() - t0;
+    expect(result.plan.steps).toHaveLength(2);
+    expect(firstPartialAt).toBeGreaterThan(0);
+    // The partial step fired at least one chunk (~30 ms) before the plan resolved.
+    expect(doneAt - firstPartialAt).toBeGreaterThanOrEqual(20);
   });
 });

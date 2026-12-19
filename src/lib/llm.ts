@@ -2319,17 +2319,31 @@ export function parseSsePlanText(chunks: string[]): SsePlanParseResult {
 }
 
 /**
- * Extract every COMPLETE top-level step object from a partially streamed plan
- * JSON string (the "steps" array of AgentPlan). Balanced-brace scan that
- * respects JSON strings/escapes; incomplete trailing objects are ignored.
- * Used for streaming early-act: execute step 0 while later steps still decode.
+ * Placeholder instruction text used when a step is started from its
+ * Safety-Gate-relevant fields before the (display-only) instruction strings
+ * have finished streaming. Never persisted to the final plan/trace: the
+ * complete step replaces it as soon as its JSON object closes.
  */
-export function extractPartialPlanSteps(rawText: string): unknown[] {
+export const PARTIAL_STEP_INSTRUCTION = {
+  instructionAr: "(جارٍ استلام نص الخطوة…)",
+  instructionEn: "(Streaming the step instruction…)",
+} as const;
+
+interface StepObjectScan {
+  /** Parsed COMPLETE step objects, in order. */
+  complete: unknown[];
+  /** Index of the `{` of a trailing step object that is still streaming, or null. */
+  tailStart: number | null;
+}
+
+/** Balanced-brace scan of the plan's "steps" array: complete objects + the
+ *  start of an incomplete trailing object. Respects JSON strings/escapes. */
+function scanPlanStepObjects(rawText: string): StepObjectScan {
   const stepsKey = rawText.indexOf('"steps"');
-  if (stepsKey === -1) return [];
+  if (stepsKey === -1) return { complete: [], tailStart: null };
   const arrStart = rawText.indexOf('[', stepsKey);
-  if (arrStart === -1) return [];
-  const results: unknown[] = [];
+  if (arrStart === -1) return { complete: [], tailStart: null };
+  const complete: unknown[] = [];
   let i = arrStart + 1;
   while (i < rawText.length) {
     while (i < rawText.length && /[\s,]/.test(rawText[i] ?? '')) i++;
@@ -2350,11 +2364,172 @@ export function extractPartialPlanSteps(rawText: string): unknown[] {
       if (ch === '{') depth++;
       else if (ch === '}') { depth--; if (depth === 0) { j++; break; } }
     }
-    if (depth !== 0) break;
-    try { results.push(JSON.parse(rawText.slice(i, j))); } catch { break; }
+    if (depth !== 0) return { complete, tailStart: i };
+    try { complete.push(JSON.parse(rawText.slice(i, j))); } catch { return { complete, tailStart: null }; }
     i = j;
   }
-  return results;
+  return { complete, tailStart: null };
+}
+
+/**
+ * Extract every COMPLETE top-level step object from a partially streamed plan
+ * JSON string (the "steps" array of AgentPlan). Balanced-brace scan that
+ * respects JSON strings/escapes; incomplete trailing objects are ignored.
+ * Used for streaming early-act: execute step 0 while later steps still decode.
+ */
+export function extractPartialPlanSteps(rawText: string): unknown[] {
+  return scanPlanStepObjects(rawText).complete;
+}
+
+/** Index just past the closing quote of the JSON string starting at `start`
+ *  (which must be `"`), or -1 when the string is incomplete/unterminated. */
+function scanJsonStringEnd(text: string, start: number): number {
+  let escaped = false;
+  for (let i = start + 1; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) { escaped = false; continue; }
+    if (ch === "\\") { escaped = true; continue; }
+    if (ch === '"') return i + 1;
+  }
+  return -1;
+}
+
+/** Index just past the closing bracket of a balanced `{…}` / `[…]` JSON value
+ *  starting at `start`, or -1 when incomplete. Respects strings/escapes. */
+function scanBalancedJsonEnd(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') { inString = true; continue; }
+    if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') { depth--; if (depth === 0) return i + 1; }
+  }
+  return -1;
+}
+
+/**
+ * Parse the COMPLETE `"key": value` pairs of a (possibly truncated) JSON object
+ * text starting at its opening `{`. Stops at the first incomplete pair; never
+ * throws. Used to read a step's already-streamed fields while its JSON object
+ * is still open.
+ */
+export function parseCompleteJsonFields(objectText: string): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (objectText[0] !== "{") return out;
+  const n = objectText.length;
+  let i = 1;
+  for (;;) {
+    while (i < n && /[\s,]/.test(objectText[i] ?? "")) i++;
+    if (i >= n || objectText[i] !== '"') return out;
+    const keyEnd = scanJsonStringEnd(objectText, i);
+    if (keyEnd === -1) return out;
+    let key: string;
+    try {
+      key = JSON.parse(objectText.slice(i, keyEnd)) as string;
+    } catch {
+      return out;
+    }
+    i = keyEnd;
+    while (i < n && /\s/.test(objectText[i] ?? "")) i++;
+    if (i >= n || objectText[i] !== ":") return out;
+    i++;
+    while (i < n && /\s/.test(objectText[i] ?? "")) i++;
+    if (i >= n) return out;
+    const ch = objectText[i];
+    let valueEnd = -1;
+    if (ch === '"') {
+      valueEnd = scanJsonStringEnd(objectText, i);
+    } else if (ch === "{" || ch === "[") {
+      valueEnd = scanBalancedJsonEnd(objectText, i);
+    } else {
+      const m = /^(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(objectText.slice(i));
+      if (m) {
+        valueEnd = i + m[0].length;
+        // A literal at the very end of the buffer is not trusted yet: a number
+        // like `12` could still grow into `120` in the next chunk. Wait for a
+        // delimiter (`,` / `}` / whitespace) before accepting it.
+        if (valueEnd >= n) return out;
+      }
+    }
+    if (valueEnd === -1) return out;
+    try {
+      out[key] = JSON.parse(objectText.slice(i, valueEnd));
+    } catch {
+      return out;
+    }
+    i = valueEnd;
+  }
+}
+
+export interface EarlyStepCandidates {
+  /** Complete, schema-valid steps (prefix of the streamed steps array). */
+  steps: ActionStep[];
+  /**
+   * Synthesized trailing step when every Safety-Gate-relevant field (`type`,
+   * `targetId`, `text`, `riskLevel`) has already streamed but the display-only
+   * instruction strings are still in flight. Null otherwise.
+   */
+  tail: ActionStep | null;
+}
+
+/** Step types eligible for partial-tail synthesis. `done` ends the run and
+ *  `ask_confirm` is a question the user must read — neither benefits. */
+const TAIL_SYNTHESIS_TYPES = new Set(["highlight", "scroll", "click", "type"]);
+
+/**
+ * Streaming early-act candidate extraction. Complete step objects are parsed
+ * exactly as before. In addition, the trailing INCOMPLETE step object yields a
+ * synthesized ActionStep once all four Safety-Gate-relevant fields have
+ * streamed — `instructionAr`/`instructionEn` are display-only (the gate,
+ * executor, origin re-gate and target-presence guard never read them) and get
+ * a placeholder until the complete object arrives.
+ *
+ * Safety conservatism: synthesis is skipped for `high` riskLevel steps (the
+ * confirmation card shows instructions/target label to the user, so those wait
+ * for the complete object) and for `ask_confirm`/`done`. If any complete step
+ * is schema-invalid, no tail is synthesized (the plan is already broken).
+ */
+export function extractEarlyStepCandidates(rawText: string): EarlyStepCandidates {
+  const { complete, tailStart } = scanPlanStepObjects(rawText);
+  const steps: ActionStep[] = [];
+  for (const raw of complete) {
+    const parsed = ActionStepSchema.safeParse(raw);
+    if (!parsed.success) return { steps, tail: null };
+    steps.push(parsed.data);
+  }
+  let tail: ActionStep | null = null;
+  if (tailStart !== null) {
+    const fields = parseCompleteJsonFields(rawText.slice(tailStart));
+    const has = (key: string) => Object.prototype.hasOwnProperty.call(fields, key);
+    if (
+      has("type") &&
+      has("targetId") &&
+      has("text") &&
+      has("riskLevel") &&
+      typeof fields.type === "string" &&
+      TAIL_SYNTHESIS_TYPES.has(fields.type) &&
+      fields.riskLevel !== "high"
+    ) {
+      const parsed = ActionStepSchema.safeParse({
+        type: fields.type,
+        targetId: fields.targetId,
+        text: fields.text,
+        riskLevel: fields.riskLevel,
+        instructionAr: PARTIAL_STEP_INSTRUCTION.instructionAr,
+        instructionEn: PARTIAL_STEP_INSTRUCTION.instructionEn,
+      });
+      if (parsed.success) tail = parsed.data;
+    }
+  }
+  return { steps, tail };
 }
 
 const TIMEOUT_MESSAGE = `Fireworks did not respond within ${Math.round(REQUEST_TIMEOUT_MS / 1000)}s.`;
@@ -2566,7 +2741,7 @@ async function requestStreamingPlan(
   if (!reader) return null;
   const decoder = new TextDecoder();
   const chunks: string[] = [];
-  let lastPartialCount = 0;
+  let lastPartialKey = "";
 
   const toResult = (
     plan: AgentPlan,
@@ -2595,18 +2770,17 @@ async function requestStreamingPlan(
         throw new PlanError("TRUNCATED", TRUNCATED_MESSAGE);
       }
       if (parsed.content.length > 0 && ctx.onPartialSteps) {
-        // Streaming early-act: emit newly completed, schema-valid steps.
-        const partialRaw = extractPartialPlanSteps(parsed.content);
-        if (partialRaw.length > lastPartialCount) {
-          const valid: ActionStep[] = [];
-          for (const raw of partialRaw) {
-            const stepParsed = ActionStepSchema.safeParse(raw);
-            if (!stepParsed.success) break;
-            valid.push(stepParsed.data);
-          }
-          if (valid.length > lastPartialCount) {
-            lastPartialCount = valid.length;
-            ctx.onPartialSteps(valid);
+        // Streaming early-act: emit complete, schema-valid steps as soon as
+        // each step object closes — plus a synthesized trailing step once its
+        // gate-relevant fields have streamed (instructions may still be in
+        // flight; the complete object replaces it on the next emission).
+        const { steps: valid, tail } = extractEarlyStepCandidates(parsed.content);
+        const candidates = tail ? [...valid, tail] : valid;
+        if (candidates.length > 0) {
+          const key = JSON.stringify(candidates);
+          if (key !== lastPartialKey) {
+            lastPartialKey = key;
+            ctx.onPartialSteps(candidates);
           }
         }
       }

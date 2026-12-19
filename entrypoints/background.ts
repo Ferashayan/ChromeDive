@@ -1,6 +1,7 @@
 import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import {
+  PARTIAL_STEP_INSTRUCTION,
   PLAN_CACHE_STORAGE_KEY,
   PROMPT_VERSION,
   PlanCache,
@@ -785,16 +786,48 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
       }
       const plan = session.plan;
       if (!plan) return;
-      if (partialSteps.length > plan.steps.length) {
-        session.plan = { ...plan, steps: partialSteps };
+      const previousLength = plan.steps.length;
+      let steps = plan.steps;
+      let changed = false;
+      if (partialSteps.length > previousLength) {
+        steps = [...steps, ...partialSteps.slice(previousLength)];
         session.steps = [
           ...session.steps,
-          ...partialSteps.slice(plan.steps.length).map((_, offset) => ({
-            index: plan.steps.length + offset,
+          ...partialSteps.slice(previousLength).map((_, offset) => ({
+            index: previousLength + offset,
             status: "pending" as const,
             reasonCode: null,
           })),
         ];
+        changed = true;
+      }
+      // A step may have been started early from its gate-relevant fields while
+      // the display-only instructions were still streaming. When the complete
+      // step object arrives, refresh the step in place. Statuses live in
+      // `session.steps` (keyed by index) and are preserved; the gate-relevant
+      // fields are identical by construction (the stream is append-only), so
+      // nothing the Safety Gate already evaluated can change here.
+      const shared = Math.min(partialSteps.length, steps.length);
+      for (let i = 0; i < shared; i++) {
+        const next = partialSteps[i] as ActionStep;
+        const current = steps[i] as ActionStep;
+        if (JSON.stringify(next) !== JSON.stringify(current)) {
+          if (!changed) steps = [...steps];
+          steps[i] = next;
+          changed = true;
+          if (session.pendingConfirm?.stepIndex === i) {
+            const pending = session.pendingConfirm;
+            const wasPlaceholder = pending.targetLabel === PARTIAL_STEP_INSTRUCTION.instructionEn;
+            session.pendingConfirm = {
+              ...pending,
+              step: next,
+              targetLabel: wasPlaceholder ? next.instructionEn.slice(0, 90) : pending.targetLabel,
+            };
+          }
+        }
+      }
+      if (changed) {
+        session.plan = { ...plan, steps };
         broadcast();
       }
     };
