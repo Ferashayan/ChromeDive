@@ -316,6 +316,13 @@ export type VoiceLanguage = z.infer<typeof VoiceLanguageSchema>;
 
 export const SettingsSchema = z.strictObject({
   apiKey: z.string().max(512),
+  /**
+   * Optional override for the Fireworks chat-completions endpoint (local mock
+   * server or proxy). Empty = the real Fireworks endpoint. Only `https://…`
+   * or `http://127.0.0.1…` / `http://localhost…` URLs are accepted by
+   * `resolveFireworksEndpoint`; anything else falls back to the default.
+   */
+  apiBaseUrl: z.string().max(300),
   model: z.string().min(1).max(160),
   visionFallback: z.boolean(),
   demoMode: z.boolean(),
@@ -337,6 +344,7 @@ export const MODEL_OPTIONS = [
 
 export const DEFAULT_SETTINGS: Settings = {
   apiKey: "",
+  apiBaseUrl: "",
   model: DEFAULT_MODEL,
   visionFallback: false,
   demoMode: true,
@@ -474,6 +482,7 @@ export function parseSettings(input: unknown): Settings {
       : {};
   return {
     apiKey: pickField(z.string().max(512), source.apiKey, DEFAULT_SETTINGS.apiKey),
+    apiBaseUrl: pickField(z.string().max(300), source.apiBaseUrl, DEFAULT_SETTINGS.apiBaseUrl),
     model: pickField(z.string().min(1).max(160), source.model, DEFAULT_SETTINGS.model),
     visionFallback: pickField(z.boolean(), source.visionFallback, DEFAULT_SETTINGS.visionFallback),
     demoMode: pickField(z.boolean(), source.demoMode, DEFAULT_SETTINGS.demoMode),

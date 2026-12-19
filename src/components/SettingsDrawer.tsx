@@ -295,6 +295,29 @@ export function SettingsDrawer({
             </p>
           </div>
 
+          {/* API base URL (optional override for a local mock server / proxy) */}
+          <div className="space-y-1.5">
+            <label htmlFor="cd-apibaseurl" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              {t.apiBaseUrl}
+            </label>
+            <input
+              id="cd-apibaseurl"
+              type="text"
+              value={settings.apiBaseUrl}
+              onChange={(event) => onChange({ apiBaseUrl: event.target.value })}
+              placeholder={t.apiBaseUrlPlaceholder}
+              maxLength={300}
+              autoComplete="off"
+              spellCheck={false}
+              dir="ltr"
+              className="w-full rounded-xl border border-white/10 bg-slate-950/70 px-2.5 py-2 font-mono text-[11px] text-slate-100 placeholder:text-slate-600 focus:border-cyan-400/50 focus:outline-none focus:ring-1 focus:ring-cyan-400/25"
+            />
+            <p className="flex items-start gap-1.5 text-[10px] leading-snug text-slate-500">
+              <Globe size={11} className="mt-0.5 shrink-0" />
+              {t.apiBaseUrlNote}
+            </p>
+          </div>
+
           {/* Model */}
           <div className="space-y-1.5">
             <label htmlFor="cd-model" className="block text-[11px] font-semibold uppercase tracking-wider text-slate-400">

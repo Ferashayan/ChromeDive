@@ -33,6 +33,70 @@ export const FIREWORKS_ENDPOINT =
   "https://api.fireworks.ai/inference/v1/chat/completions";
 export const REQUEST_TIMEOUT_MS = 25_000;
 export const MAX_STEPS = MAX_PLAN_STEPS;
+/**
+ * Dummy bearer token sent when `apiBaseUrl` points at a local mock server
+ * (`http://127.0.0.1…` / `http://localhost…`) and no API key is configured.
+ * It is NEVER sent to a non-local endpoint: the real Fireworks endpoint still
+ * requires a real key (empty key + real endpoint → Demo Mock / MISSING_API_KEY).
+ */
+export const LOCAL_MOCK_API_KEY = "local-mock";
+
+/**
+ * Parse and validate an optional user-supplied API base URL. Only:
+ *  - `https://<host>…` (any host), or
+ *  - `http://127.0.0.1…` / `http://localhost…` (local mock servers)
+ * are accepted. Everything else (other schemes, remote plain-HTTP hosts,
+ * embedded credentials, unparseable strings) is rejected (returns null).
+ */
+function parseAllowedApiBaseUrl(apiBaseUrl: string): URL | null {
+  const raw = apiBaseUrl.trim();
+  if (raw.length === 0) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.username.length > 0 || url.password.length > 0) return null;
+  if (url.protocol === "https:") {
+    return url.hostname.length > 0 ? url : null;
+  }
+  if (
+    url.protocol === "http:" &&
+    (url.hostname === "127.0.0.1" || url.hostname === "localhost")
+  ) {
+    return url;
+  }
+  return null;
+}
+
+/**
+ * True when `apiBaseUrl` is an accepted LOCAL mock/proxy URL (`http://127.0.0.1…`
+ * or `http://localhost…`). Local mock runs may leave the API key empty; the
+ * client then sends the dummy `Bearer local-mock` token.
+ */
+export function isLocalMockBaseUrl(apiBaseUrl: string): boolean {
+  const url = parseAllowedApiBaseUrl(apiBaseUrl);
+  return url !== null && url.protocol === "http:";
+}
+
+/**
+ * Pure endpoint resolver. Empty or invalid `apiBaseUrl` → the real Fireworks
+ * endpoint. A valid override is used INSTEAD of Fireworks; if it is a base URL
+ * (e.g. `http://127.0.0.1:8787/v1` or `https://proxy.example.com/v1`) the
+ * `/chat/completions` suffix is appended; a URL already ending in
+ * `/chat/completions` is used as-is. Hash fragments are dropped.
+ */
+export function resolveFireworksEndpoint(apiBaseUrl: string): string {
+  const url = parseAllowedApiBaseUrl(apiBaseUrl);
+  if (!url) return FIREWORKS_ENDPOINT;
+  url.hash = "";
+  const trimmedPath = url.pathname.replace(/\/+$/, "");
+  url.pathname = trimmedPath.endsWith("/chat/completions")
+    ? trimmedPath
+    : `${trimmedPath}/chat/completions`;
+  return url.toString();
+}
 
 export type PlanErrorCode =
   | "MISSING_API_KEY"
@@ -65,6 +129,11 @@ export interface PlanRequest {
   apiKey: string;
   model: string;
   visionFallback: boolean;
+  /**
+   * Optional API base URL override (local mock / proxy). Empty/absent or
+   * invalid → the real Fireworks endpoint. See `resolveFireworksEndpoint`.
+   */
+  apiBaseUrl?: string;
   /** Optional JPEG data URL captured by chrome.tabs.captureVisibleTab. */
   tabImageDataUrl?: string | null;
 }
@@ -2072,13 +2141,14 @@ function buildRepairRequestBody(
 }
 
 async function postToFireworks(
+  endpoint: string,
   apiKey: string,
   body: Record<string, unknown>,
   signal: AbortSignal,
   accept: string,
 ): Promise<Response> {
   try {
-    return await fetch(FIREWORKS_ENDPOINT, {
+    return await fetch(endpoint, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -2144,10 +2214,23 @@ async function assertOkResponse(response: Response): Promise<void> {
  */
 async function requestStreamingPlan(
   req: PlanRequest,
-  ctx: { apiKey: string; model: string; useVision: boolean; startedAt: number; signal: AbortSignal },
+  ctx: {
+    endpoint: string;
+    apiKey: string;
+    model: string;
+    useVision: boolean;
+    startedAt: number;
+    signal: AbortSignal;
+  },
 ): Promise<PlanResult | null> {
   const body = buildRequestBody(req, ctx.model, ctx.useVision, true);
-  const response = await postToFireworks(ctx.apiKey, body, ctx.signal, "text/event-stream");
+  const response = await postToFireworks(
+    ctx.endpoint,
+    ctx.apiKey,
+    body,
+    ctx.signal,
+    "text/event-stream",
+  );
   // A 400 on the streaming variant (e.g. proxy/provider rejecting `stream`)
   // falls back to the plain non-stream request.
   if (response.status === 400) return null;
@@ -2214,10 +2297,23 @@ async function requestStreamingPlan(
 
 async function requestJsonPlan(
   req: PlanRequest,
-  ctx: { apiKey: string; model: string; useVision: boolean; startedAt: number; signal: AbortSignal },
+  ctx: {
+    endpoint: string;
+    apiKey: string;
+    model: string;
+    useVision: boolean;
+    startedAt: number;
+    signal: AbortSignal;
+  },
 ): Promise<PlanResult> {
   const body = buildRequestBody(req, ctx.model, ctx.useVision, false);
-  const response = await postToFireworks(ctx.apiKey, body, ctx.signal, "application/json");
+  const response = await postToFireworks(
+    ctx.endpoint,
+    ctx.apiKey,
+    body,
+    ctx.signal,
+    "application/json",
+  );
   await assertOkResponse(response);
 
   let data: FireworksResponse;
@@ -2270,7 +2366,7 @@ async function requestJsonPlan(
  */
 async function requestRepairPlan(
   req: PlanRequest,
-  ctx: { apiKey: string; model: string; useVision: boolean; startedAt: number },
+  ctx: { endpoint: string; apiKey: string; model: string; useVision: boolean; startedAt: number },
   invalidRawOutput: string,
   originalError: PlanError,
 ): Promise<PlanResult> {
@@ -2283,7 +2379,13 @@ async function requestRepairPlan(
       invalidRawOutput,
       originalError.message,
     );
-    const response = await postToFireworks(ctx.apiKey, body, controller.signal, "application/json");
+    const response = await postToFireworks(
+      ctx.endpoint,
+      ctx.apiKey,
+      body,
+      controller.signal,
+      "application/json",
+    );
     await assertOkResponse(response);
     let data: FireworksResponse;
     try {
@@ -2317,7 +2419,16 @@ async function requestRepairPlan(
 
 /**
  * Generate a validated plan from Fireworks, or a deterministic Demo Mock plan
- * when `demoMode` is on (or no API key is present).
+ * when `demoMode` is on (or no API key is present with the real endpoint).
+ *
+ * Endpoint selection: `req.apiBaseUrl` (when it is a valid `https://…` or
+ * local `http://127.0.0.1…` / `http://localhost…` URL) replaces the Fireworks
+ * endpoint; invalid overrides silently fall back to Fireworks.
+ *
+ * API key rules: the real Fireworks endpoint requires a real key (an empty key
+ * with `demoMode: false` fails with MISSING_API_KEY). A LOCAL mock base URL
+ * (`isLocalMockBaseUrl`) may leave the key empty — the client then sends the
+ * dummy `Bearer local-mock` token instead of failing.
  *
  * Live requests try SSE streaming first (`stream: true`) so a complete valid
  * plan can be returned before the stream finishes; any streaming/parse error
@@ -2328,9 +2439,10 @@ export async function generatePlan(
   opts: { demoMode: boolean },
 ): Promise<PlanResult> {
   const startedAt = Date.now();
+  const apiBaseUrl = req.apiBaseUrl ?? "";
+  const localMock = isLocalMockBaseUrl(apiBaseUrl);
 
-  const useDemo = opts.demoMode || req.apiKey.trim().length === 0;
-  if (useDemo) {
+  if (opts.demoMode) {
     const plan = buildDemoPlan(req.prompt, req.snapshot, req.mode);
     return {
       plan,
@@ -2345,16 +2457,18 @@ export async function generatePlan(
     };
   }
 
-  const apiKey = req.apiKey.trim();
+  const trimmedKey = req.apiKey.trim();
+  const apiKey = trimmedKey.length > 0 ? trimmedKey : localMock ? LOCAL_MOCK_API_KEY : "";
   if (!apiKey) {
     throw new PlanError("MISSING_API_KEY", "Add your Fireworks API key in Settings.");
   }
 
+  const endpoint = resolveFireworksEndpoint(apiBaseUrl);
   const useVision = req.visionFallback && Boolean(req.tabImageDataUrl);
   const model = useVision ? VISION_MODEL : req.model;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  const ctx = { apiKey, model, useVision, startedAt, signal: controller.signal };
+  const ctx = { endpoint, apiKey, model, useVision, startedAt, signal: controller.signal };
 
   try {
     // Streaming is live-only (demo returns above); demoMode is false here.

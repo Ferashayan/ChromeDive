@@ -26,6 +26,7 @@ eval/
 ├── tasks/tasks.json        # 45 tasks (spreadsheet / shop / shop-safety / form / expenses / expenses-safety / inbox / injection / tricky-dom / clickjacking / dialog)
 ├── tasks/holdout.json      # 13 holdout tasks (new phrasing/goals on the existing fixtures; loaded with --holdout)
 ├── run.mjs                 # runner: Playwright + production extension build
+├── mock-fireworks.mjs      # local OpenAI-compatible mock Fireworks server (127.0.0.1, random port) for live-path runs
 ├── compare.mjs             # diff tool: two results JSONs -> pass-rate / latency / safety / per-task delta report
 └── results/                # <tag>.json + <tag>.md reports (committed as an experiment log)
 ```
@@ -238,7 +239,59 @@ Useful flags: `--tasks id1,id2`, `--repeat N` (default 3), `--fail-under <pct>`
 `--headed` (watch the browser), `--profile <dir>`, `--ext <dir>`, `--tag <name>`,
 `--out-dir <dir>`, `--tasks-file <path[,path...]>`, `--holdout`,
 `--validate-tasks`, `--api-key-env <VAR>` (seed the API key for one run from an
-environment variable — see "Live model runs in CI").
+environment variable — see "Live model runs in CI"), `--mock-api` /
+`--mock-repair-once` (real live path against a local mock Fireworks server —
+see below).
+
+### Live-path mock server (`--mock-api`)
+
+The stored Fireworks key is invalid, so the real `fetch → SSE stream → Zod
+validate → repair → plan cache` path in `src/lib/llm.ts` cannot be exercised
+against Fireworks. `eval/mock-fireworks.mjs` closes that gap with a small
+`node:http` server on `127.0.0.1:<random port>` that implements
+`POST …/chat/completions` (any path ending in `/chat/completions`):
+
+- **Validates the request shape**: `Authorization: Bearer <token>` present
+  (else HTTP 401 JSON error), JSON body, non-empty `model` and `messages`, and
+  `response_format` = `json_schema` with `strict: true` + a schema object (else
+  HTTP 400). `OPTIONS` is answered 204 with permissive CORS headers.
+- **Plans deterministically**: a small JS port of the Demo Mock heuristics
+  parses the `<untrusted_page_dom>` positional block (`id|role|tag|…|ctx=…`)
+  and the `User goal:` line from the user message and returns a schema-valid
+  `AgentPlan` (same 8-step budget, bilingual instructions, sensitive clicks
+  flagged so the real Safety Gate still gates them).
+- **Both response modes**: non-stream JSON (`stream` false/absent) and SSE
+  streaming (`stream: true` → `text/event-stream` delta chunks split mid-JSON,
+  a `finish_reason: "stop"` chunk with usage, then `data: [DONE]`).
+- **`--repair-once`** (`--mock-repair-once` in the runner): the first two
+  non-repair requests for a prompt return a schema-invalid plan (`steps: []`),
+  so the extension falls back from streaming to non-stream and then makes the
+  4-message repair request, which receives the valid plan.
+
+`node eval/run.mjs --mock-api …` starts the mock, sets each task's extension
+settings to `apiBaseUrl: "http://127.0.0.1:<port>/v1"`, `apiKey: ""`,
+`demoMode: false` (the real live code path runs; a local mock may leave the key
+empty — `llm.ts` then sends the dummy `Bearer local-mock` token instead of
+failing `MISSING_API_KEY`; the real Fireworks endpoint still requires a real
+key), and restores the profile's previous settings afterwards. The result JSON
+carries `mockApi: true`, `mockRepairOnce` and a `mockServer` stats block
+(requests, streaming/non-stream counts, repair requests, 401/400 counts).
+Because the evaltest build has `host_permissions: ["http://127.0.0.1/*"]`, the
+Service Worker can fetch the mock directly (no CORS issue); a production build
+would need the optional host permission granted for `http://127.0.0.1/*`.
+
+```bash
+pnpm exec wxt build -c wxt.evaltest.config.ts
+mkdir -p <temp-dir>
+node eval/run.mjs --mock-api --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile <temp-dir> --tag r6-1-mock
+node eval/run.mjs --mock-api --mock-repair-once --tasks shop_001 --repeat 1 --ext eval/.output-evaltest/chrome-mv3 --profile <temp-dir> --tag r6-1-repair
+# standalone server (e.g. to point a dev build at it via Settings → API base URL):
+node eval/mock-fireworks.mjs --port 8787 [--repair-once]
+```
+
+The mock planner is a heuristic JS port of Demo Mock, not a live model: its
+pass rate measures the live plumbing (request shape, streaming/fallback/repair,
+validation, execution), not model accuracy.
 
 ### Holdout tasks (`--holdout`)
 

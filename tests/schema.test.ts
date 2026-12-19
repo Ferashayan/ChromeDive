@@ -340,6 +340,44 @@ describe("message contracts", () => {
     expect(SettingsSchema.safeParse(withoutField).success).toBe(false);
   });
 
+  it("defaults apiBaseUrl to empty and parses it tolerantly", () => {
+    expect(DEFAULT_SETTINGS.apiBaseUrl).toBe("");
+    // Stored settings written before the field existed keep the "" default.
+    expect(parseSettings({ apiKey: "fw_test", language: "ar" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiKey: "fw_test",
+      language: "ar",
+    });
+    expect(parseSettings({ apiBaseUrl: "http://127.0.0.1:8787/v1" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiBaseUrl: "http://127.0.0.1:8787/v1",
+    });
+    expect(parseSettings({ apiBaseUrl: "https://proxy.example.com/v1", apiKey: "fw_keep" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiBaseUrl: "https://proxy.example.com/v1",
+      apiKey: "fw_keep",
+    });
+    // Invalid values (wrong type / too long) fall back to "" without discarding other fields.
+    expect(parseSettings({ apiBaseUrl: 42, apiKey: "fw_keep" })).toEqual({
+      ...DEFAULT_SETTINGS,
+      apiKey: "fw_keep",
+    });
+    expect(parseSettings({ apiBaseUrl: "x".repeat(301), demoMode: false })).toEqual({
+      ...DEFAULT_SETTINGS,
+      demoMode: false,
+    });
+    expect(SettingsSchema.safeParse(DEFAULT_SETTINGS).success).toBe(true);
+    expect(
+      SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, apiBaseUrl: "http://localhost:8787/v1" }).success,
+    ).toBe(true);
+    expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, apiBaseUrl: "x".repeat(301) }).success).toBe(
+      false,
+    );
+    expect(SettingsSchema.safeParse({ ...DEFAULT_SETTINGS, apiBaseUrl: 123 }).success).toBe(false);
+    const { apiBaseUrl: _omit, ...withoutField } = DEFAULT_SETTINGS;
+    expect(SettingsSchema.safeParse(withoutField).success).toBe(false);
+  });
+
   it("TraceSchema accepts an optional cacheHit boolean (omitted by default)", () => {
     const base = {
       rawPlanJson: null,

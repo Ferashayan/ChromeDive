@@ -9,6 +9,7 @@ import {
   deserializePlanCache,
   generatePlan,
   hashDomSnapshot,
+  isLocalMockBaseUrl,
   serializePlanCache,
   type PlanResult,
 } from "@lib/llm";
@@ -636,7 +637,10 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   session.state = "PLANNING";
   broadcast();
 
-  const liveApi = !settings.demoMode && settings.apiKey.trim().length > 0;
+  // A local mock base URL may run live without an API key (dummy bearer token).
+  const liveApi =
+    !settings.demoMode &&
+    (settings.apiKey.trim().length > 0 || isLocalMockBaseUrl(settings.apiBaseUrl));
   let tabImageDataUrl: string | null = null;
   if (liveApi && settings.visionFallback) {
     const looksVisual = /canvas|icon|image|visual|screenshot|أيقونة|صورة|رسم/i.test(prompt);
@@ -680,6 +684,7 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
           mode,
           language: settings.language,
           apiKey: settings.apiKey,
+          apiBaseUrl: settings.apiBaseUrl,
           model: settings.model,
           visionFallback: settings.visionFallback,
           tabImageDataUrl,

@@ -47,6 +47,10 @@ export const EN = {
   apiKey: "Fireworks API key",
   apiKeyPlaceholder: "fw_…",
   apiKeyNote: "Stored only in chrome.storage.local on this device. Never synced, never bundled.",
+  apiBaseUrl: "API base URL (optional, for local mock / proxy)",
+  apiBaseUrlPlaceholder: "http://127.0.0.1:8787/v1",
+  apiBaseUrlNote:
+    "Only https:// or local http://127.0.0.1 / http://localhost URLs are accepted — anything else falls back to Fireworks. A local mock server may leave the API key empty (a dummy local-mock bearer is sent).",
   showKey: "Show",
   hideKey: "Hide",
   model: "Model",
@@ -217,6 +221,10 @@ export const AR: Record<UiKey, string> = {
   apiKey: "مفتاح Fireworks API",
   apiKeyPlaceholder: "fw_…",
   apiKeyNote: "يُحفظ فقط في chrome.storage.local على هذا الجهاز. لا يُزامَن ولا يُضمَّن في الكود.",
+  apiBaseUrl: "عنوان API الأساسي (اختياري، لخادم محلي تجريبي أو وسيط)",
+  apiBaseUrlPlaceholder: "http://127.0.0.1:8787/v1",
+  apiBaseUrlNote:
+    "تُقبل فقط عناوين https:// أو http://127.0.0.1 / http://localhost — أي عنوان آخر يعود إلى Fireworks. يمكن ترك مفتاح API فارغاً مع الخادم المحلي (يُرسل رمز local-mock وهمي).",
   showKey: "إظهار",
   hideKey: "إخفاء",
   model: "النموذج",

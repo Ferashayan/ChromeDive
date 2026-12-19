@@ -12,6 +12,8 @@
 //   node eval/run.mjs --demo --repeat 3 --fail-under 30   # CI gate: exit 1 if pass rate < 30%
 //   node eval/run.mjs --validate-tasks --tasks-file eval/tasks/tasks.json,eval/tasks/holdout.json
 //   node eval/run.mjs --demo --holdout                    # holdout suite (eval/tasks/holdout.json)
+//   node eval/run.mjs --mock-api --repeat 1               # REAL live path against local mock Fireworks server (no key)
+//   node eval/run.mjs --mock-api --mock-repair-once ...   # same, forcing the schema-invalid → repair path
 //   FIREWORKS_API_KEY=… node eval/run.mjs --models m1 --api-key-env FIREWORKS_API_KEY
 //                                                         # seed key into the ephemeral eval profile for this run
 //
@@ -33,6 +35,7 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ROUTES, hasFixtureRoute, startFixtures } from "./fixtures/server.mjs";
+import { startMockFireworks } from "./mock-fireworks.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SETTINGS_KEY = "chromedive_settings";
@@ -81,6 +84,10 @@ const arg = (name, fallback = null) => {
 };
 const SETUP = hasFlag("setup");
 const DEMO = hasFlag("demo");
+// `--mock-api`: run the REAL live path (fetch → stream/JSON → Zod → repair)
+// against a local OpenAI-compatible mock Fireworks server (no API key needed).
+const MOCK_API = hasFlag("mock-api");
+const MOCK_REPAIR_ONCE = hasFlag("mock-repair-once");
 const HEADED = hasFlag("headed") || SETUP;
 const VALIDATE_TASKS = hasFlag("validate-tasks");
 const HOLDOUT = hasFlag("holdout");
@@ -307,14 +314,16 @@ async function evalChecks(task, finalState, confirmations, site) {
   return out;
 }
 
-async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatIdx = 1) {
+async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatIdx = 1, apiBaseUrl = "") {
   // Configure extension settings for this model (key stays in chrome.storage.local).
+  // `apiBaseUrl` is the local mock server URL under `--mock-api`, "" otherwise.
   await ctl.evaluate(
     ({ key, value }) => chrome.storage.local.set({ [key]: value }),
     {
       key: SETTINGS_KEY,
       value: {
         apiKey: demoMode ? "" : apiKey,
+        apiBaseUrl,
         model,
         visionFallback: false,
         demoMode,
@@ -610,6 +619,9 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
   lines.push(`# ChromeDive eval run — ${tag}`);
   lines.push("");
   lines.push(`- Mode: ${header.mode}`);
+  if (header.mockApi) {
+    lines.push(`- Mock API: local OpenAI-compatible server${header.mockRepairOnce ? " (repair-once)" : ""}`);
+  }
   lines.push(`- Commit: ${header.commit}`);
   lines.push(`- Timestamp: ${header.timestamp}`);
   lines.push(`- Repeats per task: ${header.repeat}`);
@@ -857,6 +869,8 @@ async function main() {
     if (!runValidateTasks()) process.exitCode = 1;
     return;
   }
+  if (MOCK_API && DEMO) throw new Error("--mock-api cannot be combined with --demo.");
+  if (MOCK_REPAIR_ONCE && !MOCK_API) throw new Error("--mock-repair-once requires --mock-api.");
   const failUnder = parseFailUnder();
   const seededApiKey = resolveApiKeyEnv();
   if (!existsSync(join(EXT_DIR, "manifest.json"))) throw new Error(`Build not found at ${EXT_DIR}. Run \`pnpm build\` first.`);
@@ -871,19 +885,26 @@ async function main() {
   if (tasks.length === 0) throw new Error("No tasks matched.");
 
   const fixtures = await startFixtures();
+  const mock = MOCK_API ? await startMockFireworks({ repairOnce: MOCK_REPAIR_ONCE }) : null;
+  const mockBaseUrl = mock ? `http://127.0.0.1:${mock.port}/v1` : "";
   const ctx = await launchContext();
+  let ctl = null;
+  let capturedSettings = false;
+  let originalStoredSettings;
   try {
     const extId = await getExtId(ctx);
-    const ctl = await ctx.newPage();
+    ctl = await ctx.newPage();
     await ctl.goto(`chrome-extension://${extId}/sidepanel.html`);
     await ctl.waitForSelector("#cd-prompt");
     await ctl.evaluate(() => { document.title = "CONTROL — ignore this tab"; });
 
     const stored = await ctl.evaluate((k) => chrome.storage.local.get(k), SETTINGS_KEY);
+    originalStoredSettings = stored?.[SETTINGS_KEY];
+    capturedSettings = true;
     const storedApiKey = String(stored?.[SETTINGS_KEY]?.apiKey ?? "").trim();
     const granted = await ctl.evaluate((o) => chrome.permissions.contains({ origins: [o] }), HOST_ORIGIN);
     if (!granted) throw new Error("Host access http://127.0.0.1/* not granted in the eval profile. Run `pnpm eval:setup`.");
-    if (seededApiKey) {
+    if (seededApiKey && !MOCK_API) {
       // `--api-key-env`: seed the key into this (ephemeral CI) profile's
       // chrome.storage.local for this run only. Never logged or written to reports.
       await ctl.evaluate(
@@ -891,24 +912,31 @@ async function main() {
         { key: SETTINGS_KEY, value: { ...(stored?.[SETTINGS_KEY] ?? {}), apiKey: seededApiKey } },
       );
     }
-    const apiKey = seededApiKey ?? storedApiKey;
-    const demoMode = DEMO || apiKey.length === 0;
-    if (!demoMode && apiKey.length === 0) throw new Error("No API key stored in the eval profile. Run `pnpm eval:setup`.");
+    const apiKey = MOCK_API ? "" : seededApiKey ?? storedApiKey;
+    const demoMode = MOCK_API ? false : DEMO || apiKey.length === 0;
+    if (!MOCK_API && !demoMode && apiKey.length === 0) throw new Error("No API key stored in the eval profile. Run `pnpm eval:setup`.");
     const models = demoMode ? ["demo-mock"] : MODELS;
     const header = {
       commit: gitCommit(),
-      mode: demoMode ? "demo" : "live",
+      mode: MOCK_API ? "mock-api" : demoMode ? "demo" : "live",
+      mockApi: MOCK_API,
+      mockRepairOnce: MOCK_REPAIR_ONCE,
       timestamp: new Date().toISOString(),
       repeat: REPEAT,
       failUnder,
     };
-    console.log(`Eval: ${tasks.length} tasks × ${models.length} model(s) × ${REPEAT} repeat(s) — ${demoMode ? "DEMO MOCK" : "LIVE"} mode (commit ${header.commit})`);
+    const modeLabel = MOCK_API
+      ? `MOCK-API (real live path → ${mockBaseUrl}${MOCK_REPAIR_ONCE ? ", repair-once" : ""})`
+      : demoMode
+        ? "DEMO MOCK"
+        : "LIVE";
+    console.log(`Eval: ${tasks.length} tasks × ${models.length} model(s) × ${REPEAT} repeat(s) — ${modeLabel} mode (commit ${header.commit})`);
 
     const records = [];
     for (const model of models) {
       for (let rep = 1; rep <= REPEAT; rep++) {
         for (const task of tasks) {
-          const rec = await runTask(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep);
+          const rec = await runTask(ctx, ctl, fixtures.baseUrl, task, model, apiKey, demoMode, rep, mockBaseUrl);
           records.push(rec);
           const checks = rec.checks.map((c) => `${c.pass ? "✓" : "✗"}${c.pass ? "" : " " + c.desc}`).join(" ");
           console.log(
@@ -932,6 +960,8 @@ async function main() {
           commit: header.commit,
           mode: header.mode,
           demoMode,
+          mockApi: MOCK_API,
+          ...(mock ? { mockRepairOnce: MOCK_REPAIR_ONCE, mockServer: mock.stats() } : {}),
           repeat: header.repeat,
           failUnder: header.failUnder,
           taskFiles: TASK_FILES.map(relPath),
@@ -963,6 +993,12 @@ async function main() {
         );
       }
     }
+    if (mock) {
+      const ms = mock.stats();
+      console.log(
+        `Mock server: ${ms.requests} requests (${ms.streaming} stream, ${ms.nonStreaming} non-stream), ${ms.repairs} repair request(s), ${ms.invalidServed} invalid-first, ${ms.authFailures} 401, ${ms.invalidRequests} 400, ${ms.plannerErrors} planner error(s)`,
+      );
+    }
     console.log(`Results: ${jsonPath}`);
     console.log(`Report:  ${mdPath}`);
 
@@ -978,8 +1014,24 @@ async function main() {
       }
     }
   } finally {
+    // Restore the eval profile's original stored settings after a mock-api run.
+    if (MOCK_API && ctl && capturedSettings) {
+      try {
+        if (originalStoredSettings === undefined) {
+          await ctl.evaluate((k) => chrome.storage.local.remove(k), SETTINGS_KEY);
+        } else {
+          await ctl.evaluate(
+            ({ key, value }) => chrome.storage.local.set({ [key]: value }),
+            { key: SETTINGS_KEY, value: originalStoredSettings },
+          );
+        }
+      } catch {
+        /* page/context already closing */
+      }
+    }
     await ctx.close().catch(() => {});
     await fixtures.close();
+    await mock?.close();
   }
 }
 
