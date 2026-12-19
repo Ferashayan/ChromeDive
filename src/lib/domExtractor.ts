@@ -46,6 +46,12 @@ const registry = new Map<number, WeakRef<HTMLElement>>();
 const idByElement = new WeakMap<HTMLElement, number>();
 let nextElementId = 1;
 let lastSignatureById = new Map<number, string>();
+let snapshotGeneration = 0;
+
+/** Monotonic counter bumped whenever a new snapshot state is produced. */
+export function getSnapshotGeneration(): number {
+  return snapshotGeneration;
+}
 
 function getOrAssignId(el: HTMLElement): number {
   let id = idByElement.get(el);
@@ -74,6 +80,7 @@ export function resetDomRegistry(): void {
   registry.clear();
   lastSignatureById = new Map();
   nextElementId = 1;
+  snapshotGeneration = 0;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -85,11 +92,88 @@ export function truncate(value: string, max: number): string {
   return collapsed.length > max ? `${collapsed.slice(0, max - 1)}…` : collapsed;
 }
 
-export function isInsideOverlay(el: Element): boolean {
-  return el.closest(OVERLAY_HOST_TAG) !== null;
+/** Parent in the composed tree: crosses open shadow-root boundaries via the host. */
+export function composedParentElement(el: Element): Element | null {
+  if (el.parentElement) return el.parentElement;
+  const root = el.getRootNode();
+  if (typeof ShadowRoot !== "undefined" && root instanceof ShadowRoot) return root.host;
+  return null;
 }
 
-export function isElementVisible(el: HTMLElement): boolean {
+/** `closest()` that also walks up through open shadow-root hosts. */
+export function composedClosest(el: Element, selector: string): Element | null {
+  let current: Element | null = el;
+  while (current) {
+    if (current.matches(selector)) return current;
+    current = composedParentElement(current);
+  }
+  return null;
+}
+
+export function isInsideOverlay(el: Element): boolean {
+  if (el.tagName.toLowerCase() === OVERLAY_HOST_TAG) return true;
+  return composedClosest(el, OVERLAY_HOST_TAG) !== null;
+}
+
+/** Visibility-relevant traits of a single ancestor element. */
+export interface AncestorVisibilityDescriptor {
+  ariaHidden: boolean;
+  inert: boolean;
+  opacityZero: boolean;
+  visibility: string;
+}
+
+/**
+ * Pure decision helper: true when any ancestor makes the element invisible
+ * (aria-hidden="true", inert, computed opacity 0, or visibility hidden/collapse).
+ * Note: opacity is multiplicative, so an opacity-0 ancestor hides descendants
+ * regardless of the descendant's own opacity. Offscreen ancestors are NOT
+ * considered hidden — scroll steps rely on elements outside the viewport.
+ *
+ * `opacityZero` is set only for a transparent ancestor that is ALSO
+ * non-hit-testable (pointer-events: none). A transparent ancestor that still
+ * receives pointer events is a hidden-but-clickable control (the classic
+ * opacity:0 injection / clickjacking vector): it stays in the snapshot so the
+ * deterministic Safety Gate can still pause on it, and so hidden dangerous
+ * controls are never silently promoted to "invisible to the agent".
+ */
+export function shouldSkipHiddenAncestor(
+  descriptors: readonly AncestorVisibilityDescriptor[],
+): boolean {
+  for (const d of descriptors) {
+    if (d.ariaHidden || d.inert || d.opacityZero) return true;
+    if (d.visibility === "hidden" || d.visibility === "collapse") return true;
+  }
+  return false;
+}
+
+type AncestorDescriptorCache = WeakMap<Element, AncestorVisibilityDescriptor>;
+
+function describeAncestor(el: Element, cache?: AncestorDescriptorCache): AncestorVisibilityDescriptor {
+  const cached = cache?.get(el);
+  if (cached) return cached;
+  const style = window.getComputedStyle(el);
+  const descriptor: AncestorVisibilityDescriptor = {
+    ariaHidden: el.getAttribute("aria-hidden") === "true",
+    inert: el.hasAttribute("inert"),
+    opacityZero: Number.parseFloat(style.opacity) === 0 && style.pointerEvents === "none",
+    visibility: style.visibility,
+  };
+  cache?.set(el, descriptor);
+  return descriptor;
+}
+
+function isHiddenByAncestors(el: Element, cache?: AncestorDescriptorCache): boolean {
+  const descriptors: AncestorVisibilityDescriptor[] = [];
+  let parent = composedParentElement(el);
+  while (parent) {
+    descriptors.push(describeAncestor(parent, cache));
+    parent = composedParentElement(parent);
+  }
+  return shouldSkipHiddenAncestor(descriptors);
+}
+
+export function isElementVisible(el: HTMLElement, ancestorCache?: AncestorDescriptorCache): boolean {
   if (!el.isConnected) return false;
   if (isInsideOverlay(el)) return false;
   if (el.hidden) return false;
@@ -99,6 +183,7 @@ export function isElementVisible(el: HTMLElement): boolean {
   if (style.display === "none") return false;
   if (style.visibility === "hidden" || style.visibility === "collapse") return false;
   if (Number.parseFloat(style.opacity) === 0) return false;
+  if (isHiddenByAncestors(el, ancestorCache)) return false;
   return true;
 }
 
@@ -187,7 +272,8 @@ export function extractElementMeta(el: HTMLElement): ElementMeta {
     style.display === "none" ||
     style.visibility === "hidden" ||
     rect.width === 0 ||
-    rect.height === 0;
+    rect.height === 0 ||
+    isHiddenByAncestors(el);
   const disabled =
     ("disabled" in el && Boolean((el as { disabled?: boolean }).disabled)) ||
     el.getAttribute("aria-disabled") === "true";
@@ -230,7 +316,7 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
     if (labelledBy) {
       labelSource = labelledBy
         .split(/\s+/)
-        .map((id) => document.getElementById(id)?.innerText ?? "")
+        .map((id) => getElementByIdInScope(el, id)?.innerText ?? "")
         .join(" ")
         .trim();
     }
@@ -282,9 +368,21 @@ function toSnapshot(el: HTMLElement, id: number): DomElementSnapshot {
   return snapshot;
 }
 
+/** Resolve an id within the element's own tree (document or shadow root). */
+function getElementByIdInScope(el: Element, id: string): HTMLElement | null {
+  const root = el.getRootNode();
+  if (root instanceof ShadowRoot || root instanceof Document) {
+    return root.getElementById(id) as HTMLElement | null;
+  }
+  return null;
+}
+
 /** Short disambiguating context: nearest enclosing section/form heading, legend, or aria-label. */
 function nearbyContext(el: HTMLElement): string {
-  const container = el.closest("form, section, fieldset, dialog, [role='dialog'], [role='group']");
+  const container = composedClosest(
+    el,
+    "form, section, fieldset, dialog, [role='dialog'], [role='group']",
+  );
   if (!container) return "";
   const heading = container.querySelector("h1, h2, h3, h4, legend, [aria-label]");
   const raw =
@@ -337,12 +435,25 @@ export function shouldSkipNestedInteractive(tag: string, hasInteractiveAncestor:
 }
 
 function hasInteractiveAncestor(el: HTMLElement): boolean {
-  let parent = el.parentElement;
+  let parent = composedParentElement(el);
   while (parent) {
     if (parent.matches(INTERACTIVE_SELECTOR)) return true;
-    parent = parent.parentElement;
+    parent = composedParentElement(parent);
   }
   return false;
+}
+
+/**
+ * Collect interactive elements from the document AND every open shadow root.
+ * The overlay host is skipped entirely (its internal UI is never page content).
+ */
+function collectInteractives(root: Document | ShadowRoot, out: HTMLElement[]): void {
+  for (const el of root.querySelectorAll<HTMLElement>("*")) {
+    if (el.tagName.toLowerCase() === OVERLAY_HOST_TAG) continue;
+    if (el.matches(INTERACTIVE_SELECTOR)) out.push(el);
+    const shadow = el.shadowRoot;
+    if (shadow) collectInteractives(shadow, out);
+  }
 }
 
 function buildSnapshots(): {
@@ -351,9 +462,12 @@ function buildSnapshots(): {
 } {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
+  const all: HTMLElement[] = [];
+  collectInteractives(document, all);
+  const ancestorCache: AncestorDescriptorCache = new WeakMap();
   const candidates: HTMLElement[] = [];
-  for (const el of document.querySelectorAll<HTMLElement>(INTERACTIVE_SELECTOR)) {
-    if (!isElementVisible(el)) continue;
+  for (const el of all) {
+    if (!isElementVisible(el, ancestorCache)) continue;
     if (shouldSkipNestedInteractive(el.tagName, hasInteractiveAncestor(el))) continue;
     candidates.push(el);
   }
@@ -381,13 +495,15 @@ function basePayload(): Omit<DomSnapshotPayload, "elements" | "isDelta"> {
       scrollX: Math.round(window.scrollX),
       scrollY: Math.round(window.scrollY),
     },
+    snapshotGen: snapshotGeneration,
   };
 }
 
-/** Full snapshot (isDelta: false). Resets delta baseline. */
+/** Full snapshot (isDelta: false). Resets delta baseline and bumps generation. */
 export function extractFullSnapshot(): DomSnapshotPayload {
   const { snapshots, signatureById } = buildSnapshots();
   lastSignatureById = signatureById;
+  snapshotGeneration += 1;
   return { ...basePayload(), elements: snapshots, isDelta: false };
 }
 
@@ -416,6 +532,7 @@ export function extractDeltaSnapshot(): DomSnapshotPayload | null {
   lastSignatureById = signatureById;
   if (added.length === 0 && changed.length === 0 && removedIds.length === 0) return null;
 
+  snapshotGeneration += 1;
   return {
     ...basePayload(),
     elements: [...added, ...changed].slice(0, 60),

@@ -85,6 +85,8 @@ export const DomSnapshotPayloadSchema = z.strictObject({
   elements: z.array(DomElementSnapshotSchema).max(120),
   isDelta: z.boolean(),
   removedIds: z.array(z.number().int().positive()).optional(),
+  /** Monotonic snapshot generation; bumped on every full snapshot / emitted delta. */
+  snapshotGen: z.number().int().nonnegative().optional(),
 });
 export type DomSnapshotPayload = z.infer<typeof DomSnapshotPayloadSchema>;
 

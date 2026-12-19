@@ -6,6 +6,7 @@ import { defineContentScript } from "wxt/utils/define-content-script";
 import {
   extractElementMeta,
   extractFullSnapshot,
+  getSnapshotGeneration,
   resolveElement,
   setDeltaTracking,
 } from "@lib/domExtractor";
@@ -52,14 +53,16 @@ async function handleMessage(raw: unknown): Promise<unknown> {
     }
 
     case "RESOLVE_TARGET": {
+      const snapshotGen = getSnapshotGeneration();
       const el = resolveElement(msg.targetId);
       if (!el) {
-        return { ok: true, resolution: { exists: false, connected: false }, meta: null };
+        return { ok: true, resolution: { exists: false, connected: false }, meta: null, snapshotGen };
       }
       return {
         ok: true,
         resolution: { exists: true, connected: el.isConnected },
         meta: extractElementMeta(el),
+        snapshotGen,
       };
     }
 
