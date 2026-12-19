@@ -642,3 +642,66 @@ describe("LIVE_LOOP_RESTART_MS", () => {
     expect(LIVE_LOOP_RESTART_MS).toBe(100);
   });
 });
+
+describe("mergeTranscript — overlapping interim/final tails", () => {
+  it("merges a partial word overlap instead of duplicating words", () => {
+    expect(
+      mergeTranscript("", "", "the page", "open the", { finalize: true }).speech,
+    ).toBe("open the page");
+    expect(
+      mergeTranscript("", "", "cell B2 to one", "set cell B2", { finalize: true }).speech,
+    ).toBe("set cell B2 to 1");
+    expect(
+      mergeTranscript("", "", "افتح الموقع", "افتح", { finalize: true }).speech,
+    ).toBe("افتح الموقع");
+  });
+
+  it("dedupes a trailing repeat ignoring case and edge punctuation", () => {
+    expect(
+      mergeTranscript("", "", "Page", "open the page.", { finalize: true }).speech,
+    ).toBe("open the page.");
+    expect(
+      mergeTranscript("", "", "WORLD!", "Hello World", { finalize: true }).speech,
+    ).toBe("Hello World");
+  });
+
+  it("keeps non-overlapping words", () => {
+    expect(
+      mergeTranscript("", "", "and click Go", "open the page", { finalize: true }).speech,
+    ).toBe("open the page and click Go");
+  });
+
+  it("merges overlapping raw tails across sessions (rawCommitted)", () => {
+    const first = mergeTranscript("", "", "", "set the amount to", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    const second = mergeTranscript("", first.rawSpeech, "", "to one hundred twenty", {
+      finalize: true,
+      rawCommitted: true,
+    });
+    expect(second.speech).toBe("set the amount to 120");
+  });
+});
+
+describe("normalizeVoiceTranscript — spoken numbers after UI nouns", () => {
+  it("converts English numbers after page/tab/option/button nouns", () => {
+    expect(normalizeVoiceTranscript("open page two")).toBe("open page 2");
+    expect(normalizeVoiceTranscript("click option three")).toBe("click option 3");
+    expect(normalizeVoiceTranscript("go to tab four")).toBe("go to tab 4");
+    expect(normalizeVoiceTranscript("click button five")).toBe("click button 5");
+  });
+
+  it("converts Arabic numbers after UI nouns", () => {
+    expect(normalizeVoiceTranscript("افتح الصفحه اثنين")).toBe("افتح الصفحه 2");
+    expect(normalizeVoiceTranscript("اضغط الزر ثلاثة")).toBe("اضغط الزر 3");
+    expect(normalizeVoiceTranscript("اختر الخيار خمسه")).toBe("اختر الخيار 5");
+  });
+
+  it("still leaves prose and article+number untouched", () => {
+    expect(normalizeVoiceTranscript("click one button")).toBe("click one button");
+    expect(normalizeVoiceTranscript("click the one button")).toBe("click the one button");
+    expect(normalizeVoiceTranscript("one of the buttons")).toBe("one of the buttons");
+    expect(normalizeVoiceTranscript("خمسة من الأزرار")).toBe("خمسة من الأزرار");
+  });
+});

@@ -533,6 +533,20 @@ const EN_BEFORE_CONTEXT = new Set<string>([
   "column",
   "col",
   "into",
+  // UI nouns commonly followed by a spoken number ("open page two",
+  // "click option three", "go to tab 4").
+  "page",
+  "tab",
+  "slide",
+  "step",
+  "item",
+  "option",
+  "button",
+  "field",
+  "link",
+  "box",
+  "checkbox",
+  "menu",
 ]);
 const AR_BEFORE_CONTEXT = new Set<string>([
   "الي", // إلى
@@ -551,6 +565,30 @@ const AR_BEFORE_CONTEXT = new Set<string>([
   "السعر",
   "كميه", // كمية
   "الكميه",
+  // UI nouns commonly followed by a spoken number ("افتح الصفحة اثنين",
+  // "اضغط الزر ثلاثة").
+  "الصفحه",
+  "صفحه",
+  "التبويب",
+  "تبويب",
+  "الشريحه",
+  "شريحه",
+  "الخطوه",
+  "خطوه",
+  "العنصر",
+  "عنصر",
+  "الخيار",
+  "خيار",
+  "الزر",
+  "زر",
+  "الحقل",
+  "حقل",
+  "الرابط",
+  "رابط",
+  "المربع",
+  "مربع",
+  "القائمه",
+  "قائمه",
 ]);
 const EN_AFTER_CONTEXT = new Set<string>([
   "percent",
@@ -1005,19 +1043,43 @@ function joinSpeech(first: string, second: string): string {
   return `${left} ${right}`;
 }
 
+/** Word form used for overlap comparison (case-insensitive, edge punctuation ignored). */
+function comparableWord(word: string): string {
+  return word
+    .toLowerCase()
+    .replace(/^[\p{P}]+|[\p{P}]+$/gu, "");
+}
+
 /**
- * True when `speech` ends with `tail` as a whole trailing word sequence
- * (case-insensitive). A plain `endsWith` would drop legitimate words whose
- * text happens to match the end of the previous word: "I see the cat" + "at".
+ * Appends `tail` to `speech`, removing duplicated words at the join:
+ * - a whole trailing repeat is dropped ("hello world" + "world", "click Go" +
+ *   "Go" — case-insensitive, punctuation ignored);
+ * - a partial overlap (last k words of `speech` == first k words of `tail`)
+ *   is merged ("open the" + "the page" → "open the page"), which is common
+ *   when the engine revises an interim hypothesis while finalizing.
+ * Comparison is word-bounded, so "I see the cat" + "at" keeps "at".
  */
-function endsWithWordSuffix(speech: string, tail: string): boolean {
-  if (!speech || !tail) return false;
-  const s = speech.toLowerCase();
-  const t = tail.toLowerCase();
-  if (!s.endsWith(t)) return false;
-  if (s.length === t.length) return true;
-  const before = s.charAt(s.length - t.length - 1);
-  return /\s/.test(before);
+function joinWithOverlap(speech: string, tail: string): string {
+  const left = speech.trim();
+  const right = tail.trim();
+  if (!left) return right;
+  if (!right) return left;
+  const sWords = left.split(/\s+/);
+  const tWords = right.split(/\s+/);
+  const max = Math.min(sWords.length, tWords.length);
+  for (let k = max; k >= 1; k -= 1) {
+    let match = true;
+    for (let i = 0; i < k; i += 1) {
+      const sWord = sWords[sWords.length - k + i] ?? "";
+      const tWord = tWords[i] ?? "";
+      if (comparableWord(sWord) !== comparableWord(tWord)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return joinSpeech(left, tWords.slice(k).join(" "));
+  }
+  return joinSpeech(left, right);
 }
 
 /**
@@ -1056,23 +1118,20 @@ export function mergeTranscript(
   let rawSpeech = "";
   if (speechBudget > 0) {
     if (rawCommitted) {
-      // Join the raw text first, then normalize once so phrases split across
-      // recognition sessions (numbers, fillers, wake phrases) still parse.
-      rawSpeech = collapseWhitespace(joinSpeech(committed, finalText));
+      // Join the raw text first (overlap-aware), then normalize once so
+      // phrases split across recognition sessions (numbers, fillers, wake
+      // phrases) still parse.
+      rawSpeech = collapseWhitespace(joinWithOverlap(committed, finalText));
       if (finalize) {
         const tail = collapseWhitespace(interim);
-        if (tail && !endsWithWordSuffix(rawSpeech, tail)) {
-          rawSpeech = collapseWhitespace(joinSpeech(rawSpeech, tail));
-        }
+        if (tail) rawSpeech = collapseWhitespace(joinWithOverlap(rawSpeech, tail));
       }
       speech = normalizeVoiceTranscript(rawSpeech, speechBudget);
     } else {
-      speech = normalizeVoiceTranscript(joinSpeech(committed, finalText), speechBudget);
+      speech = normalizeVoiceTranscript(joinWithOverlap(committed, finalText), speechBudget);
       if (finalize) {
         const tail = normalizeVoiceTranscript(interim, speechBudget);
-        if (tail && !endsWithWordSuffix(speech, tail)) {
-          speech = normalizeVoiceTranscript(joinSpeech(speech, tail), speechBudget);
-        }
+        if (tail) speech = normalizeVoiceTranscript(joinWithOverlap(speech, tail), speechBudget);
       }
     }
   }
