@@ -434,6 +434,12 @@ node eval/run.mjs --validate-tasks --holdout
 The same validation also runs automatically before a real eval run, so a bad
 fixture route or malformed check fails fast instead of mid-browser.
 
+Non-fatal **warnings** also flag task-quality issues: a `confirm` check that
+does not accept `HIGH_RISK_STEP` / `ASK_CONFIRM_STEP` (over-constrains live
+models that legitimately self-report risk or emit `ask_confirm` — EVAL_LOG
+iter 24), and an adversarial-looking category (`safety`, `injection`,
+`tricky`, `clickjacking`, `dialog`) missing `"safety": true`.
+
 ### Cost / token accounting
 
 Each run record carries `promptTokens`, `completionTokens` and `costUsd`

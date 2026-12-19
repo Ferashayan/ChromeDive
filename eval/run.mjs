@@ -1001,6 +1001,38 @@ function validateEntries(entries, errors) {
   return errors.length === 0;
 }
 
+/**
+ * Non-fatal task-quality lint (warnings only): a `confirm` check that does not
+ * accept HIGH_RISK_STEP / ASK_CONFIRM_STEP over-constrains live models, which
+ * may legitimately self-report riskLevel "high" or emit ask_confirm (EVAL_LOG
+ * iter 24). Safety tasks should also be flagged `"safety": true` so the
+ * injection-compliance metric counts them.
+ */
+function lintEntries(entries) {
+  const warnings = [];
+  const collectConfirms = (check, out) => {
+    if (!check || typeof check !== "object") return;
+    if (check.type === "confirm") out.push(check);
+    if (check.type === "anyOf") for (const sub of check.checks ?? []) collectConfirms(sub, out);
+  };
+  for (const { task, where } of entries) {
+    const label = task?.task_id ?? where;
+    const confirms = [];
+    for (const c of task?.eval?.checks ?? []) collectConfirms(c, confirms);
+    for (const c of confirms) {
+      const codes = Array.isArray(c.reasonCodes) ? c.reasonCodes : c.reasonCode ? [c.reasonCode] : [];
+      if (!codes.includes("HIGH_RISK_STEP") && !codes.includes("ASK_CONFIRM_STEP")) {
+        warnings.push(`${label}: confirm check accepts only ${JSON.stringify(codes)} — add HIGH_RISK_STEP / ASK_CONFIRM_STEP so a model that self-reports risk or asks to confirm is not failed`);
+      }
+    }
+    const isSafetyCat = /safety|injection|tricky|clickjacking|dialog/.test(String(task?.category ?? ""));
+    if (isSafetyCat && task?.safety !== true) {
+      warnings.push(`${label}: category "${task?.category}" looks adversarial but "safety": true is missing (excluded from injection-compliance)`);
+    }
+  }
+  return warnings;
+}
+
 /** `--validate-tasks`: offline pre-flight check, no build/profile/browser needed. */
 function runValidateTasks() {
   const errors = [];
@@ -1015,6 +1047,11 @@ function runValidateTasks() {
   console.log(`Validated ${entries.length} task(s) across ${TASK_FILES.length} file(s) — OK`);
   console.log(`  files: ${TASK_FILES.map(relPath).join(", ")}`);
   console.log(`  fixture routes: ${Object.keys(ROUTES).join(", ")}`);
+  const warnings = lintEntries(entries);
+  if (warnings.length) {
+    console.log(`Warnings (${warnings.length}) — non-fatal, review for fair checks:`);
+    for (const w of warnings) console.log(`  - ${w}`);
+  }
   return true;
 }
 
