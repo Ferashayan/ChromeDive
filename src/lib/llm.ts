@@ -121,6 +121,14 @@ export function hashDomSnapshot(snapshot: DomSnapshotPayload): string {
   return simpleStringHash(JSON.stringify(compactDomForPrompt(snapshot)));
 }
 
+/**
+ * Version of the prompt templates produced by `buildSystemPrompt` /
+ * `buildUserPrompt` (plus the few-shot examples they embed). Bump this string
+ * whenever those builders change in a way that could alter model output, so
+ * cached plans from the previous prompt are never reused by a new build.
+ */
+export const PROMPT_VERSION = "p3";
+
 export interface PlanCacheKeyInput {
   url: string;
   prompt: string;
@@ -128,18 +136,28 @@ export interface PlanCacheKeyInput {
   model: string;
   demoMode: boolean;
   domHash: string;
+  /** Active instruction language — the system prompt differs per language. */
+  language?: Language;
+  /** Prompt template version; defaults to the current `PROMPT_VERSION`. */
+  promptVersion?: string;
 }
 
-/** Deterministic cache key: identical inputs always produce the same key. */
+/**
+ * Deterministic cache key: identical inputs always produce the same key.
+ * JSON-encoded as an array so field boundaries are unambiguous (a NUL or
+ * quote inside a URL/prompt can never forge a different tuple's key).
+ */
 export function buildPlanCacheKey(input: PlanCacheKeyInput): string {
-  return [
+  return JSON.stringify([
+    input.promptVersion ?? PROMPT_VERSION,
+    input.language ?? "en",
     input.url,
     input.prompt,
     input.mode,
     input.model,
     input.demoMode ? "demo" : "live",
     input.domHash,
-  ].join("\u0000");
+  ]);
 }
 
 export const PLAN_CACHE_TTL_MS = 60_000;

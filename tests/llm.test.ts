@@ -3,6 +3,7 @@ import {
   PLAN_CACHE_MAX_ENTRIES,
   PLAN_CACHE_STORAGE_KEY,
   PLAN_CACHE_TTL_MS,
+  PROMPT_VERSION,
   PlanCache,
   PlanError,
   MAX_STEPS,
@@ -1536,10 +1537,67 @@ describe("buildPlanCacheKey", () => {
       { ...base, model: "model-b" },
       { ...base, demoMode: true },
       { ...base, domHash: "fedcba9876543210" },
+      { ...base, language: "ar" as const },
+      { ...base, promptVersion: "p0" },
     ];
     for (const variant of variants) {
       expect(buildPlanCacheKey(variant)).not.toBe(buildPlanCacheKey(base));
     }
+  });
+
+  it("includes language: en and ar never share a cache key", () => {
+    const en = buildPlanCacheKey({ ...base, language: "en" });
+    const ar = buildPlanCacheKey({ ...base, language: "ar" });
+    expect(en).not.toBe(ar);
+    // Same language → same key.
+    expect(buildPlanCacheKey({ ...base, language: "ar" })).toBe(ar);
+    // The system prompt really differs by language, so the split is required.
+    expect(buildSystemPrompt("act", "en")).not.toBe(buildSystemPrompt("act", "ar"));
+    // Omitting language defaults to "en" (back-compat with old callers).
+    expect(buildPlanCacheKey({ ...base })).toBe(en);
+  });
+
+  it("includes promptVersion: a template bump invalidates every cached key", () => {
+    const v3 = buildPlanCacheKey({ ...base, promptVersion: "p3" });
+    const v4 = buildPlanCacheKey({ ...base, promptVersion: "p4" });
+    expect(v3).not.toBe(v4);
+    // Omitting promptVersion uses the current PROMPT_VERSION constant.
+    expect(PROMPT_VERSION).toBe("p3");
+    expect(buildPlanCacheKey({ ...base })).toBe(v3);
+    expect(buildPlanCacheKey({ ...base, promptVersion: PROMPT_VERSION })).toBe(v3);
+    // Different language + different version both change the key.
+    expect(buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p4" })).not.toBe(
+      buildPlanCacheKey({ ...base, language: "ar", promptVersion: "p3" }),
+    );
+  });
+
+  it("does not collide across field boundaries (ambiguous delimiters)", () => {
+    const a = buildPlanCacheKey({ ...base, url: "a", prompt: "b\u0000c" });
+    const b = buildPlanCacheKey({ ...base, url: "a\u0000b", prompt: "c" });
+    expect(a).not.toBe(b);
+  });
+
+  it("PlanCache treats en/ar and prompt versions as separate entries", () => {
+    const plan = buildDemoPlan("Add to cart", snapshot, "act");
+    const value: CachedPlan = {
+      plan,
+      rawJson: JSON.stringify(plan),
+      model: "demo-mock",
+      demo: true,
+      usedVisionFallback: false,
+      promptTokens: null,
+      completionTokens: null,
+    };
+    const cache = new PlanCache({ now: () => 1_000 });
+    const enKey = buildPlanCacheKey({ ...base, language: "en" });
+    const arKey = buildPlanCacheKey({ ...base, language: "ar" });
+    const nextVersionKey = buildPlanCacheKey({ ...base, promptVersion: "p4" });
+    cache.set(enKey, value);
+    expect(cache.get(enKey)).not.toBeNull();
+    expect(cache.get(arKey)).toBeNull();
+    expect(cache.get(nextVersionKey)).toBeNull();
+    // Identical inputs hit within the TTL.
+    expect(cache.get(buildPlanCacheKey({ ...base, language: "en" }))).not.toBeNull();
   });
 });
 

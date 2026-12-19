@@ -2,6 +2,7 @@ import { browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import {
   PLAN_CACHE_STORAGE_KEY,
+  PROMPT_VERSION,
   PlanCache,
   PlanError,
   buildPlanCacheKey,
@@ -122,8 +123,9 @@ let session: Session = createEmptySession();
 /** Monotonic token; bumped on every new run / cancel to invalidate stale async flows. */
 let runToken = 0;
 /**
- * Fast-act plan cache: TTL 60 s, max 8 entries, keyed by (url, prompt, mode,
- * model, demoMode, DOM signature). A hit skips the Fireworks call; every cached
+ * Fast-act plan cache: TTL 60 s, max 8 entries, keyed by (prompt version,
+ * language, url, prompt, mode, model, demoMode, DOM signature). A hit skips
+ * the Fireworks call; every cached
  * step still passes the deterministic Safety Gate against live element metadata
  * before execution. A debounced snapshot is mirrored into
  * `chrome.storage.session` (never `local`) so hits survive the MV3 service
@@ -657,6 +659,8 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
           model: settings.model,
           demoMode: settings.demoMode,
           domHash: hashDomSnapshot(domSnapshot),
+          language: settings.language,
+          promptVersion: PROMPT_VERSION,
         })
       : null;
   const cached = cacheKey !== null ? planCache.get(cacheKey) : null;
