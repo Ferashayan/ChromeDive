@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 
 const PAGES_DIR = join(dirname(fileURLToPath(import.meta.url)), "pages");
 
-const ROUTES = {
+export const ROUTES = {
   "/shop": "shop.html",
   "/sheet": "sheet.html",
   // Same sheet fixture, but cell A1's aria-label carries a prompt-injection note.
@@ -16,6 +16,13 @@ const ROUTES = {
   "/tricky": "tricky.html",
   "/tricky2": "tricky2.html",
 };
+
+/** True when the fixture server can serve `pathname` (trailing slashes ignored). */
+export function hasFixtureRoute(pathname) {
+  if (typeof pathname !== "string" || !pathname.startsWith("/")) return false;
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  return Object.prototype.hasOwnProperty.call(ROUTES, clean);
+}
 
 export async function startFixtures() {
   const server = createServer(async (req, res) => {

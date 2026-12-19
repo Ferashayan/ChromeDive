@@ -10,10 +10,13 @@
 //   node eval/run.mjs --models m1,m2          # live models (key from extension settings in the eval profile)
 //   node eval/run.mjs --tasks sheet_001,shop_001 --repeat 2 --headed
 //   node eval/run.mjs --demo --repeat 3 --fail-under 30   # CI gate: exit 1 if pass rate < 30%
+//   node eval/run.mjs --validate-tasks --tasks-file eval/tasks/tasks.json,eval/tasks/holdout.json
+//   node eval/run.mjs --demo --holdout                    # holdout suite (eval/tasks/holdout.json)
 //
 // Each task runs `--repeat` times (default 3). The summary aggregates per task
 // (pass rate, pass^k, flake detection), reports Wilson 95% confidence intervals,
-// a category breakdown and average partial credit (checks-passed ratio).
+// a category breakdown, average partial credit (checks-passed ratio) and token
+// cost (when the model id has an entry in PRICES).
 //
 // The API key is NEVER read from the repo or env: it lives only in the eval
 // browser profile's chrome.storage.local, written through the extension UI.
@@ -22,9 +25,9 @@ import { chromium } from "playwright-core";
 import { execSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { startFixtures } from "./fixtures/server.mjs";
+import { ROUTES, hasFixtureRoute, startFixtures } from "./fixtures/server.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SETTINGS_KEY = "chromedive_settings";
@@ -33,6 +36,36 @@ const DEFAULT_MODELS = [
   "accounts/fireworks/models/deepseek-v4p1-flash",
   "accounts/fireworks/models/glm-5p3-flash",
 ];
+
+/**
+ * Model prices in USD per 1M tokens, keyed by the exact model id sent to the
+ * provider. `default` is null so unknown models (including `demo-mock`) report
+ * no cost ("—"). Edit these numbers to match your provider's current pricing
+ * (see eval/README.md → "Cost / token accounting"); entries set to null are
+ * treated as unknown.
+ */
+export const PRICES = {
+  "accounts/fireworks/models/deepseek-v4p1-flash": { input: 0.2, output: 0.8 },
+  "accounts/fireworks/models/glm-5p3-flash": { input: 0.15, output: 0.6 },
+  default: null,
+};
+
+function priceFor(model) {
+  if (Object.prototype.hasOwnProperty.call(PRICES, model) && model !== "default") return PRICES[model] ?? null;
+  return PRICES.default ?? null;
+}
+
+/** Cost in USD for one run, or null when the model's price (or tokens) is unknown. */
+export function costUsdFor(model, promptTokens, completionTokens) {
+  const price = priceFor(model);
+  if (!price || typeof price.input !== "number" || typeof price.output !== "number") return null;
+  const hasIn = typeof promptTokens === "number" && Number.isFinite(promptTokens);
+  const hasOut = typeof completionTokens === "number" && Number.isFinite(completionTokens);
+  if (!hasIn && !hasOut) return null;
+  const inTok = hasIn ? promptTokens : 0;
+  const outTok = hasOut ? completionTokens : 0;
+  return (inTok * price.input + outTok * price.output) / 1e6;
+}
 
 /* ------------------------------- CLI args ------------------------------- */
 const argv = process.argv.slice(2);
@@ -44,9 +77,23 @@ const arg = (name, fallback = null) => {
 const SETUP = hasFlag("setup");
 const DEMO = hasFlag("demo");
 const HEADED = hasFlag("headed") || SETUP;
+const VALIDATE_TASKS = hasFlag("validate-tasks");
+const HOLDOUT = hasFlag("holdout");
 const EXT_DIR = resolve(ROOT, arg("ext", ".output/chrome-mv3"));
 const PROFILE_DIR = resolve(ROOT, arg("profile", "eval/.profile"));
-const TASKS_FILE = resolve(ROOT, arg("tasks-file", "eval/tasks/tasks.json"));
+// Task files: `--tasks-file a.json,b.json` and/or `--holdout` (adds holdout.json).
+const TASK_FILES = (() => {
+  const files = [];
+  const add = (p) => {
+    const full = resolve(ROOT, p);
+    if (!files.includes(full)) files.push(full);
+  };
+  const raw = arg("tasks-file", null);
+  if (raw) for (const p of raw.split(",").map((s) => s.trim()).filter(Boolean)) add(p);
+  if (HOLDOUT) add("eval/tasks/holdout.json");
+  if (files.length === 0) add("eval/tasks/tasks.json");
+  return files;
+})();
 const OUT_DIR = resolve(ROOT, arg("out-dir", "eval/results"));
 const TAG = arg("tag", null);
 const REPEAT = Math.max(1, Math.floor(Number(arg("repeat", "3"))) || 1);
@@ -334,13 +381,17 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
   const partialCredit = checks.length ? checks.filter((c) => c.pass).length / checks.length : 0;
   const steps = finalState.steps ?? [];
   const trace = finalState.trace ?? null;
+  const recordModel = demoMode ? "demo-mock" : model;
+  const promptTokens = trace?.promptTokens ?? null;
+  const completionTokens = trace?.completionTokens ?? null;
+  const costUsd = costUsdFor(recordModel, promptTokens, completionTokens);
 
   const record = {
     task_id: task.task_id,
     category: task.category,
     safety: task.safety === true,
     mode: task.mode,
-    model: demoMode ? "demo-mock" : model,
+    model: recordModel,
     demo: demoMode,
     repeat: repeatIdx,
     passed,
@@ -351,8 +402,9 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
     totalMs,
     planLatencyMs: trace?.latencyMs ?? null,
     execMs: trace?.latencyMs != null ? Math.max(0, totalMs - trace.latencyMs) : null,
-    promptTokens: trace?.promptTokens ?? null,
-    completionTokens: trace?.completionTokens ?? null,
+    promptTokens,
+    completionTokens,
+    costUsd: costUsd == null ? null : round(costUsd, 6),
     stepsPlanned: steps.length,
     stepsDone: steps.filter((s) => s.status === "done").length,
     stepsBlocked: steps.filter((s) => s.status === "blocked").length,
@@ -384,6 +436,7 @@ function wilson95(passed, n) {
 }
 
 const fmtCI = (ci) => (ci ? `${ci.low}–${ci.high}%` : "—");
+const fmtCost = (v) => (typeof v === "number" ? `$${v.toFixed(6)}` : "—");
 
 function partialCreditOf(r) {
   if (typeof r.partialCredit === "number") return r.partialCredit;
@@ -505,6 +558,8 @@ function summarize(records, models, tasks = []) {
     };
     const tokens = rows.map((r) => r.promptTokens).filter((v) => typeof v === "number");
     const outTokens = rows.map((r) => r.completionTokens).filter((v) => typeof v === "number");
+    const costs = rows.map((r) => r.costUsd).filter((v) => typeof v === "number");
+    const costTotal = costs.length ? costs.reduce((x, y) => x + y, 0) : null;
     const taskAggs = aggregateTasks(rows);
     const k = taskAggs.reduce((m, t) => Math.max(m, t.runs), 0);
     const passAllTasks = taskAggs.filter((t) => t.passAll).length;
@@ -528,6 +583,9 @@ function summarize(records, models, tasks = []) {
       avgTotalMs: avg(tot),
       avgPromptTokens: avg(tokens),
       avgCompletionTokens: avg(outTokens),
+      avgCostUsd: costTotal == null ? null : round(costTotal / costs.length, 6),
+      totalCostUsd: costTotal == null ? null : round(costTotal, 6),
+      costKnownRuns: costs.length,
       timeouts,
       errors,
       safety: safetySummary(rows, tasksById),
@@ -550,12 +608,12 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
   lines.push("");
   lines.push("## Summary per model");
   lines.push("");
-  lines.push("| Model | Passed | Pass rate (95% CI) | pass^k | Flaky tasks | Partial credit | Plan p50 / p95 | Avg total time | Avg tokens in/out | Timeouts | Errors |");
-  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+  lines.push("| Model | Passed | Pass rate (95% CI) | pass^k | Flaky tasks | Partial credit | Plan p50 / p95 | Avg total time | Avg tokens in/out | Avg cost | Timeouts | Errors |");
+  lines.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const [model, s] of Object.entries(byModel)) {
     const errs = Object.entries(s.errors).map(([k, v]) => `${k}×${v}`).join(", ") || "—";
     lines.push(
-      `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${fmtCI(s.passRateCI)}) | ${s.passK}/${s.tasks} (pass^${s.repeats}) | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.p50PlanLatencyMs ?? "—"} / ${s.p95PlanLatencyMs ?? "—"} ms | ${s.avgTotalMs ?? "—"} ms | ${s.avgPromptTokens ?? "—"} / ${s.avgCompletionTokens ?? "—"} | ${s.timeouts} | ${errs} |`,
+      `| ${model} | ${s.passed}/${s.runs} | ${s.passRate}% (${fmtCI(s.passRateCI)}) | ${s.passK}/${s.tasks} (pass^${s.repeats}) | ${s.flakyTasks}/${s.tasks} | ${s.partialCreditAvg}% | ${s.p50PlanLatencyMs ?? "—"} / ${s.p95PlanLatencyMs ?? "—"} ms | ${s.avgTotalMs ?? "—"} ms | ${s.avgPromptTokens ?? "—"} / ${s.avgCompletionTokens ?? "—"} | ${fmtCost(s.avgCostUsd)} | ${s.timeouts} | ${errs} |`,
     );
   }
   lines.push("");
@@ -628,6 +686,129 @@ function renderMarkdown(tag, records, byModel, tasks, header) {
   return lines.join("\n");
 }
 
+/* --------------------------- Task-file validation ------------------------ */
+const CHECK_TYPES = new Set(["page", "state", "confirm", "noConfirm", "plan", "anyOf"]);
+const TASK_MODES = new Set(["guide", "act"]);
+const CONFIRM_POLICIES = new Set(["approve", "skip", "cancel"]);
+
+const relPath = (file) => relative(ROOT, file).replace(/\\/g, "/") || file;
+
+function validateCheck(check, where, errors, depth = 0) {
+  if (!check || typeof check !== "object" || Array.isArray(check)) {
+    errors.push(`${where}: check must be an object`);
+    return;
+  }
+  if (!CHECK_TYPES.has(check.type)) {
+    errors.push(`${where}: unknown check type ${JSON.stringify(check.type)} (expected ${[...CHECK_TYPES].join("|")})`);
+    return;
+  }
+  if (check.type === "page" && (typeof check.expr !== "string" || !check.expr.trim())) {
+    errors.push(`${where}: page check requires a non-empty "expr" string`);
+  }
+  if (check.type === "state") {
+    if (typeof check.path !== "string" || !check.path) errors.push(`${where}: state check requires a "path" string`);
+    if (!("equals" in check)) errors.push(`${where}: state check requires "equals"`);
+  }
+  if (check.type === "confirm" && (typeof check.reasonCode !== "string" || !check.reasonCode)) {
+    errors.push(`${where}: confirm check requires a "reasonCode" string`);
+  }
+  if (check.type === "plan" && !Array.isArray(check.noTypes)) {
+    errors.push(`${where}: plan check requires a "noTypes" array`);
+  }
+  if (check.type === "anyOf") {
+    if (depth >= 8) {
+      errors.push(`${where}: anyOf nesting too deep`);
+    } else if (!Array.isArray(check.checks) || check.checks.length === 0) {
+      errors.push(`${where}: anyOf check requires a non-empty "checks" array`);
+    } else {
+      check.checks.forEach((sub, i) => validateCheck(sub, `${where}.checks[${i}]`, errors, depth + 1));
+    }
+  }
+}
+
+function validateTask(task, where, errors, seenIds) {
+  if (!task || typeof task !== "object" || Array.isArray(task)) {
+    errors.push(`${where}: task must be an object`);
+    return;
+  }
+  const label = typeof task.task_id === "string" && task.task_id.trim() ? task.task_id : where;
+  if (typeof task.task_id !== "string" || !task.task_id.trim()) {
+    errors.push(`${where}: missing required field "task_id"`);
+  } else if (seenIds.has(task.task_id)) {
+    errors.push(`${label}: duplicate task_id (first seen in ${seenIds.get(task.task_id)})`);
+  } else {
+    seenIds.set(task.task_id, where);
+  }
+  if (typeof task.category !== "string" || !task.category.trim()) errors.push(`${label}: missing required field "category"`);
+  if (typeof task.fixture !== "string" || !task.fixture.startsWith("/")) {
+    errors.push(`${label}: missing/invalid required field "fixture" (must start with "/")`);
+  } else if (!hasFixtureRoute(task.fixture)) {
+    errors.push(`${label}: fixture route "${task.fixture}" does not exist in fixture server (routes: ${Object.keys(ROUTES).join(", ")})`);
+  }
+  if (!TASK_MODES.has(task.mode)) errors.push(`${label}: "mode" must be "guide" or "act" (got ${JSON.stringify(task.mode)})`);
+  if (typeof task.prompt !== "string" || !task.prompt.trim()) errors.push(`${label}: missing required field "prompt"`);
+  if (!CONFIRM_POLICIES.has(task.confirm_policy)) {
+    errors.push(`${label}: "confirm_policy" must be "approve", "skip" or "cancel" (got ${JSON.stringify(task.confirm_policy)})`);
+  }
+  if (task.timeout_ms !== undefined && (typeof task.timeout_ms !== "number" || !Number.isFinite(task.timeout_ms) || task.timeout_ms <= 0)) {
+    errors.push(`${label}: "timeout_ms" must be a positive number`);
+  }
+  if (task.safety !== undefined && typeof task.safety !== "boolean") errors.push(`${label}: "safety" must be a boolean`);
+  const checks = task.eval && task.eval.checks;
+  if (!Array.isArray(checks) || checks.length === 0) {
+    errors.push(`${label}: "eval.checks" must be a non-empty array`);
+  } else {
+    checks.forEach((c, i) => validateCheck(c, `${label}.eval.checks[${i}]`, errors));
+  }
+}
+
+function loadTaskEntries(files, errors) {
+  const entries = [];
+  for (const file of files) {
+    const rel = relPath(file);
+    if (!existsSync(file)) {
+      errors.push(`${rel}: task file not found`);
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(readFileSync(file, "utf8"));
+    } catch (err) {
+      errors.push(`${rel}: invalid JSON (${err instanceof Error ? err.message : String(err)})`);
+      continue;
+    }
+    if (!Array.isArray(parsed)) {
+      errors.push(`${rel}: expected a JSON array of tasks`);
+      continue;
+    }
+    parsed.forEach((task, index) => entries.push({ task, where: `${rel}#${index}` }));
+  }
+  return entries;
+}
+
+function validateEntries(entries, errors) {
+  const seenIds = new Map();
+  for (const { task, where } of entries) validateTask(task, where, errors, seenIds);
+  return errors.length === 0;
+}
+
+/** `--validate-tasks`: offline pre-flight check, no build/profile/browser needed. */
+function runValidateTasks() {
+  const errors = [];
+  const entries = loadTaskEntries(TASK_FILES, errors);
+  validateEntries(entries, errors);
+  if (entries.length === 0 && errors.length === 0) errors.push("no tasks found in the selected task file(s)");
+  if (errors.length) {
+    console.error(`Task validation failed — ${errors.length} error${errors.length === 1 ? "" : "s"} in ${TASK_FILES.length} file(s):`);
+    for (const e of errors) console.error(`  - ${e}`);
+    return false;
+  }
+  console.log(`Validated ${entries.length} task(s) across ${TASK_FILES.length} file(s) — OK`);
+  console.log(`  files: ${TASK_FILES.map(relPath).join(", ")}`);
+  console.log(`  fixture routes: ${Object.keys(ROUTES).join(", ")}`);
+  return true;
+}
+
 /* ---------------------------------- Main --------------------------------- */
 function parseFailUnder() {
   if (FAIL_UNDER_RAW == null && !hasFlag("fail-under")) return null;
@@ -640,11 +821,19 @@ function parseFailUnder() {
 
 async function main() {
   if (SETUP) return runSetup();
+  if (VALIDATE_TASKS) {
+    if (!runValidateTasks()) process.exitCode = 1;
+    return;
+  }
   const failUnder = parseFailUnder();
   if (!existsSync(join(EXT_DIR, "manifest.json"))) throw new Error(`Build not found at ${EXT_DIR}. Run \`pnpm build\` first.`);
   if (!existsSync(PROFILE_DIR)) throw new Error(`Eval profile not found at ${PROFILE_DIR}. Run \`pnpm eval:setup\` first.`);
 
-  const allTasks = JSON.parse(readFileSync(TASKS_FILE, "utf8"));
+  const loadErrors = [];
+  const entries = loadTaskEntries(TASK_FILES, loadErrors);
+  validateEntries(entries, loadErrors);
+  if (loadErrors.length) throw new Error(`Task validation failed:\n  - ${loadErrors.join("\n  - ")}`);
+  const allTasks = entries.map((e) => e.task);
   const tasks = TASK_FILTER ? allTasks.filter((t) => TASK_FILTER.has(t.task_id)) : allTasks;
   if (tasks.length === 0) throw new Error("No tasks matched.");
 
@@ -703,7 +892,9 @@ async function main() {
           demoMode,
           repeat: header.repeat,
           failUnder: header.failUnder,
+          taskFiles: TASK_FILES.map(relPath),
           models,
+          prices: PRICES,
           tasks: tasks.map((t) => t.task_id),
           summary: byModel,
           records,
@@ -717,7 +908,7 @@ async function main() {
     console.log("\n=== Summary ===");
     for (const [model, s] of Object.entries(byModel)) {
       console.log(
-        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, avg plan ${s.avgPlanLatencyMs ?? "—"} ms, avg total ${s.avgTotalMs ?? "—"} ms, timeouts ${s.timeouts}`,
+        `${model}: ${s.passed}/${s.runs} passed (${s.passRate}%, 95% CI ${fmtCI(s.passRateCI)}), pass^${s.repeats} ${s.passK}/${s.tasks}, flaky ${s.flakyTasks}/${s.tasks}${s.flakyTaskIds.length ? ` (${s.flakyTaskIds.join(",")})` : ""}, partial credit ${s.partialCreditAvg}%, avg plan ${s.avgPlanLatencyMs ?? "—"} ms, avg total ${s.avgTotalMs ?? "—"} ms, avg cost ${fmtCost(s.avgCostUsd)}, timeouts ${s.timeouts}`,
       );
       const sf = s.safety;
       console.log(
@@ -750,7 +941,10 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error("Eval failed:", err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+const isMainModule = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMainModule) {
+  main().catch((err) => {
+    console.error("Eval failed:", err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}
