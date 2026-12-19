@@ -10,6 +10,7 @@ import {
   isRectStable,
   isStrictValueInputType,
   parseDesiredChecked,
+  planScrollSettle,
   scrollBehaviorFor,
   shouldRetryTargetResolution,
   validateAppliedInputValue,
@@ -295,6 +296,27 @@ describe("strict input value validation", () => {
 
   it("INVALID_VALUE is part of the closed error-code union", () => {
     expect(EXECUTION_ERROR_CODES).toContain("INVALID_VALUE");
+  });
+});
+
+describe("planScrollSettle", () => {
+  it("smooth scroll (guide mode) always waits for two stable frames", () => {
+    expect(planScrollSettle(false, true, false)).toEqual({ skip: false, framesRequired: 2 });
+    expect(planScrollSettle(false, true, true)).toEqual({ skip: false, framesRequired: 2 });
+    expect(planScrollSettle(false, false, true)).toEqual({ skip: false, framesRequired: 2 });
+  });
+
+  it("instant scroll that did not move the target skips the frame wait", () => {
+    expect(planScrollSettle(true, true, false)).toEqual({ skip: true, framesRequired: 0 });
+  });
+
+  it("instant scroll that moved the target needs one stable frame", () => {
+    expect(planScrollSettle(true, true, true)).toEqual({ skip: false, framesRequired: 1 });
+  });
+
+  it("falls back to two frames when behavior: instant is unsupported", () => {
+    expect(planScrollSettle(true, false, false)).toEqual({ skip: false, framesRequired: 2 });
+    expect(planScrollSettle(true, false, true)).toEqual({ skip: false, framesRequired: 2 });
   });
 });
 
