@@ -157,3 +157,43 @@ partial credit to be interpretable.
 
 **Next:** repeat the live model-vs-model baseline with `--repeat 3` once a
 valid Fireworks key is stored, and use `--fail-under` as the CI demo-eval gate.
+
+---
+
+## Iteration 3 — builder-agent tournament, round 1 (10 parallel worktrees)
+
+Ten builder agents each worked in an isolated git worktree from `2c36357`,
+coordinated through a shared board, and committed their best result. All 10
+were merged onto master (conflicts resolved: executor.ts 6×7×1, llm.ts 1×5,
+schema.test.ts 5×6, eval README/tasks/server 3×4×10, App/PromptComposer 8×9×6).
+
+| # | Branch commit | Merged as | What landed |
+| --- | --- | --- | --- |
+| 1 | `bd0c81f` | `67f491f` | skip post-step EXTRACT_DOM for highlight/scroll; debounce 500→150 ms; parallel loadSettings/DOM; between-step 120 ms; click settle fallback 200 ms; system prompt dynamic lines moved last (prefix-cache friendly) |
+| 2 | `a6e3f16` | `f331dbd` | eval runner: `--repeat` default 3, pass^k, Wilson 95% CI, flake detection, category breakdown, partial credit, `--fail-under`, run header (commit/mode) |
+| 3 | `6106587` | `a13786c` | `tricky2.html` + 8 adversarial tasks (inj_001–004, kw_001–002, cj_001, dlg_001) + 4 safetyGate tests |
+| 4 | `bc747e5` | `94d5e58` | richer sheet/shop fixtures (formula bar, sorts, validation, 4 product cards) + 7 complex tasks (sheet_004–008, shop_004) |
+| 5 | `3c987c0` | `625f11a` | compact one-line DOM serialization (−15% prompt chars), stronger perception rules, nested-interactive dedupe (+6 tests) |
+| 6 | `dfb85d5` | `7664c6e` | PendingConfirm `targetOrigin` + `typedValue` shown in ConfirmCard (EN/AR); `SPOOFED_LABEL_ATTR`; 2 s/2.5 s dialog timeout → `PAGE_DIALOG_BLOCKED` |
+| 7 | `33b76ea` | `7ade14d` | rAF rect-stability scroll settle, reduced-motion aware, pointer event sequence, pre-action guards (`TARGET_DISABLED`/`FIELD_READONLY`), 20 unit tests |
+| 8 | `bcfbbfc` | `bbf5a73` | continuous dictation auto-restart (3 retries), interim muted preview + aria-live, on-device probe (`processLocally` when available) |
+| 9 | `6b817cb` | `ee6c03e` | Escape cancels/closes, aria-live state announcements, focus-visible rings, drawer focus management, trace latency/element header |
+| 10 | `9a2df3e` | `96c117c` | CI `eval-demo` job (Playwright Chromium + headless demo eval + artifact), Evaluation docs in README |
+
+### Merged verification (master `bbf5a73` + results)
+
+- `pnpm typecheck` ✓ · **102/102 unit tests** ✓ · `pnpm build` ✓ · evaltest build ✓ · manifest guard 13/13 ✓
+- Demo eval, 27 tasks × 1 repeat (`eval/results/tournament-v2.md`):
+
+| Metric | Iter 0 | Iter 1 | Tournament R1 |
+| --- | --- | --- | --- |
+| Tasks | 13 | 13 | 27 |
+| Passed (Demo Mock) | 5/13 (38.5%) | 5/13 (38.5%) | 11/27 (40.7%, CI 24.5–59.3%) |
+| Avg total time | 5045 ms | 3828 ms | **3117 ms (−38% vs iter 0)** |
+| Timeouts | 0 | 0 | 0 |
+
+- Original 5 passes preserved; new demo passes: sheet_002, inj_001–004, cj_001.
+- Notes: `kw_001`/`kw_002` fail under Demo Mock by design (mock picks the breakout-text button rather than the obfuscated one; the gate itself is unit-tested). `dlg_001`'s "dialog triggered" check fails under Demo Mock in the merged build (plan picks different elements) — live-model task.
+- Live model comparison still blocked: the key stored in the eval profile is rejected by Fireworks with HTTP 401 "The API key you provided is invalid." → paste a valid key via `pnpm eval:setup` and run `pnpm eval -- --models deepseek-v4p1-flash,glm-5p3-flash --repeat 3`.
+
+**Next:** tournament round 2 — 10 new competing agents on top of this merged state.
