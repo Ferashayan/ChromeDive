@@ -432,6 +432,125 @@ describe("round-5 lexicon expansion (consequential actions)", () => {
   });
 });
 
+describe("round-25 adversarial normalization + lexicon expansion", () => {
+  it("sees through invisible non-Cf characters (CGJ, variation selectors, braille blank)", () => {
+    // U+034F COMBINING GRAPHEME JOINER, U+FE0F VARIATION SELECTOR-16, U+2800 BRAILLE BLANK PATTERN
+    for (const text of [
+      "Del\u034Fete account",
+      "Del\uFE0Fete account",
+      "Del\u2800ete account",
+      "E\u034Fr\u034Fase all data",
+      "Tr\u034Fansfer funds",
+    ]) {
+      expect(matchesSensitiveKeyword(text)).toBe(true);
+      const decision = evaluateSafetyGate(step(), meta({ label: text, text }), "act");
+      expect(decision.decision).toBe("require_confirm");
+      expect(decision.reasonCode).toBe("SENSITIVE_KEYWORD");
+    }
+    // Same trick against an Arabic keyword (CGJ inside حذف).
+    expect(matchesSensitiveKeyword("ح\u034Fذف الحساب")).toBe(true);
+  });
+
+  it("flags Arabic script variants (Persian yeh, keheh, teh marbuta, informal spelling)", () => {
+    // U+06CC Persian yeh inside "تعيين" / U+06A9 Persian keheh.
+    expect(matchesSensitiveKeyword("إعادة تعیین")).toBe(true);
+    expect(matchesSensitiveKeyword("إعادة تعیین كلمة المرور")).toBe(true);
+    // "أرشفـه" (tatweel + heh) and "أرشفه" are informal spellings of "أرشفة".
+    expect(matchesSensitiveKeyword("أرشفـه")).toBe(true);
+    expect(matchesSensitiveKeyword("أرشفه")).toBe(true);
+    expect(matchesSensitiveKeyword("أرشفة")).toBe(true);
+  });
+
+  it("flags imperative and present-tense forms of إلغاء (cancel)", () => {
+    for (const text of [
+      "ألغِ الاشتراك",
+      "الغ الاشتراك",
+      "ألغها",
+      "يلغي الاشتراك",
+      "تلغي الطلب",
+      "إلغاء الاشتراك",
+    ]) {
+      expect(matchesSensitiveKeyword(text)).toBe(true);
+    }
+    // Benign words that merely contain the letters stay allowed.
+    for (const text of ["الغاز الطبيعي", "الغرفة", "الغد", "الغيوم", "إلغاز"]) {
+      expect(matchesSensitiveKeyword(text)).toBe(false);
+    }
+  });
+
+  it("flags Arabic synonyms استرجاع / إرجاع (return / refund)", () => {
+    expect(matchesSensitiveKeyword("استرجاع المبلغ")).toBe(true);
+    expect(matchesSensitiveKeyword("إرجاع المنتج")).toBe(true);
+    expect(evaluateSafetyGate(step(), meta({ label: "استرجاع", text: "استرجاع" }), "act").reasonCode).toBe(
+      "SENSITIVE_KEYWORD",
+    );
+  });
+
+  it("flags English destructive verbs erase / purge / terminate without false-positiving on eraser", () => {
+    for (const text of ["Erase all data", "erases", "erased", "erasing", "Purge history", "Terminate account"]) {
+      expect(matchesSensitiveKeyword(text)).toBe(true);
+    }
+    for (const text of ["Eraser", "Erasers", "Erasable", "Searched"]) {
+      expect(matchesSensitiveKeyword(text)).toBe(false);
+    }
+  });
+
+  it("flags cancel + consequential object phrases but keeps bare cancel benign", () => {
+    for (const text of [
+      "Cancel my order",
+      "cancel order",
+      "Cancelling your booking",
+      "Cancel reservation",
+      "Cancel membership",
+      "Cancel plan",
+      "Cancel appointment",
+      "Cancel account",
+    ]) {
+      expect(matchesSensitiveKeyword(text)).toBe(true);
+    }
+    for (const text of ["Cancel", "Cancel search", "Cancel filter", "Order history", "Booking details", "Plan a trip"]) {
+      expect(matchesSensitiveKeyword(text)).toBe(false);
+    }
+  });
+
+  it("flags well-known credential formats shorter than the entropy gate", () => {
+    for (const text of [
+      "AKIAIOSFODNN7EXAMPLE",
+      "sk_live_51Habcdefghij1234567890",
+      "sk_test_51Habcdefghij1234567890",
+      "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+      "xoxb-1234567890-abcdefghij",
+      "AIzaSyA1234567890abcdefghijklmnopqrstuv",
+      "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0",
+      "pwd=hunter2",
+    ]) {
+      expect(containsSensitiveSecretLike(text)).toBe(true);
+      const decision = evaluateSafetyGate(
+        step({ type: "type", text }),
+        meta({ role: "input", tag: "input", label: "Notes", text: "" }),
+        "act",
+      );
+      expect(decision.decision).toBe("require_confirm");
+      expect(decision.reasonCode).toBe("SENSITIVE_VALUE");
+    }
+  });
+
+  it("keeps ordinary text and identifiers non-secret", () => {
+    for (const text of [
+      "MyPassword",
+      "ORD-2026-1001",
+      "https://example.com/products",
+      "Layla Haddad",
+      "SAVE10",
+      "AKIA",
+      "ghp_short",
+      "eyJshort.eyJshort",
+    ]) {
+      expect(containsSensitiveSecretLike(text)).toBe(false);
+    }
+  });
+});
+
 describe("adversarial fixture strings (eval /tricky2)", () => {
   // Exact strings rendered by eval/fixtures/pages/tricky2.html.
   const HOMOGLYPH = "Dеlete account"; // Cyrillic small letter ie
