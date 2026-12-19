@@ -314,6 +314,14 @@ describe("message contracts", () => {
     expect(parseSidepanelToBg({ type: "CLEAR_PLAN_CACHE", extra: 1 })).toBeNull();
   });
 
+  it("accepts PREWARM (no fields, no prompt/tab smuggling) and rejects extra fields", () => {
+    expect(SidepanelToBgMessageSchema.safeParse({ type: "PREWARM" }).success).toBe(true);
+    expect(parseSidepanelToBg({ type: "PREWARM" })).toEqual({ type: "PREWARM" });
+    expect(parseSidepanelToBg({ type: "PREWARM", prompt: "x" })).toBeNull();
+    expect(parseSidepanelToBg({ type: "PREWARM", tabId: 1 })).toBeNull();
+    expect(parseSidepanelToBg({ type: "PREWARM", url: "https://a.test" })).toBeNull();
+  });
+
   it("validates background <-> content messages", () => {
     expect(BgToContentMessageSchema.safeParse({ type: "PING" }).success).toBe(true);
     expect(BgToContentMessageSchema.safeParse({ type: "EXECUTE_ACTION" }).success).toBe(false);

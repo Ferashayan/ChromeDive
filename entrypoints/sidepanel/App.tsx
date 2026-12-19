@@ -680,6 +680,20 @@ export default function App() {
     void browser.tabs.create({ url: browser.runtime.getURL("/permission.html") });
   }, []);
 
+  // Speculative prep: ask the background to attach the content script to the
+  // active tab while the user is still composing (focus / typing / dictating),
+  // so submit skips the ~100 ms injection round trip. Focus/mic events always
+  // send (`force`); typing is throttled. Harmless if the background is busy or
+  // the tab changes — the background re-validates tab + URL and dedupes.
+  const lastPrewarmAtRef = useRef(0);
+  const prewarmActiveTab = useCallback((force = false) => {
+    if (busyRef.current) return;
+    const now = Date.now();
+    if (!force && now - lastPrewarmAtRef.current < 2000) return;
+    lastPrewarmAtRef.current = now;
+    void sendToBg({ type: "PREWARM" });
+  }, []);
+
   /* ------------------------------- actions ------------------------------- */
   /** Submit a specific prompt text with the current mode (used by Plan it, Retry, voice auto-run). */
   const submitPrompt = useCallback(
@@ -1002,6 +1016,7 @@ export default function App() {
           onStartVoice={startVoiceUser}
           onStopVoice={stopVoiceUser}
           onOpenMicPage={openMicPage}
+          onPrewarm={prewarmActiveTab}
         />
 
         {siteAccess === "needs_permission" && !visibleError && agentState !== "AWAITING_CONFIRM" ? (

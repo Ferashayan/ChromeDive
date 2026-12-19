@@ -92,6 +92,11 @@ const DEMO = hasFlag("demo");
 const MOCK_REJECT_STREAM = hasFlag("mock-reject-stream");
 const MOCK_API = hasFlag("mock-api") || MOCK_REJECT_STREAM;
 const MOCK_REPAIR_ONCE = hasFlag("mock-repair-once");
+// `--prewarm`: simulate the real user flow where the prompt box gets focus
+// (which fires the side panel's speculative PREWARM) before the prompt is
+// submitted. Off by default so the default harness keeps its old timing.
+const PREWARM = hasFlag("prewarm");
+const PREWARM_SETTLE_MS = Math.max(0, Math.floor(Number(arg("prewarm-settle-ms", "700"))) || 0);
 const HEADED = hasFlag("headed") || SETUP;
 const VALIDATE_TASKS = hasFlag("validate-tasks");
 const HOLDOUT = hasFlag("holdout");
@@ -371,6 +376,15 @@ async function runTask(ctx, ctl, baseUrl, task, model, apiKey, demoMode, repeatI
   let timedOut = false;
   let terminal = null;
 
+  if (PREWARM) {
+    // Focus the prompt box (side panel page = ctl) so the extension's
+    // speculative content-script attach runs while the "user" is composing.
+    await ctl.evaluate(() => {
+      const el = document.getElementById("cd-prompt");
+      if (el instanceof HTMLElement) el.focus();
+    });
+    await sleep(PREWARM_SETTLE_MS);
+  }
   const startedAt = Date.now();
   await send({ type: "RUN_PROMPT", prompt: task.prompt, mode: task.mode });
 
@@ -970,6 +984,7 @@ async function main() {
       mockApi: MOCK_API,
       mockRepairOnce: MOCK_REPAIR_ONCE,
       mockRejectStream: MOCK_REJECT_STREAM,
+      prewarm: PREWARM,
       timestamp: new Date().toISOString(),
       repeat: REPEAT,
       failUnder,

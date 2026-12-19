@@ -11,6 +11,7 @@ import {
   type PlanResult,
 } from "@lib/llm";
 import { PlanCacheStore } from "@lib/planCacheStore";
+import { isFreshPrewarm, PREWARM_TTL_MS, type PrewarmRecord } from "@lib/prewarm";
 import {
   evaluateSafetyGate,
   evaluateTargetPresence,
@@ -493,6 +494,86 @@ async function ensureContentScript(tabId: number): Promise<InjectionResult> {
   return { ok: false, code: "INJECTION_FAILED", detail: "no PING response" };
 }
 
+/* -------------------------------------------------------------------------- */
+/*  Speculative prewarm (content-script attach before submit)                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Last completed speculative attach for the active tab. Only the content
+ * script is attached early — no DOM data is extracted or cached, and nothing
+ * runs until the user actually submits. `isFreshPrewarm` bounds it to the same
+ * tab + URL within {@link PREWARM_TTL_MS}; any miss falls back to the normal
+ * attach path (and a stale attach that fails EXTRACT_DOM is re-attached once).
+ */
+let prewarmed: PrewarmRecord | null = null;
+/** In-flight speculative attach, so a fast submit joins it instead of injecting twice. */
+let prewarmTask: {
+  tabId: number;
+  url: string;
+  startedAt: number;
+  promise: Promise<InjectionResult>;
+} | null = null;
+/** Repeated PREWARM pings (focus + typing) within this window are no-ops. */
+const PREWARM_DEDUPE_MS = 2_000;
+
+async function prewarmActiveTab(): Promise<boolean> {
+  if (BUSY_STATES.has(session.state)) return false;
+  const tab = await getActiveTab();
+  if (!tab || !tab.url || isRestrictedUrl(tab.url)) return false;
+  const now = Date.now();
+  if (
+    prewarmed &&
+    isFreshPrewarm(prewarmed, tab.id, tab.url, now) &&
+    now - prewarmed.at < PREWARM_DEDUPE_MS
+  ) {
+    return true;
+  }
+  if (
+    prewarmTask &&
+    prewarmTask.tabId === tab.id &&
+    prewarmTask.url === tab.url &&
+    now - prewarmTask.startedAt <= PREWARM_TTL_MS
+  ) {
+    return (await prewarmTask.promise).ok;
+  }
+  const task = { tabId: tab.id, url: tab.url, startedAt: now, promise: ensureContentScript(tab.id) };
+  prewarmTask = task;
+  const result = await task.promise;
+  if (prewarmTask === task) prewarmTask = null;
+  if (result.ok) {
+    prewarmed = { tabId: tab.id, url: tab.url, at: Date.now() };
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Consume a fresh prewarm (or join an in-flight one) for this run. Returns
+ * null when the run must attach normally.
+ */
+function takePrewarmedInjection(
+  tabId: number,
+  url: string | undefined,
+): Promise<InjectionResult> | null {
+  const now = Date.now();
+  if (isFreshPrewarm(prewarmed, tabId, url, now)) {
+    prewarmed = null;
+    return Promise.resolve({ ok: true });
+  }
+  if (
+    prewarmTask &&
+    prewarmTask.tabId === tabId &&
+    prewarmTask.url === url &&
+    url !== undefined &&
+    now - prewarmTask.startedAt <= PREWARM_TTL_MS
+  ) {
+    const task = prewarmTask;
+    prewarmed = null;
+    return task.promise;
+  }
+  return null;
+}
+
 async function resolveTarget(
   tabId: number,
   targetId: number,
@@ -617,7 +698,10 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
   const siteAccessPromise = computeSiteAccess(tab.url);
   const settingsPromise = loadSettings();
   const restricted = Boolean(tab.url && isRestrictedUrl(tab.url));
-  const injectionPromise = restricted ? null : ensureContentScript(tab.id);
+  // A fresh speculative attach (prompt focus / dictation) replaces the
+  // injection round trip; otherwise attach normally.
+  const prewarmedInjection = restricted ? null : takePrewarmedInjection(tab.id, tab.url);
+  const injectionPromise = restricted ? null : (prewarmedInjection ?? ensureContentScript(tab.id));
   session.siteAccess = await siteAccessPromise;
   broadcast();
 
@@ -636,15 +720,30 @@ async function runPrompt(prompt: string, mode: AgentMode): Promise<void> {
     return;
   }
 
-  const [domRes, settings] = await Promise.all([
+  const extractDom = () =>
     sendToContent<{ ok?: boolean; payload?: unknown }>(tab.id, {
       type: "EXTRACT_DOM",
       requestId: crypto.randomUUID(),
-    }),
-    settingsPromise,
-  ]);
+    });
+  const [firstDomRes, settings] = await Promise.all([extractDom(), settingsPromise]);
   if (token !== runToken) return;
-  const snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  let domRes = firstDomRes;
+  let snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  if (!snapshotResult.success && prewarmedInjection !== null) {
+    // The speculative attach was stale (e.g. the content script went away) —
+    // re-attach through the normal path and retry EXTRACT_DOM once.
+    const reinject = await ensureContentScript(tab.id);
+    if (token !== runToken) return;
+    if (!reinject.ok) {
+      if (reinject.code === "NEEDS_HOST_PERMISSION") session.siteAccess = "needs_permission";
+      if (reinject.code === "RESTRICTED_URL") session.siteAccess = "restricted";
+      fail(reinject.code, reinject.detail);
+      return;
+    }
+    domRes = await extractDom();
+    if (token !== runToken) return;
+    snapshotResult = DomSnapshotPayloadSchema.safeParse(domRes?.payload);
+  }
   if (!snapshotResult.success) {
     fail("PERCEPTION_FAILED");
     return;
@@ -1328,6 +1427,9 @@ async function handleSidepanelMessage(
       await planCacheStore.clear();
       return { ok: true };
     }
+    case "PREWARM": {
+      return { ok: await prewarmActiveTab() };
+    }
     case "CHECK_SITE_ACCESS": {
       if (session.targetOrigin) {
         // Re-check the origin the last run actually targeted (not whatever tab is active now).
@@ -1406,6 +1508,9 @@ async function ensureVoiceTab(): Promise<boolean> {
 
 /** Orb click: toggle listening in the voice-engine tab, creating it on first use. */
 async function toggleVoice(): Promise<void> {
+  // The user is about to dictate a goal on the active page — attach the
+  // content script now so submission skips the injection round trip.
+  void prewarmActiveTab();
   if (await voiceTabAlive()) {
     void browser.runtime.sendMessage({ type: "CD_VOICE_TOGGLE" }).catch(() => {});
     return;
@@ -1443,6 +1548,8 @@ export default defineBackground(() => {
 
   browser.tabs.onRemoved.addListener((tabId) => {
     if (tabId === voiceTabId) voiceTabId = null;
+    if (prewarmed?.tabId === tabId) prewarmed = null;
+    if (prewarmTask?.tabId === tabId) prewarmTask = null;
   });
 
   browser.action.onClicked.addListener((tab) => {

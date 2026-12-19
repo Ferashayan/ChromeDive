@@ -33,6 +33,12 @@ interface PromptComposerProps {
   onStartVoice: () => void;
   onStopVoice: () => void;
   onOpenMicPage: () => void;
+  /**
+   * Speculative prep hook: called when the user focuses the prompt box, types
+   * or dictates into it, or starts the mic — lets the background attach the
+   * content script before submit. Purely an optimization; never required.
+   */
+  onPrewarm?: (force?: boolean) => void;
 }
 
 interface PressState {
@@ -58,6 +64,7 @@ export function PromptComposer({
   onStartVoice,
   onStopVoice,
   onOpenMicPage,
+  onPrewarm,
 }: PromptComposerProps) {
   const listening = voiceState === "listening";
   const micDisabled = busy || voiceState === "unsupported";
@@ -81,7 +88,10 @@ export function PromptComposer({
       startedAt: Date.now(),
       startedListening: !wasListening,
     };
-    if (!wasListening) onStartVoice();
+    if (!wasListening) {
+      onPrewarm?.(true);
+      onStartVoice();
+    }
   };
 
   const onMicPointerUp = (event: ReactPointerEvent<HTMLButtonElement>): void => {
@@ -114,7 +124,10 @@ export function PromptComposer({
     }
     // Keyboard activation (Space/Enter) or assistive-tech click: toggle.
     if (voiceState === "listening") onStopVoice();
-    else onStartVoice();
+    else {
+      onPrewarm?.(true);
+      onStartVoice();
+    }
   };
 
   return (
@@ -126,7 +139,11 @@ export function PromptComposer({
         <textarea
           id="cd-prompt"
           value={prompt}
-          onChange={(event) => onPromptChange(event.target.value)}
+          onFocus={() => onPrewarm?.(true)}
+          onChange={(event) => {
+            onPrewarm?.();
+            onPromptChange(event.target.value);
+          }}
           onKeyDown={(event) => {
             if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !busy && prompt.trim()) {
               event.preventDefault();
