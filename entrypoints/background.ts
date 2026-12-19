@@ -20,7 +20,6 @@ import {
   hasOriginDrifted,
   webOriginForUrl,
   evaluateTargetPresence,
-  originMatches,
   type ApprovedConfirmation,
   type TargetResolution,
 } from "@lib/safetyGate";
