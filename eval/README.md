@@ -303,7 +303,19 @@ Useful flags: `--tasks id1,id2`, `--repeat N` (default 3), `--fail-under <pct>`
 `--validate-tasks`, `--api-key-env <VAR>` (seed the API key for one run from an
 environment variable — see "Live model runs in CI"), `--mock-api` /
 `--mock-repair-once` / `--mock-reject-stream` (real live path against a local
-mock Fireworks server — see below).
+mock Fireworks server — see below), `--prewarm` (focus the prompt box and wait
+`--prewarm-settle-ms`, default 700, before submitting — simulates the real user
+flow that fires the side panel's speculative content-script attach; off by
+default so default timings are unchanged).
+
+Cache observability: every run record carries `cacheHit`, `perceiveMs`,
+`executeMs`, `verifyMs`; the summary reports `cacheHits` / `cacheHitRate` /
+`avgTotalMsCacheHit` / `avgTotalMsCacheMiss` / `avgPerceiveMs`, and the markdown
+report has a "Plan cache" table plus Perceive/Cache columns. The plan cache is
+TTL 60 s + LRU 8 entries keyed by prompt version, language, URL, prompt, mode,
+model, demo flag and DOM hash, so `--repeat 3` over 53 tasks shows ~0% hits
+(repeats are 53 distinct prompts apart) — use `--tasks a,b --repeat 3` with ≤ 8
+tasks to exercise hits (repeats 2–3 hit).
 
 ### Live-path mock server (`--mock-api`)
 
