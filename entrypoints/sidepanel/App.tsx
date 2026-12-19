@@ -1,7 +1,6 @@
 import { Globe, Keyboard, Lock, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { browser } from "wxt/browser";
-import { ConfirmCard } from "@components/ConfirmCard";
 import { ErrorBanner, NoticeBanner } from "@components/ErrorBanner";
 import { Header } from "@components/Header";
 import { JsonTrace } from "@components/JsonTrace";
@@ -11,12 +10,10 @@ import {
   HISTORY_LIMIT,
   HISTORY_PROMPT_MAX,
   HISTORY_STORAGE_KEY,
-  RunHistory,
   makeHistoryId,
   parseHistory,
   type RunHistoryEntry,
-} from "@components/RunHistory";
-import { SettingsDrawer } from "@components/SettingsDrawer";
+} from "@components/runHistoryModel";
 import { StepsTimeline } from "@components/StepsTimeline";
 import { getStrings, type UiKey } from "@lib/i18n";
 import { mergeTranscript } from "@lib/voice";
@@ -72,6 +69,77 @@ async function sendToBg(message: SidepanelToBgMessage): Promise<Record<string, u
   }
 }
 
+/* --------------------------- lazy-loaded panels --------------------------- */
+// Heavy, non-critical UI (settings drawer, run-history list, confirm card) is
+// split out of the initial side-panel chunk. The JSON trace stays eager so the
+// "Inspect JSON trace" disclosure opens synchronously with its <pre> content.
+const loadSettingsDrawer = () => import("@components/SettingsDrawer");
+const loadRunHistory = () => import("@components/RunHistory");
+const loadConfirmCard = () => import("@components/ConfirmCard");
+
+const SettingsDrawer = lazy(() =>
+  loadSettingsDrawer().then((module) => ({ default: module.SettingsDrawer })),
+);
+const RunHistory = lazy(() =>
+  loadRunHistory().then((module) => ({ default: module.RunHistory })),
+);
+const ConfirmCard = lazy(() =>
+  loadConfirmCard().then((module) => ({ default: module.ConfirmCard })),
+);
+
+/** Collapsed-history placeholder that matches the section's height (no layout shift). */
+function HistoryFallback() {
+  return (
+    <section
+      aria-hidden="true"
+      className="flex items-center gap-2 rounded-xl border border-white/10 bg-slate-900/50 px-3 py-2.5"
+    >
+      <span className="h-3.5 w-3.5 shrink-0 animate-pulse rounded bg-white/10" />
+      <span className="h-[14px] w-20 animate-pulse rounded bg-white/10" />
+    </section>
+  );
+}
+
+/** Card-shaped placeholder while the confirmation dialog chunk loads. */
+function ConfirmFallback() {
+  return (
+    <section
+      aria-hidden="true"
+      className="space-y-2 rounded-2xl border border-amber-400/40 bg-amber-500/[0.06] p-3.5"
+    >
+      <span className="block h-3.5 w-32 animate-pulse rounded bg-amber-200/15" />
+      <span className="block h-3 w-full animate-pulse rounded bg-white/10" />
+    </section>
+  );
+}
+
+/** Warms the on-demand chunks when the browser is idle so first open is instant. */
+function prefetchLazyPanels(): () => void {
+  let cancelled = false;
+  const warm = (): void => {
+    if (cancelled) return;
+    void loadSettingsDrawer().catch(() => {});
+    void loadConfirmCard().catch(() => {});
+    void loadRunHistory().catch(() => {});
+  };
+  const idleWindow = window as Window & {
+    requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+    cancelIdleCallback?: (handle: number) => void;
+  };
+  if (typeof idleWindow.requestIdleCallback === "function") {
+    const handle = idleWindow.requestIdleCallback(warm, { timeout: 2000 });
+    return () => {
+      cancelled = true;
+      idleWindow.cancelIdleCallback?.(handle);
+    };
+  }
+  const timer = window.setTimeout(warm, 1200);
+  return () => {
+    cancelled = true;
+    window.clearTimeout(timer);
+  };
+}
+
 export default function App() {
   const [settings, setSettings] = useState<Settings>({ ...DEFAULT_SETTINGS });
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -123,6 +191,9 @@ export default function App() {
   useEffect(() => {
     onDeviceOnlyRef.current = settings.onDeviceOnly;
   }, [settings.onDeviceOnly]);
+
+  // Load the lazy panel chunks once the browser is idle (first open is instant).
+  useEffect(() => prefetchLazyPanels(), []);
 
   /* ------------------------------ settings ------------------------------ */
   useEffect(() => {
@@ -729,14 +800,16 @@ export default function App() {
         ) : null}
 
         {pendingConfirm && agentState === "AWAITING_CONFIRM" ? (
-          <ConfirmCard
-            pending={pendingConfirm}
-            language={language}
-            t={t}
-            onApprove={approveStep}
-            onSkip={skipStep}
-            onCancel={cancelPlan}
-          />
+          <Suspense fallback={<ConfirmFallback />}>
+            <ConfirmCard
+              pending={pendingConfirm}
+              language={language}
+              t={t}
+              onApprove={approveStep}
+              onSkip={skipStep}
+              onCancel={cancelPlan}
+            />
+          </Suspense>
         ) : null}
 
         <StepsTimeline
@@ -749,14 +822,16 @@ export default function App() {
           onHighlight={highlightStep}
         />
 
-        <RunHistory
-          entries={history}
-          language={language}
-          t={t}
-          busy={busy}
-          onPick={pickHistory}
-          onClear={clearHistory}
-        />
+        <Suspense fallback={<HistoryFallback />}>
+          <RunHistory
+            entries={history}
+            language={language}
+            t={t}
+            busy={busy}
+            onPick={pickHistory}
+            onClear={clearHistory}
+          />
+        </Suspense>
 
         <JsonTrace trace={snapshot?.trace ?? null} t={t} />
 
@@ -834,16 +909,20 @@ export default function App() {
         </footer>
       </div>
 
-      <SettingsDrawer
-        open={settingsOpen}
-        settings={settings}
-        siteAccess={siteAccess}
-        t={t}
-        onClose={closeSettings}
-        onChange={updateSettings}
-        canGrant={canGrant}
-        onGrant={() => void grantAccess()}
-      />
+      {settingsOpen ? (
+        <Suspense fallback={null}>
+          <SettingsDrawer
+            open={settingsOpen}
+            settings={settings}
+            siteAccess={siteAccess}
+            t={t}
+            onClose={closeSettings}
+            onChange={updateSettings}
+            canGrant={canGrant}
+            onGrant={() => void grantAccess()}
+          />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

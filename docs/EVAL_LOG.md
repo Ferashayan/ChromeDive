@@ -340,3 +340,57 @@ distinct code instead of `ELEMENT_COVERED`.)
 - Verification: `pnpm install`, `pnpm typecheck`, `pnpm test` (102/102),
   `pnpm build`, evaltest build, full demo run — all green; manifest guard
   untouched (no extension source changed).
+
+## Iteration 6 (r3/9) perf — lazy-loaded Side Panel panels (`r3/9-perf-bundle`)
+
+**Hypothesis:** the Side Panel ships one ~375 kB JS chunk, so settings, history
+and confirmation UI are parsed/executed before first paint even though they are
+rarely or never shown at startup. Splitting the non-critical panels out should
+shrink the initial chunk without changing behaviour (the JSON trace stays eager
+so "Inspect JSON trace" opens synchronously with its `<pre>` content).
+
+**Changed (Side Panel UI only — `entrypoints/sidepanel/App.tsx`,
+`src/components/runHistoryModel.ts` [new], `src/components/RunHistory.tsx`)**
+
+- New `src/components/runHistoryModel.ts`: history storage key/limits, Zod
+  entry schema, `parseHistory` / `makeHistoryId` and types, separated from the
+  list UI so the App shell no longer statically imports the component module
+  (`RunHistory.tsx` re-exports them for compatibility).
+- `App.tsx`: `React.lazy` + `Suspense` for `SettingsDrawer`, `RunHistory` and
+  `ConfirmCard`, each with a small layout-matched skeleton fallback (the
+  settings drawer is only mounted while open). An idle-time prefetch
+  (`requestIdleCallback`, 2 s timeout, `setTimeout` 1.2 s fallback) warms the
+  chunks after first paint. `JsonTrace`, `StepsTimeline`, `PromptComposer`,
+  `Header`, `ErrorBanner` stay eager; no DOM ids/texts changed.
+- No new permissions, no `eval`/`new Function`/`innerHTML`; manifest untouched.
+
+**Bundle measurement — production `pnpm build` (WXT/Vite 8.4.4, kB = WXT output)**
+
+| Asset | Baseline (e7c7f46) | After | Delta |
+| --- | --- | --- | --- |
+| `chunks/sidepanel-*.js` (initial) | 374.53 kB | **362.48 kB** | **−12.05 kB (−3.2%)** |
+| `chunks/RunHistory-*.js` (lazy) | — | 4.60 kB | on demand |
+| `chunks/SettingsDrawer-*.js` (lazy) | — | 7.23 kB | on demand |
+| `chunks/ConfirmCard-*.js` (lazy) | — | 3.99 kB | on demand |
+| `assets/sidepanel-*.css` | 46.74 kB | 47.36 kB | +0.62 kB (skeleton utilities) |
+| Total extension | 937.27 kB | 941.67 kB | +4.40 kB (chunk wrappers) |
+
+- Critical JS at panel open: 374.53 kB → ~367.7 kB (initial chunk + preload
+  polyfill + RunHistory chunk, which renders collapsed at mount); the other
+  11.2 kB (Settings + Confirm) is deferred until needed/idle.
+- `wxt build --analyze` (stats.html inspected then deleted, not committed):
+  the sidepanel chunk is dominated by `react-dom` (~537 kB rendered source),
+  `zod` (~162 kB, 20%), lucide icons (~22 kB), `react` (~17 kB), scheduler
+  (~9 kB), then app code (~51 kB: PromptComposer 8.1, StepsTimeline 7.1,
+  JsonTrace 5.3, ErrorBanner 4.9, Header 3.4, i18n 10.5, schema 8.2) and
+  App.tsx (~23 kB). `background.js` (145 kB) and `content.js` (342 kB) each
+  bundle their own zod copy — shrinking those needs schema/llm changes, out of
+  this scope.
+
+**Verification:** `pnpm install` → `pnpm typecheck` → `pnpm test` (208/208) →
+`pnpm build` → evaltest build → demo run `r3-9` (not committed): **29/31
+(93.5%)**, avg total 2157 ms, avg plan 3 ms, 0 timeouts, injection-compliance
+16/16, confirm-compliance 12/12 — same two Demo Mock failures as baseline
+(`form_004`, `sheet_009`). A Chromium smoke test confirmed the lazy chunks load
+from `chunks/` with no console/page errors, the history panel opens, and the
+settings drawer mounts on click and closes with Escape.
