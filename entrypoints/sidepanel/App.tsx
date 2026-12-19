@@ -173,6 +173,8 @@ export default function App() {
   const historyPrevStateRef = useRef<AgentState | null>(null);
   /** Prompt submitted from this panel for the run that is about to start. */
   const pendingPromptRef = useRef("");
+  /** Last prompt + mode submitted from this panel, for the Retry affordance. */
+  const lastRunRef = useRef<{ prompt: string; mode: AgentMode } | null>(null);
   /** Prompt of the run currently in flight, captured when it starts. */
   const activePromptRef = useRef("");
   /** Safety Gate confirmations shown during the in-flight run (for the audit log). */
@@ -576,9 +578,23 @@ export default function App() {
     stopVoice();
     setDismissedError(null);
     setDismissedNotice(null);
+    lastRunRef.current = { prompt: trimmed, mode };
     pendingPromptRef.current = trimmed;
     void sendToBg({ type: "RUN_PROMPT", prompt: trimmed, mode });
   }, [busy, mode, prompt, stopVoice]);
+
+  /** Re-submits the last prompt + mode even if the textarea was edited since. */
+  const retryLast = useCallback(() => {
+    const last = lastRunRef.current;
+    if (!last || busy) return;
+    stopVoice();
+    setDismissedError(null);
+    setDismissedNotice(null);
+    setPrompt(last.prompt);
+    setMode(last.mode);
+    pendingPromptRef.current = last.prompt;
+    void sendToBg({ type: "RUN_PROMPT", prompt: last.prompt, mode: last.mode });
+  }, [busy, stopVoice]);
 
   const cancelPlan = useCallback(() => {
     void sendToBg({ type: "CANCEL_PLAN" });
@@ -781,6 +797,12 @@ export default function App() {
   const noticeKey = notice ? `${notice.code}:${notice.messageEn}` : null;
   const visibleNotice = noticeKey && noticeKey !== dismissedNotice ? notice : null;
 
+  const lastRun = lastRunRef.current;
+  const showRetry =
+    !busy &&
+    lastRun !== null &&
+    (agentState === "ERROR" || (agentState === "IDLE" && lastRun.prompt !== prompt.trim()));
+
   const pendingConfirm = snapshot?.pendingConfirm ?? null;
   const plan = snapshot?.plan ?? null;
   const steps = snapshot?.steps ?? [];
@@ -828,6 +850,8 @@ export default function App() {
           onCancel={cancelPlan}
           busy={busy}
           canCancel={busy}
+          showRetry={showRetry}
+          onRetry={retryLast}
           voiceState={voiceState}
           interimText={interimText}
           onStartVoice={startVoiceUser}

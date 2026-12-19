@@ -1,4 +1,4 @@
-import { ExternalLink, Loader2, Mic, MicOff, Send, Square } from "lucide-react";
+import { ExternalLink, Loader2, Mic, MicOff, RotateCcw, Send, Square } from "lucide-react";
 import { useRef, type PointerEvent as ReactPointerEvent } from "react";
 import type { Strings } from "@lib/i18n";
 import type { Language } from "@lib/schema";
@@ -24,6 +24,9 @@ interface PromptComposerProps {
   onCancel: () => void;
   busy: boolean;
   canCancel: boolean;
+  /** Shows a small "Retry" action that re-submits the last prompt+mode. */
+  showRetry?: boolean;
+  onRetry?: () => void;
   voiceState: VoiceState;
   /** Unfinalized words from the speech engine (shown muted/italic). */
   interimText?: string;
@@ -48,6 +51,8 @@ export function PromptComposer({
   onCancel,
   busy,
   canCancel,
+  showRetry = false,
+  onRetry,
   voiceState,
   interimText = "",
   onStartVoice,
@@ -171,6 +176,18 @@ export function PromptComposer({
             >
               <Square size={12} />
               {t.stop}
+            </button>
+          ) : null}
+          {showRetry && onRetry ? (
+            <button
+              type="button"
+              onClick={onRetry}
+              aria-label={t.retryAria}
+              title={t.retryAria}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300/50 bg-amber-400/15 px-2.5 py-1.5 text-[12px] font-semibold text-amber-50 transition hover:bg-amber-400/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60"
+            >
+              <RotateCcw size={12} />
+              {t.retry}
             </button>
           ) : null}
           <button
